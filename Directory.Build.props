@@ -1,0 +1,11 @@
+<Project>
+  <!--
+    Applies to every project under this folder, including the wtlhelper submodule's:
+    vcpkg in manifest mode (vcpkg.json at the root), static libraries and the static CRT.
+  -->
+  <PropertyGroup Label="Vcpkg">
+    <VcpkgEnableManifest>true</VcpkgEnableManifest>
+    <VcpkgManifestRoot>$(MSBuildThisFileDirectory)</VcpkgManifestRoot>
+    <VcpkgUseStatic>true</VcpkgUseStatic>
+  </PropertyGroup>
+</Project>

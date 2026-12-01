@@ -1,0 +1,181 @@
+#include "pch.h"
+#include <SourceProvider.h>
+#include <SymbolDb.h>
+#include <Resolver.h>
+#include <Indexer.h>
+
+namespace fs = std::filesystem;
+
+TEST(Versions, KernelOrder) {
+	EXPECT_TRUE(KernelVersionLess("v6.9", "v6.10"));
+	EXPECT_TRUE(KernelVersionLess("v6.10-rc1", "v6.10"));
+	EXPECT_TRUE(KernelVersionLess("v6.10-rc2", "v6.10-rc10"));
+	EXPECT_TRUE(KernelVersionLess("v2.6.39", "v3.0"));
+	EXPECT_TRUE(KernelVersionLess("v6.1", "v6.1.5"));
+	EXPECT_FALSE(KernelVersionLess("v6.10", "v6.9"));
+	EXPECT_TRUE(KernelVersionLess("v6.0", "v2.6.11-tree")) << "names that aren't versions come last";
+}
+
+TEST(Language, FromPath) {
+	EXPECT_EQ(LanguageFromPath("kernel/sched/core.c"), SourceLanguage::C);
+	EXPECT_EQ(LanguageFromPath("include/linux/sched.h"), SourceLanguage::C);
+	EXPECT_EQ(LanguageFromPath("arch/x86/entry/entry_64.S"), SourceLanguage::Asm);
+	EXPECT_EQ(LanguageFromPath("init/Kconfig"), SourceLanguage::Kconfig);
+	EXPECT_EQ(LanguageFromPath("drivers/net/Makefile"), SourceLanguage::Makefile);
+	EXPECT_EQ(LanguageFromPath("arch/arm64/boot/dts/x.dtsi"), SourceLanguage::DeviceTree);
+}
+
+TEST(SymbolDb, StoreAndFindAcrossVersions) {
+	SymbolDb db;
+	ASSERT_TRUE(db.OpenInMemory());
+	db.BeginTransaction();
+	auto v1 = db.GetOrCreateVersion("v6.1");
+	auto pending = db.RegisterFiles(v1, { { "kernel/a.c", "oid-a" }, { "kernel/b.c", "oid-b" } });
+	ASSERT_EQ(pending.size(), 2u);
+	db.StoreDefinitions(pending[0].BlobId, { { "foo", SymbolKind::Function, 10, 4, 20, {} } });
+	db.StoreDefinitions(pending[1].BlobId, { { "bar", SymbolKind::Struct, 3, 7, 9, {} }, { "x", SymbolKind::Member, 4, 5, 4, "bar" } });
+	db.SetVersionIndexed(v1, true);
+
+	// v6.2 shares a.c's content (same key) under a new path, and changes b.c
+	auto v2 = db.GetOrCreateVersion("v6.2");
+	pending = db.RegisterFiles(v2, { { "kernel/moved.c", "oid-a" }, { "kernel/b.c", "oid-b2" } });
+	ASSERT_EQ(pending.size(), 1u);
+	EXPECT_EQ(pending[0].File.Path, "kernel/b.c");
+	db.StoreDefinitions(pending[0].BlobId, {});
+	db.Commit();
+
+	EXPECT_TRUE(db.IsVersionIndexed("v6.1"));
+	EXPECT_FALSE(db.IsVersionIndexed("v6.2"));
+
+	auto foo1 = db.FindDefinitions("v6.1", "foo");
+	ASSERT_EQ(foo1.size(), 1u);
+	EXPECT_EQ(foo1[0].Path, "kernel/a.c");
+	EXPECT_EQ(foo1[0].Line, 10u);
+
+	auto foo2 = db.FindDefinitions("v6.2", "foo");
+	ASSERT_EQ(foo2.size(), 1u);
+	EXPECT_EQ(foo2[0].Path, "kernel/moved.c");
+
+	EXPECT_EQ(db.FindDefinitions("v6.2", "bar").size(), 0u);
+	auto x = db.FindDefinitions("v6.1", "x");
+	ASSERT_EQ(x.size(), 1u);
+	EXPECT_EQ(x[0].Scope, "bar");
+
+	EXPECT_TRUE(db.NameExists("foo"));
+	EXPECT_FALSE(db.NameExists("nothing"));
+	EXPECT_EQ(db.FileDefinitions("v6.1", "kernel/b.c").size(), 2u);
+}
+
+TEST(Resolver, RanksByKindPathAndArch) {
+	std::vector<DefinitionLocation> defs = {
+		{ "arch/arm64/kernel/time.c", "f", SymbolKind::Function, 1 },
+		{ "arch/x86/kernel/time.c", "f", SymbolKind::Function, 1 },
+		{ "include/linux/f.h", "f", SymbolKind::Declaration, 1 },
+		{ "tools/include/linux/f.h", "f", SymbolKind::Function, 1 },
+	};
+	LookupContext context{ "f", "kernel/time/timekeeping.c" };
+	auto ranked = RankDefinitions(defs, context);
+	ASSERT_EQ(ranked.size(), 4u);
+	EXPECT_EQ(ranked[0].Location.Path, "arch/x86/kernel/time.c");
+	EXPECT_EQ(ranked.back().Location.Path, "tools/include/linux/f.h");
+}
+
+TEST(Resolver, ArchitectureBeatsAsmGeneric) {
+	std::vector<DefinitionLocation> defs = {
+		{ "include/asm-generic/current.h", "current", SymbolKind::Macro, 8 },
+		{ "arch/x86/include/asm/current.h", "current", SymbolKind::Macro, 27 },
+		{ "arch/arm64/include/asm/current.h", "current", SymbolKind::Macro, 23 },
+	};
+	auto ranked = RankDefinitions(defs, { "current", "kernel/sched/core.c" });
+	EXPECT_EQ(ranked[0].Location.Path, "arch/x86/include/asm/current.h");
+	EXPECT_TRUE(IsConfident(ranked));
+
+	// an architecture without its own: the generic one, not another architecture's
+	ranked = RankDefinitions(defs, { "current", "kernel/sched/core.c", LookupHint::None, "riscv" });
+	EXPECT_EQ(ranked[0].Location.Path, "include/asm-generic/current.h");
+}
+
+TEST(Resolver, HintsFilter) {
+	std::vector<DefinitionLocation> defs = {
+		{ "include/linux/sched.h", "task", SymbolKind::Struct, 1 },
+		{ "include/linux/foo.h", "task", SymbolKind::Member, 1, 0, 0, "foo" },
+		{ "kernel/task.c", "task", SymbolKind::Function, 1 },
+	};
+	LookupContext context{ "task", "kernel/fork.c", LookupHint::Tag };
+	auto ranked = RankDefinitions(defs, context);
+	ASSERT_EQ(ranked.size(), 1u);
+	EXPECT_EQ(ranked[0].Location.Kind, SymbolKind::Struct);
+
+	context.Hint = LookupHint::Member;
+	ranked = RankDefinitions(defs, context);
+	ASSERT_EQ(ranked.size(), 1u);
+	EXPECT_EQ(ranked[0].Location.Kind, SymbolKind::Member);
+
+	context.Hint = LookupHint::None;
+	ranked = RankDefinitions(defs, context);
+	EXPECT_EQ(ranked.size(), 2u);
+	EXPECT_EQ(ranked[0].Location.Kind, SymbolKind::Function);
+}
+
+namespace {
+	struct TempTree {
+		fs::path Root;
+		TempTree() {
+			Root = fs::temp_directory_path() / std::format("kb-test-{}", ::testing::UnitTest::GetInstance()->random_seed());
+			fs::remove_all(Root);
+			Write("Makefile", "# SPDX\nVERSION = 6\nPATCHLEVEL = 12\nSUBLEVEL = 3\nEXTRAVERSION =\nNAME = Baby Opossum Posse\n");
+			Write("kernel/fork.c", "SYSCALL_DEFINE0(fork)\n{\n\treturn kernel_clone(0);\n}\n");
+			Write("include/linux/sched.h", "struct task_struct {\n\tint pid;\n};\n#define TASK_RUNNING 0\n");
+			Write("Documentation/x.rst", "text\n");
+		}
+		~TempTree() {
+			std::error_code ec;
+			fs::remove_all(Root, ec);
+		}
+		void Write(std::string const& relative, std::string const& text) {
+			auto path = Root / relative;
+			fs::create_directories(path.parent_path());
+			std::ofstream(path, std::ios::binary) << text;
+		}
+	};
+}
+
+TEST(FolderSource, VersionListingAndIndexing) {
+	TempTree tree;
+	auto source = OpenSource(tree.Root);
+	ASSERT_TRUE(source);
+	EXPECT_FALSE(source->IsVersioned());
+	EXPECT_EQ(source->Version(), "v6.12.3");
+
+	auto root = source->ListDirectory("");
+	ASSERT_GE(root.size(), 4u);
+	EXPECT_TRUE(root[0].IsDirectory);
+	EXPECT_EQ(root.back().Name, "Makefile");
+	EXPECT_TRUE(source->ReadFile("include/linux/sched.h").has_value());
+	EXPECT_EQ(source->EnumerateFiles().size(), 4u);
+
+	auto dbPath = tree.Root.parent_path() / (tree.Root.filename().string() + ".db");
+	auto stats = Indexer::IndexVersion(tree.Root, "v6.12.3", dbPath, {}, {}, 2);
+	EXPECT_TRUE(stats.Error.empty()) << stats.Error;
+	EXPECT_EQ(stats.Files, 4u);
+	EXPECT_EQ(stats.Parsed, 2u);
+
+	{
+		SymbolDb db;
+		ASSERT_TRUE(db.Open(dbPath));
+		EXPECT_TRUE(db.IsVersionIndexed("v6.12.3"));
+		auto fork = db.FindDefinitions("v6.12.3", "sys_fork");
+		ASSERT_EQ(fork.size(), 1u);
+		EXPECT_EQ(fork[0].Path, "kernel/fork.c");
+		EXPECT_EQ(db.FindDefinitions("v6.12.3", "pid").size(), 1u);
+		EXPECT_EQ(db.FindDefinitions("v6.12.3", "TASK_RUNNING").size(), 1u);
+	}
+
+	// nothing changed: nothing to parse again
+	stats = Indexer::IndexVersion(tree.Root, "v6.12.3", dbPath, {}, {}, 2);
+	EXPECT_EQ(stats.Parsed, 0u);
+
+	std::error_code ec;
+	for (auto suffix : { "", "-wal", "-shm" })
+		fs::remove(dbPath.string() + suffix, ec);
+}
