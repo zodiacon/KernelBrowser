@@ -45,6 +45,8 @@ struct IMainFrame {
 	virtual void SetStatusText(int pane, PCWSTR text) = 0;
 	// a click on a blame mark: the commit's message
 	virtual void ShowCommit(CSourceView* view, std::string const& commit, int line) = 0;
+	// what a commit changed in a file (path: the file's in that commit): a diff from its parent's
+	virtual void ShowCommitChange(CSourceView* view, std::string const& commit, std::string const& path) = 0;
 	// the font for everything but the code (the find bar's)
 	virtual HFONT UIFont() const = 0;
 };

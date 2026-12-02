@@ -23,7 +23,7 @@ public:
 		m_List.SetFont(font);
 		m_List.InsertColumn(0, L"Version", LVCFMT_LEFT, Scale(120));
 		m_List.InsertColumn(1, L"Change", LVCFMT_LEFT, Scale(90));
-		m_List.InsertColumn(2, L"Compared with", LVCFMT_LEFT, Scale(140));
+		m_List.InsertColumn(2, L"Compared with", LVCFMT_LEFT, Scale(360));
 		m_Title = L"History";
 		return m_hWnd;
 	}
@@ -51,8 +51,13 @@ public:
 		for (int i = 0; i < static_cast<int>(m_Changes.size()); i++) {
 			auto const& c = m_Changes[i];
 			m_List.InsertItem(i, ToWide(c.Version).c_str());
-			m_List.SetItemText(i, 1, c.Type == FileChange::Kind::Added ? L"added" : c.Type == FileChange::Kind::Removed ? L"removed" : L"changed");
-			m_List.SetItemText(i, 2, ToWide(c.Previous).c_str());
+			m_List.SetItemText(i, 1, c.Type == FileChange::Kind::Added ? L"added" : c.Type == FileChange::Kind::Removed ? L"removed" :
+				c.Type == FileChange::Kind::Renamed ? L"renamed" : L"changed");
+			// the older version, and the file's path there when it was another
+			auto previous = c.Previous;
+			if (!c.PreviousPath.empty() && !c.Path.empty() && c.PreviousPath != c.Path)
+				previous += "  (" + c.PreviousPath + ")";
+			m_List.SetItemText(i, 2, ToWide(previous).c_str());
 		}
 		m_Status = std::move(status);
 		Invalidate();

@@ -360,6 +360,17 @@ MemberResolver::MemberResolver(SymbolDb& db, std::string version, std::vector<So
 		m_Files.emplace(file.Path, file);
 }
 
+MemberResolver::MemberResolver(SymbolDb& db, std::string version, ReadFile readFile, std::string arch)
+	: m_Db(db), m_Version(std::move(version)), m_Arch(std::move(arch)), m_ReadFile(std::move(readFile)) {
+}
+
+void MemberResolver::TrimCaches() {
+	if (m_Texts.size() > 200)
+		m_Texts.clear();
+	if (m_Definitions.size() > 20000)
+		m_Definitions.clear();
+}
+
 std::vector<DefinitionLocation> const& MemberResolver::Definitions(std::string const& name) {
 	auto it = m_Definitions.find(name);
 	if (it == m_Definitions.end())
@@ -372,8 +383,13 @@ MemberResolver::FileText const* MemberResolver::File(std::string const& path) {
 	if (it != m_Texts.end())
 		return it->second.get();
 	std::unique_ptr<FileText> file;
-	if (auto source = m_Files.find(path); source != m_Files.end() && m_Reader) {
-		if (auto text = m_Reader->Read(source->second)) {
+	std::optional<std::string> text;
+	if (m_ReadFile)
+		text = m_ReadFile(path);
+	else if (auto source = m_Files.find(path); source != m_Files.end() && m_Reader)
+		text = m_Reader->Read(source->second);
+	{
+		if (text) {
 			file = std::make_unique<FileText>();
 			file->Text = std::move(*text);
 			std::string_view all = file->Text;

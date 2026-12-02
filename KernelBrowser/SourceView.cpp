@@ -384,14 +384,22 @@ LRESULT CSourceView::OnMarginClick(int, LPNMHDR hdr, BOOL& bHandled) {
 		bHandled = FALSE;
 		return 0;
 	}
-	auto line = static_cast<uint32_t>(Sci(SCI_LINEFROMPOSITION, scn->position));
-	for (auto const& mark : m_Blame) {
-		if (line >= mark.FirstLine && line < mark.FirstLine + mark.Lines) {
-			Frame()->ShowCommit(this, mark.Commit, static_cast<int>(line));
-			break;
-		}
+	auto line = static_cast<int>(Sci(SCI_LINEFROMPOSITION, scn->position));
+	if (auto mark = BlameAt(line)) {
+		// Ctrl+click: what that commit changed in the file (the line before it); a click: its message
+		if (scn->modifiers & SCMOD_CTRL)
+			Frame()->ShowCommitChange(this, mark->Commit, mark->Path.empty() ? m_Path : mark->Path);
+		else
+			Frame()->ShowCommit(this, mark->Commit, line);
 	}
 	return 0;
+}
+
+CSourceView::BlameMark const* CSourceView::BlameAt(int line) const {
+	for (auto const& mark : m_Blame)
+		if (line >= static_cast<int>(mark.FirstLine) && line < static_cast<int>(mark.FirstLine + mark.Lines))
+			return &mark;
+	return nullptr;
 }
 
 void CSourceView::ShowTipAtLine(int line, std::string const& text) {
@@ -408,6 +416,7 @@ void CSourceView::UpdateLineNumberMargin() {
 }
 
 void CSourceView::SetText(std::string const& text) {
+	m_Loaded = true;
 	Sci(SCI_SETREADONLY, 0);
 	Sci(SCI_CLEARALL);
 	Sci(SCI_APPENDTEXT, text.size(), reinterpret_cast<sptr_t>(text.data()));

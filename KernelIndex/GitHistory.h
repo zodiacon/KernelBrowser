@@ -17,12 +17,25 @@ std::vector<std::string> GitFileKeys(std::string const& repository, std::vector<
 // The releases a file changed in, from its keys in the versions (newest first): each version whose blob differs from
 // the next older one's
 struct FileChange {
-	enum class Kind { Added, Changed, Removed };
+	enum class Kind { Added, Changed, Removed, Renamed };
 	std::string Version;
 	std::string Previous;       // the older version it's compared with ("" for the oldest)
 	Kind Type;
+	std::string Path, PreviousPath;     // the file's path in each (they differ for a rename; "" when not known)
 };
 std::vector<FileChange> FileChanges(std::vector<std::string> const& versions, std::vector<std::string> const& keys);
+// the same with each version's path (from GitFileVersions): a version whose path differs from the one before is a
+// rename (when renames is true; else only a change of the keys counts)
+std::vector<FileChange> FileChanges(std::vector<std::string> const& versions, std::vector<std::string> const& keys,
+	std::vector<std::string> const& paths, bool renames);
+
+// The file's path and blob in each version, followed back through renames: where it isn't at its path in a version,
+// the files the next newer version doesn't have any more are looked at (the same name, or the same folder) for one
+// with much the same content. "" for both where the version doesn't have it.
+struct FileVersions {
+	std::vector<std::string> Paths, Keys;
+};
+FileVersions GitFileVersions(std::string const& repository, std::vector<std::string> const& versions, std::string const& path);
 
 struct BlameHunk {
 	uint32_t FirstLine{ 0 };    // 0-based, in the blamed version
@@ -32,6 +45,7 @@ struct BlameHunk {
 	int64_t Time{ 0 };          // seconds since 1970 (the author's)
 	std::string Summary;        // the message's first line
 	bool Boundary{ false };     // older than the oldest version looked at: the commit is that version's
+	std::string Path;           // the file's path in that commit (another one if it was renamed since)
 };
 
 struct BlameResult {

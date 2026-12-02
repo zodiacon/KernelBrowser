@@ -32,6 +32,10 @@ public:
 	int CurrentLine() const;
 	int FirstVisibleLine() const;
 	void RestorePosition(int line, int firstVisible);
+	// a tab reopened by the session: its text not read yet, only where it was (SetText loads it)
+	void SetDeferred(int line, int firstVisible) { m_Loaded = false; m_DeferredLine = line; m_DeferredFirst = firstVisible; }
+	bool IsLoaded() const noexcept { return m_Loaded; }
+	std::pair<int, int> DeferredPosition() const noexcept { return { m_DeferredLine, m_DeferredFirst }; }
 
 	// the identifier at the caret and what precedes it (F12)
 	std::pair<std::string, LookupHint> WordAtCaret() const;
@@ -46,7 +50,10 @@ public:
 		uint32_t FirstLine{ 0 }, Lines{ 0 };
 		std::string Label;      // shown on the first line: commit, author, date
 		std::string Commit;
+		std::string Path;       // the file's path in that commit
 	};
+	// the blame mark the line is in, if blame's shown
+	BlameMark const* BlameAt(int line) const;
 	void SetBlame(std::vector<BlameMark> marks);
 	bool HasBlame() const noexcept { return !m_Blame.empty(); }
 	// bookmarks: a mark in the margin on each of these (0-based) lines
@@ -169,6 +176,8 @@ private:
 	inline static int s_TabWidth = DefaultTabWidth;
 
 	std::vector<BlameMark> m_Blame;
+	bool m_Loaded{ true };
+	int m_DeferredLine{ 0 }, m_DeferredFirst{ 0 };
 	bool m_HasMarginText{ false };      // blame's text is in the margin
 
 	CFindBar m_FindBar;

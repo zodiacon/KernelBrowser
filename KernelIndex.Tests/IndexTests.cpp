@@ -31,6 +31,19 @@ TEST(History, FileChanges) {
 	EXPECT_EQ(changes[1].Previous, "v6.1");
 	EXPECT_EQ(changes[2].Version, "v6.1");
 	EXPECT_EQ(changes[2].Type, FileChange::Kind::Added);
+
+	// with each version's path: a rename (same content, another path) counts, unless only the keys are to
+	std::vector<std::string> moved{ "b", "b", "a" };
+	std::vector<std::string> paths{ "new.c", "old.c", "old.c" };
+	std::vector<std::string> three{ "v3", "v2", "v1" };
+	auto renamed = FileChanges(three, moved, paths, true);
+	ASSERT_EQ(renamed.size(), 3u);
+	EXPECT_EQ(renamed[0].Type, FileChange::Kind::Renamed);
+	EXPECT_EQ(renamed[0].Path, "new.c");
+	EXPECT_EQ(renamed[0].PreviousPath, "old.c");
+	EXPECT_EQ(renamed[1].Type, FileChange::Kind::Changed);
+	EXPECT_EQ(renamed[1].Path, "old.c");
+	EXPECT_EQ(FileChanges(three, moved, paths, false).size(), 2u);   // the rename alone isn't a change
 }
 
 TEST(Language, FromPath) {

@@ -84,6 +84,135 @@ std::vector<FileChange> FileChanges(std::vector<std::string> const& versions, st
 	return changes;
 }
 
+std::vector<FileChange> FileChanges(std::vector<std::string> const& versions, std::vector<std::string> const& keys,
+	std::vector<std::string> const& paths, bool renames) {
+	std::vector<FileChange> changes;
+	auto count = std::min({ versions.size(), keys.size(), paths.size() });
+	for (size_t i = count; i-- > 0;) {
+		auto older = i + 1;
+		auto const& before = older < count ? keys[older] : std::string();
+		auto const& beforePath = older < count ? paths[older] : std::string();
+		auto const& now = keys[i];
+		bool moved = renames && !before.empty() && !now.empty() && beforePath != paths[i];
+		if (now == before && !moved)
+			continue;
+		auto previous = older < count ? versions[older] : std::string();
+		auto kind = before.empty() ? FileChange::Kind::Added : now.empty() ? FileChange::Kind::Removed :
+			moved ? FileChange::Kind::Renamed : FileChange::Kind::Changed;
+		changes.push_back({ versions[i], previous, kind, now.empty() ? beforePath : paths[i], beforePath });
+	}
+	std::ranges::reverse(changes);
+	return changes;
+}
+
+namespace {
+	// how much two texts have in common: the lines they share (as many times as both have them), of the longer's
+	double Similarity(std::string_view a, std::string_view b) {
+		auto lines = [](std::string_view text) {
+			std::unordered_map<std::string_view, int> counts;
+			size_t total = 0;
+			for (size_t start = 0; start < text.size();) {
+				auto end = text.find('\n', start);
+				if (end == std::string_view::npos)
+					end = text.size();
+				counts[text.substr(start, end - start)]++;
+				total++;
+				start = end + 1;
+			}
+			return std::pair{ counts, total };
+		};
+		auto [ca, ta] = lines(a);
+		auto [cb, tb] = lines(b);
+		size_t common = 0;
+		for (auto const& [line, n] : ca)
+			if (auto it = cb.find(line); it != cb.end())
+				common += std::min(n, it->second);
+		auto longest = std::max(ta, tb);
+		return longest ? double(common) / longest : 1.0;
+	}
+
+	std::string BlobText(git_repository* repo, git_oid const* oid) {
+		git_blob* blob = nullptr;
+		if (git_blob_lookup(&blob, repo, oid) != 0)
+			return {};
+		std::string text(static_cast<char const*>(git_blob_rawcontent(blob)), static_cast<size_t>(git_blob_rawsize(blob)));
+		git_blob_free(blob);
+		return text;
+	}
+
+	// the file in the older tree the newer one's path came from: among the files the newer tree doesn't have, one with
+	// the same name or in the same folder, and (at least half) the same lines; the closest
+	std::optional<std::pair<std::string, std::string>> RenameSource(git_repository* repo, git_tree* older, git_tree* newer,
+		std::string const& path, std::string const& key) {
+		git_diff* diff = nullptr;
+		if (git_diff_tree_to_tree(&diff, repo, older, newer, nullptr) != 0)
+			return std::nullopt;
+		auto slash = path.rfind('/');
+		auto folder = slash == std::string::npos ? std::string() : path.substr(0, slash + 1);
+		auto name = path.substr(folder.size());
+		git_oid newOid;
+		std::string newText;
+		if (git_oid_fromstr(&newOid, key.c_str()) == 0)
+			newText = BlobText(repo, &newOid);
+		std::optional<std::pair<std::string, std::string>> best;
+		double bestScore = 0.5;
+		for (size_t i = 0, n = git_diff_num_deltas(diff); i < n; i++) {
+			auto delta = git_diff_get_delta(diff, i);
+			if (delta->status != GIT_DELTA_DELETED)
+				continue;
+			std::string oldPath = delta->old_file.path;
+			auto oldSlash = oldPath.rfind('/');
+			auto oldFolder = oldSlash == std::string::npos ? std::string() : oldPath.substr(0, oldSlash + 1);
+			if (oldPath.substr(oldFolder.size()) != name && oldFolder != folder)
+				continue;
+			if (git_oid_equal(&delta->old_file.id, &newOid))
+				return std::pair{ oldPath, OidText(&delta->old_file.id) };   // the same content: that's it
+			auto score = Similarity(BlobText(repo, &delta->old_file.id), newText);
+			if (score > bestScore) {
+				bestScore = score;
+				best = std::pair{ oldPath, OidText(&delta->old_file.id) };
+			}
+		}
+		git_diff_free(diff);
+		return best;
+	}
+}
+
+FileVersions GitFileVersions(std::string const& repository, std::vector<std::string> const& versions, std::string const& path) {
+	FileVersions result{ std::vector<std::string>(versions.size()), std::vector<std::string>(versions.size()) };
+	Repository r(repository);
+	if (!r.Repo)
+		return result;
+	std::string current = path;
+	git_object* newer = nullptr;      // the previous (newer) version's tree
+	for (size_t i = 0; i < versions.size(); i++) {
+		git_object* tree = nullptr;
+		if (git_revparse_single(&tree, r.Repo, (versions[i] + "^{tree}").c_str()) != 0)
+			continue;
+		git_tree_entry* entry = nullptr;
+		if (git_tree_entry_bypath(&entry, reinterpret_cast<git_tree*>(tree), current.c_str()) == 0) {
+			if (git_tree_entry_type(entry) == GIT_OBJECT_BLOB) {
+				result.Paths[i] = current;
+				result.Keys[i] = OidText(git_tree_entry_id(entry));
+			}
+			git_tree_entry_free(entry);
+		}
+		else if (newer && i > 0 && !result.Keys[i - 1].empty()) {
+			// not here, but in the next newer version: renamed from something?
+			if (auto source = RenameSource(r.Repo, reinterpret_cast<git_tree*>(tree), reinterpret_cast<git_tree*>(newer),
+				result.Paths[i - 1], result.Keys[i - 1])) {
+				current = source->first;
+				result.Paths[i] = source->first;
+				result.Keys[i] = source->second;
+			}
+		}
+		git_object_free(newer);
+		newer = tree;
+	}
+	git_object_free(newer);
+	return result;
+}
+
 BlameResult GitBlame(std::string const& repository, std::string const& version, std::string const& path,
 	std::string const& oldestVersion) {
 	auto start = std::chrono::steady_clock::now();
@@ -120,6 +249,8 @@ BlameResult GitBlame(std::string const& repository, std::string const& version, 
 		h.Lines = static_cast<uint32_t>(hunk->lines_in_hunk);
 		h.Commit = OidText(&hunk->final_commit_id);
 		h.Boundary = hunk->boundary != 0;
+		if (hunk->orig_path)
+			h.Path = hunk->orig_path;
 		if (hunk->final_signature) {
 			h.Author = hunk->final_signature->name ? hunk->final_signature->name : "";
 			h.Time = hunk->final_signature->when.time;
@@ -232,7 +363,8 @@ TreeDiffResult GitTreeDiff(std::string const& repository, std::string const& old
 
 std::vector<FileChange> FunctionChanges(std::string const& repository, std::vector<std::string> const& versions,
 	std::string const& path, std::string const& function) {
-	auto keys = GitFileKeys(repository, versions, path);
+	auto file = GitFileVersions(repository, versions, path);
+	auto const& keys = file.Keys;
 	Repository r(repository);
 	if (!r.Repo)
 		return {};
@@ -272,5 +404,6 @@ std::vector<FileChange> FunctionChanges(std::string const& repository, std::vect
 	for (auto& body : bodies)
 		if (!body.empty())
 			body = std::format("{:016x}", std::hash<std::string>{}(body));
-	return FileChanges(versions, bodies);
+	// a rename alone isn't the function's change; the paths are for the diffs
+	return FileChanges(versions, bodies, file.Paths, false);
 }

@@ -143,6 +143,7 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_GO_HEADER_SOURCE, view != nullptr);
 	UIEnable(ID_HISTORY_COMPARE_TREE, HasHistory());
 	UIEnable(ID_HISTORY_FUNCTION, view != nullptr && HasHistory());
+	UIEnable(ID_HISTORY_LINE_CHANGE, view != nullptr && HasHistory());
 	UISetCheck(ID_WINDOW_SPLIT_EDITOR, SideVisible());
 	UIEnable(ID_WINDOW_OTHER_GROUP, SideVisible());
 	UIEnable(ID_WINDOW_MOVE_TO_GROUP, view != nullptr);
@@ -239,7 +240,8 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 	m_BottomPane.AddPage(m_CallTree, L"Call Hierarchy");
 	m_History.Create(m_BottomPane, m_UIFont, [this](std::string const& path, FileChange const& change) {
 		ToSideIfCtrl();
-		OpenDiff(path, change.Previous, change.Version);
+		// each side at its own path (a rename's older one)
+		OpenDiff(change.Path.empty() ? path : change.Path, change.Previous, change.Version, change.PreviousPath);
 		});
 	m_BottomPane.AddPage(m_History, L"History");
 	m_EditorSplitter.SetSplitterPanes(m_GroupSplitter, m_BottomPane);
@@ -410,6 +412,7 @@ bool CMainFrame::OpenSourceLocation(std::wstring const& path, std::string const&
 	}
 
 	m_DbPath = SymbolDb::DefaultPathFor(m_Source->Location());
+	m_Resolver.reset();     // the old tree's (and its connection's)
 	if (!m_Db.Open(m_DbPath))
 		AtlMessageBox(m_hWnd, std::format(L"Cannot open the index {}", m_DbPath.wstring()).c_str(), IDR_MAINFRAME, MB_ICONWARNING);
 	else
@@ -451,6 +454,7 @@ bool CMainFrame::SwitchVersion(std::string const& version) {
 	m_CallTree.Clear();
 	m_HaveAllFiles = false;
 	m_LastVersion = version;
+	m_Resolver.reset();     // another version's definitions
 	m_FileTree.Load(m_Source.get());
 	FillArchitectures();
 
@@ -461,6 +465,8 @@ bool CMainFrame::SwitchVersion(std::string const& version) {
 			if (m_DiffPages.contains(data))
 				continue;   // a diff tab compares versions of its own
 			auto view = static_cast<CSourceView*>(data);
+			if (!view->IsLoaded())
+				continue;   // read (in this version) when it's shown
 			if (auto text = m_Source->ReadFile(view->Path())) {
 				auto line = view->CurrentLine(), first = view->FirstVisibleLine();
 				view->SetText(*text);
@@ -508,6 +514,7 @@ LRESULT CMainFrame::OnArchChanged(WORD, WORD, HWND, BOOL&) {
 		CString text;
 		m_ToolPanel.Arch.GetLBText(index, text);
 		m_PreferredArch = ToUtf8(text.GetString());
+		m_Resolver.reset();     // ranks by the architecture
 		SaveSettings();
 	}
 	return 0;
@@ -922,7 +929,10 @@ int CMainFrame::FindTab(std::string_view path) const {
 CSourceView* CMainFrame::OpenFile(std::string const& path) {
 	if (auto index = FindTab(path); index >= 0) {
 		Tabs().SetActivePage(index);
-		return ViewAt(index);
+		auto view = ViewAt(index);
+		if (view)
+			EnsureLoaded(view);
+		return view;
 	}
 	if (!m_Source)
 		return nullptr;
@@ -1123,6 +1133,8 @@ LRESULT CMainFrame::OnTreeOpen(int, LPNMHDR, BOOL&) {
 LRESULT CMainFrame::OnPageActivated(int, LPNMHDR hdr, BOOL&) {
 	if (SideVisible() && (hdr->hwndFrom == m_SideTabs.m_hWnd || hdr->hwndFrom == m_Tabs.m_hWnd))
 		m_Group = hdr->hwndFrom == m_SideTabs.m_hWnd ? 1 : 0;
+	if (auto view = ActiveView(); view && !m_Restoring)
+		EnsureLoaded(view);     // a session's tab, shown the first time
 	UpdateTitle();
 	if (auto view = ActiveView()) {
 		SetStatusText(StatusMessage, ToWide(view->Path()).c_str());
@@ -1536,237 +1548,52 @@ std::string CMainFrame::DescribeDefinition(DefinitionLocation const& d, size_t o
 // Members: p->a.b through the types of p and a
 //
 
-std::string CMainFrame::TextBeforeName(DefinitionLocation const& d) {
-	// the type in front of a variable, member or function's name; the line above when the name starts its line
-	auto lines = FileLines(d.Path);
-	if (d.Line >= lines.size())
-		return {};
-	auto line = lines[d.Line];
-	auto before = std::string(line.substr(0, std::min<size_t>(d.Column, line.size())));
-	if (before.find_first_not_of(" \t\r") == std::string::npos && d.Line > 0)
-		before = std::string(lines[d.Line - 1]) + " ";
-	return before;
-}
-
-std::vector<DefinitionLocation> CMainFrame::TypeContainers(TypeName const& type, int depth) {
-	// the struct or union definitions (or an anonymous struct's typedef) whose lines hold the type's members
-	std::vector<DefinitionLocation> containers;
-	if (depth > 4 || !m_Source || !m_Db.IsOpen())
-		return containers;
-	auto defs = m_Db.FindDefinitions(m_Source->Version(), type.Name);
-	LookupContext context{ type.Name, {}, type.Tag ? LookupHint::Tag : LookupHint::None, m_PreferredArch };
-	for (auto const& ranked : RankDefinitions(std::move(defs), context)) {
-		auto const& d = ranked.Location;
-		if (d.Kind == SymbolKind::Struct || d.Kind == SymbolKind::Union) {
-			containers.push_back(d);
-			continue;
-		}
-		if (type.Tag || d.Kind != SymbolKind::Typedef)
-			continue;
-		// a typedef: what it names, from its "typedef" line (above the alias when the struct is spelled out)
-		auto lines = FileLines(d.Path);
-		if (d.Line >= lines.size())
-			continue;
-		auto start = d.Line;
-		while (start > 0 && d.Line - start < 400 && lines[start].find("typedef") == std::string_view::npos)
-			start--;
-		auto target = TypedefTarget(lines[start]);
-		if (!target) {
-			// typedef struct { ... } name: the members are between the two
-			auto anonymous = d;
-			anonymous.Line = start;
-			anonymous.EndLine = d.Line;
-			containers.push_back(anonymous);
-		}
-		else if (target->Name != type.Name) {
-			std::ranges::move(TypeContainers(*target, depth + 1), std::back_inserter(containers));
-		}
-	}
-	return containers;
-}
-
-std::optional<DefinitionLocation> CMainFrame::FindMemberIn(std::vector<DefinitionLocation> const& containers, std::string const& member) {
-	if (containers.empty())
-		return std::nullopt;
-	auto defs = m_Db.FindDefinitions(m_Source->Version(), member);
-	for (auto const& container : containers) {
-		for (auto const& d : defs) {
-			if (d.Kind == SymbolKind::Member && d.Path == container.Path && d.Line >= container.Line && d.Line <= container.EndLine)
-				return d;
-		}
-	}
-	return std::nullopt;
-}
-
-std::optional<TypeName> CMainFrame::RootType(CSourceView* view, MemberAccess const& access) {
-	if (!access.CastType.empty())
-		return TypeName{ access.CastType, access.CastTag };
-	if (access.RootIsCall)
-		return CallType(view, access.Root, access.RootArguments, access.RootPosition, 0);
-	if (access.Root == "current")
-		return TypeName{ "task_struct", true };     // get_current(), in every architecture
-	return NameType(view, access.Root, access.RootPosition, 0);
-}
-
-std::optional<TypeName> CMainFrame::NameType(CSourceView* view, std::string const& name, intptr_t position, int depth) {
-	// a parameter or local; a global variable; an object-like macro (its body)
-	if (view && position >= 0) {
-		if (auto prefix = view->LocalDeclarationPrefix(position, name))
-			return TypeFromDeclaration(*prefix);
-	}
-	if (depth > 3 || name.empty())
-		return std::nullopt;
-	LookupContext context{ name, view ? view->Path() : std::string(), LookupHint::None, m_PreferredArch };
-	for (auto const& ranked : RankDefinitions(m_Db.FindDefinitions(m_Source->Version(), name), context)) {
-		auto const& d = ranked.Location;
-		if (d.Kind == SymbolKind::Variable || d.Kind == SymbolKind::Declaration) {
-			// not a function's prototype (the name followed by '(')
-			auto lines = FileLines(d.Path);
-			if (d.Line < lines.size()) {
-				auto after = lines[d.Line].substr(std::min<size_t>(d.Column + name.size(), lines[d.Line].size()));
-				auto next = after.find_first_not_of(" \t");
-				if (next != std::string_view::npos && after[next] == '(')
-					continue;
-			}
-			if (auto type = TypeFromDeclaration(TextBeforeName(d)))
-				return type;
-		}
-		else if (d.Kind == SymbolKind::Macro) {
-			if (auto type = MacroType(d, depth + 1))
-				return type;
-		}
-	}
-	return std::nullopt;
-}
-
-std::optional<TypeName> CMainFrame::CallType(CSourceView* view, std::string const& name, std::string const& arguments,
-	intptr_t position, int depth) {
-	// container_of(ptr, struct foo, member) and the like name the type; list_next_entry(pos, member) is pos's
-	if (auto type = ContainerType(name, arguments))
-		return type;
-	if (ReturnsFirstArgumentType(name)) {
-		auto parts = SplitArguments(arguments);
-		if (!parts.empty() && !parts[0].empty() && IsIdentStart(parts[0][0]))
-			return NameType(view, parts[0], position, depth + 1);
-		return std::nullopt;
-	}
-	if (depth > 3)
-		return std::nullopt;
-	// a function's return type; a macro's body
-	LookupContext context{ name, view ? view->Path() : std::string(), LookupHint::None, m_PreferredArch };
-	for (auto const& ranked : RankDefinitions(m_Db.FindDefinitions(m_Source->Version(), name), context)) {
-		auto const& d = ranked.Location;
-		if (d.Kind == SymbolKind::Function || d.Kind == SymbolKind::Declaration) {
-			if (auto type = TypeFromDeclaration(TextBeforeName(d)))
-				return type;
-		}
-		else if (d.Kind == SymbolKind::Macro) {
-			if (auto type = MacroType(d, depth + 1))
-				return type;
-		}
-	}
-	return std::nullopt;
-}
-
-std::optional<TypeName> CMainFrame::MacroType(DefinitionLocation const& macro, int depth) {
-	// what a macro's body is made of: #define this_rq() this_cpu_ptr(&runqueues) is runqueues' type,
-	// #define current get_current() get_current()'s, #define to_foo(x) container_of(x, struct foo, node) struct foo
-	if (depth > 3)
-		return std::nullopt;
-	auto lines = FileLines(macro.Path);
-	if (macro.Line >= lines.size())
-		return std::nullopt;
-	std::string text;
-	for (auto i = macro.Line; i <= std::min<uint32_t>(std::max(macro.EndLine, macro.Line), static_cast<uint32_t>(lines.size() - 1)); i++) {
-		auto line = lines[i];
-		while (!line.empty() && (line.back() == '\r' || line.back() == '\\' || line.back() == ' ' || line.back() == '\t'))
-			line.remove_suffix(1);
-		text += line;
-		text += ' ';
-	}
-	auto at = text.find(macro.Name, std::min<size_t>(macro.Column, text.size()));
-	if (at == std::string::npos)
-		return std::nullopt;
-	std::string_view body(text);
-	body.remove_prefix(at + macro.Name.size());
-	// its parameters aren't anything to look up
-	std::unordered_set<std::string> parameters;
-	if (body.starts_with('(')) {
-		auto close = body.find(')');
-		if (close == std::string_view::npos)
-			return std::nullopt;
-		for (auto const& p : SplitArguments(body.substr(1, close - 1)))
-			parameters.insert(p);
-		body.remove_prefix(close + 1);
-	}
-	// the names in it, and whether each is called (with its arguments)
-	struct Name {
-		std::string Text;
-		bool Call;
-		std::string Arguments;
-	};
-	std::vector<Name> names;
-	for (size_t i = 0; i < body.size();) {
-		if (!IsIdentStart(body[i]) || (i > 0 && IsIdentChar(body[i - 1]))) {
-			i++;
-			continue;
-		}
-		auto start = i;
-		while (i < body.size() && IsIdentChar(body[i]))
-			i++;
-		std::string word(body.substr(start, i - start));
-		if (IsCKeyword(word) || parameters.contains(word) || word == macro.Name)
-			continue;
-		auto next = body.find_first_not_of(" \t", i);
-		Name name{ word, next != std::string_view::npos && body[next] == '(', {} };
-		if (name.Call) {
-			int nesting = 0;
-			for (auto j = next; j < body.size(); j++) {
-				if (body[j] == '(')
-					nesting++;
-				else if (body[j] == ')' && --nesting == 0) {
-					name.Arguments = std::string(body.substr(next + 1, j - next - 1));
-					break;
-				}
-			}
-		}
-		names.push_back(std::move(name));
-	}
-	// a container_of() first, then the variables (this_cpu_ptr(&runqueues) is about runqueues), then the calls
-	for (auto const& name : names) {
-		if (name.Call) {
-			if (auto type = ContainerType(name.Text, name.Arguments))
-				return type;
-		}
-	}
-	for (auto const& name : names) {
-		if (!name.Call) {
-			if (auto type = NameType(nullptr, name.Text, -1, depth + 1))
-				return type;
-		}
-	}
-	for (auto const& name : names) {
-		if (name.Call) {
-			if (auto type = CallType(nullptr, name.Text, name.Arguments, -1, depth + 1))
-				return type;
-		}
-	}
-	return std::nullopt;
+MemberResolver* CMainFrame::Resolver() {
+	// the UI's: the open version's files read by path, made again for another version, tree or architecture
+	if (!m_Source || !m_Db.IsOpen())
+		return nullptr;
+	if (!m_Resolver)
+		m_Resolver = std::make_unique<MemberResolver>(m_Db, m_Source->Version(),
+			[this](std::string const& path) -> std::optional<std::string> {
+				if (auto text = FileText(path))
+					return *text;
+				return std::nullopt;
+			}, m_PreferredArch);
+	m_Resolver->TrimCaches();
+	return m_Resolver.get();
 }
 
 std::optional<DefinitionLocation> CMainFrame::ResolveMember(CSourceView* view, MemberAccess const& access) {
-	if (!m_Source || !m_Db.IsOpen() || !view || access.Members.empty())
+	auto resolver = Resolver();
+	if (!resolver || !view || access.Members.empty())
 		return std::nullopt;
-	auto type = RootType(view, access);
-	for (size_t i = 0; type && i + 1 < access.Members.size(); i++) {
-		auto member = FindMemberIn(TypeContainers(*type, 0), access.Members[i]);
-		if (!member)
-			return std::nullopt;
-		type = TypeFromDeclaration(TextBeforeName(*member));
+	std::vector<std::string> chain{ access.Root };
+	chain.insert(chain.end(), access.Members.begin(), access.Members.end());
+	// the root's type when the text tells: a cast, or a parameter's or local's declaration; a call's arguments' types
+	// (a macro's expansion is typed with them); else the resolver's (a global, current, a call's result)
+	std::optional<TypeName> rootType;
+	MemberResolver::Locals locals;
+	if (!access.CastType.empty())
+		rootType = TypeName{ access.CastType, access.CastTag };
+	else if (access.RootIsCall) {
+		for (auto const& argument : SplitArguments(access.RootArguments)) {
+			std::string_view name = argument;
+			while (!name.empty() && (name.front() == '&' || name.front() == '*' || name.front() == '(' || name.front() == ' '))
+				name.remove_prefix(1);
+			while (!name.empty() && (name.back() == ')' || name.back() == ' '))
+				name.remove_suffix(1);
+			if (name.empty() || !IsIdentStart(name.front()) || !std::ranges::all_of(name, IsIdentChar))
+				continue;
+			if (auto prefix = view->LocalDeclarationPrefix(access.RootPosition, std::string(name)))
+				if (auto type = TypeFromDeclaration(*prefix))
+					locals.emplace_back(std::string(name), *type);
+		}
 	}
-	if (!type)
-		return std::nullopt;
-	return FindMemberIn(TypeContainers(*type, 0), access.Members.back());
+	else if (access.RootPosition >= 0) {
+		if (auto prefix = view->LocalDeclarationPrefix(access.RootPosition, access.Root))
+			rootType = TypeFromDeclaration(*prefix);
+	}
+	return resolver->ResolveChain(chain, rootType, access.RootIsCall && !rootType, access.RootArguments, locals);
 }
 
 //
@@ -1873,13 +1700,38 @@ LRESULT CMainFrame::OnFileHistory(WORD, WORD, HWND, BOOL&) {
 	m_HistoryJob = std::jthread([hWnd = m_hWnd, generation, repository = m_Source->Location(), versions = m_Source->Versions(),
 		path = view->Path()](std::stop_token stop) {
 		::SetThreadDescription(::GetCurrentThread(), L"History");
-		auto keys = GitFileKeys(repository, versions, path);
+		// through renames: the file's path in each version, and its blob there
+		auto file = GitFileVersions(repository, versions, path);
 		if (stop.stop_requested())
 			return;
-		auto changes = new std::vector<FileChange>(FileChanges(versions, keys));
+		auto changes = new std::vector<FileChange>(FileChanges(versions, file.Keys, file.Paths, true));
 		if (!::PostMessage(hWnd, WM_HISTORY_DONE, generation, reinterpret_cast<LPARAM>(changes)))
 			delete changes;
 		});
+	return 0;
+}
+
+void CMainFrame::ShowCommitChange(CSourceView* view, std::string const& commit, std::string const& path) {
+	if (!m_Source || commit.empty())
+		return;
+	// the commit's parent against the commit (the file as it was before it, at the same path: a root commit's is empty)
+	auto shortId = commit.substr(0, 12);
+	ToSideIfCtrl();
+	OpenDiff(path, shortId + "^", shortId);
+}
+
+LRESULT CMainFrame::OnLineChange(WORD, WORD, HWND, BOOL&) {
+	auto view = ActiveView();
+	if (!view || !HasHistory())
+		return 0;
+	auto mark = view->BlameAt(view->CurrentLine());
+	if (!mark) {
+		// blame finds the commit: shown first, then this again
+		SetStatusText(StatusMessage, L"Line's Change: shows the change of the commit Blame names for the line; turn on Blame (Ctrl+Shift+B) first");
+		::MessageBeep(MB_ICONINFORMATION);
+		return 0;
+	}
+	ShowCommitChange(view, mark->Commit, mark->Path.empty() ? view->Path() : mark->Path);
 	return 0;
 }
 
@@ -1931,6 +1783,7 @@ LRESULT CMainFrame::OnManageIndexes(WORD, WORD, HWND, BOOL&) {
 		StopIndexing();
 		StopSearch();
 		StopCallers();
+		m_Resolver.reset();
 		m_Db.Close();
 		bool ok = true;
 		for (auto suffix : { L"-wal", L"-shm", L"" }) {
@@ -2031,7 +1884,7 @@ LRESULT CMainFrame::OnBlameDone(UINT, WPARAM, LPARAM lParam, BOOL&) {
 			label = std::format("{} {:<18} {}", hunk.Commit.substr(0, 8), author, date);
 		}
 		commits.insert(hunk.Commit);
-		marks.push_back({ hunk.FirstLine, hunk.Lines, std::move(label), hunk.Commit });
+		marks.push_back({ hunk.FirstLine, hunk.Lines, std::move(label), hunk.Commit, hunk.Path });
 	}
 	view->SetBlame(std::move(marks));
 	SetStatusText(StatusMessage, std::format(L"Blame: {} commits, {:.1f} s; click the margin for a commit's message",
@@ -2360,38 +2213,30 @@ std::vector<CCallTreeView::Node> CMainFrame::FindCallees(CCallTreeView::Node con
 		if (callees.size() >= 300)
 			break;
 		auto const& root = call.Chain.front();
-		// the root's type: a cast's, a call's result, a parameter or local of this function, else a global
-		std::optional<TypeName> type;
+		// the root's type when this function's text tells (a cast, a parameter or local; a call's arguments'), then the
+		// resolver's: the member's definition, its struct the one it's in
 		auto offset = bodyStart + call.Offset;
-		if (call.CastType)
-			type = call.CastType;
-		else if (call.RootIsCall)
-			type = CallType(nullptr, root, call.RootArguments, -1, 0);
-		else if (auto declaration = FindDeclaration(definition, root, offset))
-			type = TypeFromDeclaration(DeclarationPrefix(definition, *declaration));
-		else
-			type = NameType(nullptr, root, -1, 0);
-		// then each member's, up to the one called
-		std::optional<DefinitionLocation> member;
-		for (size_t i = 1; type && i < call.Chain.size(); i++) {
-			member = FindMemberIn(TypeContainers(*type, 0), call.Chain[i]);
-			if (!member)
-				type.reset();
-			else if (i + 1 < call.Chain.size())
-				type = TypeFromDeclaration(TextBeforeName(*member));
+		std::optional<TypeName> type = call.CastType;
+		MemberResolver::Locals locals;
+		auto localType = [&](std::string const& name) -> std::optional<TypeName> {
+			if (auto declaration = FindDeclaration(definition, name, offset))
+				return TypeFromDeclaration(DeclarationPrefix(definition, *declaration));
+			return std::nullopt;
+		};
+		if (!type && call.RootIsCall) {
+			for (auto const& argument : SplitArguments(call.RootArguments))
+				if (!argument.empty() && IsIdentStart(argument[0]) && std::ranges::all_of(argument, IsIdentChar))
+					if (auto t = localType(argument))
+						locals.emplace_back(argument, *t);
 		}
-		if (!type || !member)
+		else if (!type)
+			type = localType(root);
+		auto resolver = Resolver();
+		auto member = resolver ? resolver->ResolveChain(call.Chain, type, call.RootIsCall && !type, call.RootArguments, locals) : std::nullopt;
+		if (!member || member->Scope.empty())
 			continue;
-		// the struct the member is in, by its tag (what initializers name): the container holding the member's line
-		std::string structName;
-		for (auto const& container : TypeContainers(*type, 0)) {
-			if (container.Path == member->Path && member->Line >= container.Line && member->Line <= container.EndLine &&
-				(container.Kind == SymbolKind::Struct || container.Kind == SymbolKind::Union)) {
-				structName = container.Name;
-				break;
-			}
-		}
-		if (structName.empty() || !seen.insert(structName + "." + call.Chain.back()).second)
+		auto const& structName = member->Scope;
+		if (!seen.insert(structName + "." + call.Chain.back()).second)
 			continue;
 		auto line = node.Line + static_cast<uint32_t>(std::count(definition.begin(), definition.begin() + offset, '\n'));
 		CCallTreeView::Node pointer{ call.Chain.back(), SymbolKind::Variable, node.Path, line, 0, true, line, 0, 1, false, false };
@@ -2440,10 +2285,35 @@ void CMainFrame::SaveSession() {
 			if (m_DiffPages.contains(data))
 				continue;
 			auto view = static_cast<CSourceView*>(data);
-			m_Session += std::format(L"{}\t{}\t{}\t{}\n", ToWide(view->Path()), view->CurrentLine(), view->FirstVisibleLine(), group);
+			auto [line, first] = view->IsLoaded() ? std::pair{ view->CurrentLine(), view->FirstVisibleLine() } : view->DeferredPosition();
+			m_Session += std::format(L"{}\t{}\t{}\t{}\n", ToWide(view->Path()), line, first, group);
 		}
 		group++;
 	}
+}
+
+CSourceView* CMainFrame::AddDeferredTab(std::string const& path, int line, int firstVisible) {
+	if (!m_Source || FindTab(path) >= 0)
+		return nullptr;
+	auto view = new CSourceView(this, path);
+	view->Create(Tabs(), rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN);
+	view->SetDeferred(line, firstVisible);
+	Tabs().AddPage(view->m_hWnd, FileName(path).c_str(), TabImageFor(path), view);
+	return view;
+}
+
+void CMainFrame::EnsureLoaded(CSourceView* view) {
+	if (!view || view->IsLoaded() || !m_Source)
+		return;
+	auto [line, first] = view->DeferredPosition();
+	auto text = m_Source->ReadFile(view->Path());
+	if (!text)
+		SetStatusText(StatusMessage, std::format(L"Cannot read {}", ToWide(view->Path())).c_str());
+	view->SetText(text.value_or(std::string()));
+	ApplyConfig(view);
+	ApplyBookmarks(view);
+	view->RestorePosition(line, first);
+	UpdateOutline();
 }
 
 void CMainFrame::RestoreSession() {
@@ -2468,14 +2338,21 @@ void CMainFrame::RestoreSession() {
 		if (side && !SideVisible())
 			ShowSide(true);
 		SetGroup(side ? 1 : 0);
-		if (auto view = OpenFile(ToUtf8(fields[0]))) {
-			view->RestorePosition(_wtoi(fields[1].c_str()), _wtoi(fields[2].c_str()));
+		// the tabs made without their text: each is read when it's first shown
+		m_Restoring = true;
+		if (AddDeferredTab(ToUtf8(fields[0]), _wtoi(fields[1].c_str()), _wtoi(fields[2].c_str())))
 			opened++;
-		}
+		m_Restoring = false;
 	}
 	SetGroup(0);
 	if (m_SessionActive >= 0 && m_SessionActive < m_Tabs.GetPageCount())
 		m_Tabs.SetActivePage(m_SessionActive);
+	// the groups' shown tabs, read now
+	for (auto tabs : { &m_Tabs, &m_SideTabs }) {
+		auto page = tabs->IsWindow() ? tabs->GetActivePage() : -1;
+		if (page >= 0 && !m_DiffPages.contains(tabs->GetPageData(page)))
+			EnsureLoaded(static_cast<CSourceView*>(tabs->GetPageData(page)));
+	}
 	if (auto view = ActiveView())
 		view->SetFocus();
 }

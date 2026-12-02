@@ -108,6 +108,7 @@ BEGIN
         MENUITEM "File &History\tCtrl+Shift+H",  ID_HISTORY_FILE
         MENUITEM "F&unction History\tCtrl+Alt+Shift+H", ID_HISTORY_FUNCTION
         MENUITEM "&Blame\tCtrl+Shift+B",         ID_HISTORY_BLAME
+        MENUITEM "&Line's Change\tCtrl+Shift+G", ID_HISTORY_LINE_CHANGE
     END
     POPUP "&Index"
     BEGIN
@@ -181,6 +182,7 @@ BEGIN
     "H",            ID_HISTORY_FILE,        VIRTKEY, SHIFT, CONTROL, NOINVERT
     "H",            ID_HISTORY_FUNCTION,    VIRTKEY, SHIFT, CONTROL, ALT, NOINVERT
     "B",            ID_HISTORY_BLAME,       VIRTKEY, SHIFT, CONTROL, NOINVERT
+    "G",            ID_HISTORY_LINE_CHANGE, VIRTKEY, SHIFT, CONTROL, NOINVERT
     "C",            ID_EDIT_COPY_LOCATION,  VIRTKEY, SHIFT, CONTROL, NOINVERT
     "H",            ID_GO_CALL_HIERARCHY,   VIRTKEY, SHIFT, ALT, NOINVERT
     "F",            ID_SEARCH_FIND,           VIRTKEY, CONTROL, NOINVERT

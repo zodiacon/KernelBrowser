@@ -58,6 +58,8 @@ public:
 	void SetStatusText(int pane, PCWSTR text) override;
 	HFONT UIFont() const override { return m_UIFont.m_hFont; }
 	void ShowCommit(CSourceView* view, std::string const& commit, int line) override;
+	void ShowCommitChange(CSourceView* view, std::string const& commit, std::string const& path) override;
+	LRESULT OnLineChange(WORD, WORD, HWND, BOOL&);
 	void OpenRelatedPath(CSourceView* view, std::string const& target) override;
 	std::string DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint,
 		std::optional<std::string> const& callArguments = {}) override;
@@ -148,6 +150,7 @@ public:
 		COMMAND_ID_HANDLER(ID_HISTORY_COMPARE, OnCompare)
 		COMMAND_ID_HANDLER(ID_HISTORY_FILE, OnFileHistory)
 		COMMAND_ID_HANDLER(ID_HISTORY_FUNCTION, OnFunctionHistory)
+		COMMAND_ID_HANDLER(ID_HISTORY_LINE_CHANGE, OnLineChange)
 		COMMAND_ID_HANDLER(ID_INDEX_MANAGE, OnManageIndexes)
 		COMMAND_ID_HANDLER(ID_HISTORY_COMPARE_TREE, OnCompareTree)
 		COMMAND_ID_HANDLER(ID_GO_HEADER_SOURCE, OnHeaderSource)
@@ -332,16 +335,15 @@ private:
 	// the version's files, read through a small cache, and the helpers for following p->member
 	std::string const* FileText(std::string const& path);
 	std::vector<std::string_view> FileLines(std::string const& path);
-	std::string TextBeforeName(DefinitionLocation const& d);
-	std::vector<DefinitionLocation> TypeContainers(TypeName const& type, int depth);
-	std::optional<DefinitionLocation> FindMemberIn(std::vector<DefinitionLocation> const& containers, std::string const& member);
-	std::optional<TypeName> RootType(CSourceView* view, MemberAccess const& access);
-	// the type of a name (a local, a global, a macro), of what a call returns, of what a macro's body is
-	std::optional<TypeName> NameType(CSourceView* view, std::string const& name, intptr_t position, int depth);
-	std::optional<TypeName> CallType(CSourceView* view, std::string const& name, std::string const& arguments, intptr_t position, int depth);
-	std::optional<TypeName> MacroType(DefinitionLocation const& macro, int depth);
+	// following p->a.b to its struct's member: the library's resolver (the open version's; null without an index)
+	MemberResolver* Resolver();
+	std::unique_ptr<MemberResolver> m_Resolver;
 	void SaveSession();
 	void RestoreSession();
+	// a session's tab, its text read when it's first shown; loading a deferred one
+	CSourceView* AddDeferredTab(std::string const& path, int line, int firstVisible);
+	void EnsureLoaded(CSourceView* view);
+	bool m_Restoring{ false };
 	LRESULT OnTreeItemExpanding(int, LPNMHDR, BOOL&);
 	LRESULT OnTreeOpen(int, LPNMHDR, BOOL&);
 	LRESULT OnPageActivated(int, LPNMHDR, BOOL&);

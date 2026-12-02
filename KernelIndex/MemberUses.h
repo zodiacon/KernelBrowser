@@ -4,6 +4,7 @@
 #include "SourceProvider.h"
 #include "SymbolDb.h"
 #include "Symbols.h"
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -62,6 +63,11 @@ class MemberResolver {
 public:
 	MemberResolver(SymbolDb& db, std::string version, std::vector<SourceFile> const& files,
 		std::unique_ptr<IContentReader> reader, std::string arch);
+	// reading files by path (the UI's: the provider's current version, no file list needed)
+	using ReadFile = std::function<std::optional<std::string>(std::string const& path)>;
+	MemberResolver(SymbolDb& db, std::string version, ReadFile readFile, std::string arch);
+	// a long-lived one's caches kept to a size (between lookups only: the files' texts go)
+	void TrimCaches();
 
 	// the member's definition, nullopt when a type along the way isn't known
 	std::optional<DefinitionLocation> Resolve(MemberUse const& use);
@@ -93,6 +99,7 @@ private:
 	std::string m_Version, m_Arch;
 	std::unordered_map<std::string, SourceFile> m_Files;
 	std::unique_ptr<IContentReader> m_Reader;
+	ReadFile m_ReadFile;
 	std::unordered_map<std::string, std::vector<DefinitionLocation>> m_Definitions;
 	std::unordered_map<std::string, std::unique_ptr<FileText>> m_Texts;
 	std::unordered_map<std::string, std::vector<DefinitionLocation>> m_Containers;
