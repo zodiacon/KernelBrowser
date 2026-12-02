@@ -5,6 +5,7 @@
 #include "FindInFilesDlg.h"
 #include <CodeText.h>
 #include <fstream>
+#include <sstream>
 #include "Utf8.h"
 #include <WTLHelper.h>
 #include <ToolbarHelper.h>
@@ -119,7 +120,7 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_GO_QUICK_INFO, view != nullptr);
 	UIEnable(ID_SEARCH_FIND_NEXT, view != nullptr);
 	UIEnable(ID_SEARCH_FIND_PREV, view != nullptr);
-	UIEnable(ID_VIEW_CLEAR_CONFIG, !m_ConfigDefinitions.empty());
+	UIEnable(ID_VIEW_CLEAR_CONFIG, m_Config.has_value());
 	UISetCheck(ID_VIEW_OUTLINE, m_LeftSplitter.GetSinglePaneMode() == SPLIT_PANE_NONE);
 	UIUpdateToolBar();
 	return FALSE;
@@ -189,8 +190,6 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 	CReBarCtrl(m_hWndToolBar).MinimizeBand(0);   // the spare width goes to the pickers' band, not the tool bar's
 	m_Splitter.SetSplitterPos(scale(300));
 	CreatePalette();
-	if (auto config = m_ConfigPath; !config.empty() && !LoadConfig(config))
-		m_ConfigPath.clear();
 
 	auto loop = _Module.GetMessageLoop();
 	loop->AddMessageFilter(this);
@@ -211,6 +210,7 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 LRESULT CMainFrame::OnDestroy(UINT, WPARAM, LPARAM, BOOL& bHandled) {
 	StopIndexing();
 	StopSearch();
+	SaveSession();
 	for (auto bitmap : m_MenuBitmaps)
 		::DeleteObject(bitmap);
 	m_MenuBitmaps.clear();
@@ -276,7 +276,10 @@ void CMainFrame::SetStartup(std::wstring location, std::string file, int line) {
 }
 
 LRESULT CMainFrame::OnOpenLast(UINT, WPARAM, LPARAM, BOOL&) {
-	if (OpenSourceLocation(m_LastLocation, m_LastVersion) && !m_StartFile.empty())
+	if (!OpenSourceLocation(m_LastLocation, m_LastVersion))
+		return 0;
+	RestoreSession();
+	if (!m_StartFile.empty())
 		NavigateTo(m_StartFile, std::max(0, m_StartLine - 1), 0, 0);
 	return 0;
 }
@@ -312,6 +315,21 @@ bool CMainFrame::OpenSourceLocation(std::wstring const& path, std::string const&
 	m_FileTree.Clear();
 	m_Source = std::move(source);
 	m_LastLocation = path;
+
+	// a .config belongs to its tree: the one chosen for this tree again, else one at its root (a configured build)
+	if (m_ConfigLocation != path) {
+		m_Config.reset();
+		m_ConfigPath.clear();
+		m_ConfigLocation.clear();
+	}
+	if (!m_ConfigPath.empty() && !m_Config && !LoadConfig(m_ConfigPath))
+		m_ConfigPath.clear();
+	if (!m_Config) {
+		std::error_code ec;
+		auto candidate = std::filesystem::path(path) / L".config";
+		if (std::filesystem::is_regular_file(candidate, ec))
+			LoadConfig(candidate.wstring());
+	}
 
 	m_DbPath = SymbolDb::DefaultPathFor(m_Source->Location());
 	if (!m_Db.Open(m_DbPath))
@@ -360,6 +378,7 @@ bool CMainFrame::SwitchVersion(std::string const& version) {
 		if (auto text = m_Source->ReadFile(view->Path())) {
 			auto line = view->CurrentLine(), first = view->FirstVisibleLine();
 			view->SetText(*text);
+			ApplyConfig(view);
 			view->RestorePosition(line, first);
 		}
 		else {
@@ -936,39 +955,13 @@ std::string CMainFrame::DescribeSymbol(CSourceView* view, std::string const& wor
 }
 
 bool CMainFrame::LoadConfig(std::wstring const& path) {
-	std::ifstream file(std::filesystem::path(path), std::ios::binary);
-	if (!file)
+	auto config = KernelConfig::Load(std::filesystem::path(path));
+	if (!config)
 		return false;
-	// CONFIG_FOO=y: defined; =m: CONFIG_FOO_MODULE (as autoconf.h has it); a number or string: its value or 1
-	std::string definitions = "__KERNEL__=1 IS_ENABLED(x)=x IS_BUILTIN(x)=x IS_REACHABLE(x)=x IS_MODULE(x)=0";
-	size_t count = 0;
-	std::string line;
-	while (std::getline(file, line)) {
-		if (!line.starts_with("CONFIG_"))
-			continue;
-		auto eq = line.find('=');
-		if (eq == std::string::npos)
-			continue;
-		auto name = line.substr(0, eq);
-		auto value = line.substr(eq + 1);
-		while (!value.empty() && (value.back() == '\r' || value.back() == ' '))
-			value.pop_back();
-		if (value == "y")
-			definitions += " " + name + "=1";
-		else if (value == "m")
-			definitions += " " + name + "_MODULE=1";
-		else if (!value.empty() && value.find_first_not_of("0123456789xabcdefABCDEF-") == std::string::npos)
-			definitions += " " + name + "=" + value;
-		else if (!value.empty())
-			definitions += " " + name + "=1";
-		else
-			continue;
-		count++;
-	}
-	if (count == 0)
-		return false;
+	auto count = config->Values.size();
+	m_Config = std::move(*config);
 	m_ConfigPath = path;
-	m_ConfigDefinitions = std::move(definitions);
+	m_ConfigLocation = m_LastLocation;
 	for (int i = 0; i < m_Tabs.GetPageCount(); i++)
 		ApplyConfig(static_cast<CSourceView*>(m_Tabs.GetPageData(i)));
 	SetStatusText(StatusMessage, std::format(L"{}: {} options; code it leaves out is dimmed", path, count).c_str());
@@ -976,7 +969,42 @@ bool CMainFrame::LoadConfig(std::wstring const& path) {
 }
 
 void CMainFrame::ApplyConfig(CSourceView* view) const {
-	view->SetPreprocessorDefinitions(m_ConfigDefinitions);
+	view->SetConfig(m_Config ? &*m_Config : nullptr);
+}
+
+//
+// The session: the tabs open when the app closed, reopened for the same tree
+//
+
+void CMainFrame::SaveSession() {
+	m_Session.clear();
+	m_SessionLocation = m_LastLocation;
+	m_SessionActive = m_Tabs.GetActivePage();
+	for (int i = 0; i < m_Tabs.GetPageCount(); i++) {
+		auto view = static_cast<CSourceView*>(m_Tabs.GetPageData(i));
+		m_Session += std::format(L"{}\t{}\t{}\n", ToWide(view->Path()), view->CurrentLine(), view->FirstVisibleLine());
+	}
+}
+
+void CMainFrame::RestoreSession() {
+	if (m_Session.empty() || m_SessionLocation != m_LastLocation)
+		return;
+	std::wistringstream lines(m_Session);
+	std::wstring entry;
+	int opened = 0;
+	while (std::getline(lines, entry)) {
+		auto tab1 = entry.find(L'\t'), tab2 = entry.rfind(L'\t');
+		if (tab1 == std::wstring::npos || tab2 == tab1)
+			continue;
+		if (auto view = OpenFile(ToUtf8(entry.substr(0, tab1)))) {
+			view->RestorePosition(_wtoi(entry.c_str() + tab1 + 1), _wtoi(entry.c_str() + tab2 + 1));
+			opened++;
+		}
+	}
+	if (m_SessionActive >= 0 && m_SessionActive < m_Tabs.GetPageCount())
+		m_Tabs.SetActivePage(m_SessionActive);
+	if (auto view = ActiveView())
+		view->SetFocus();
 }
 
 LRESULT CMainFrame::OnLoadConfig(WORD, WORD, HWND, BOOL&) {
@@ -1005,7 +1033,7 @@ LRESULT CMainFrame::OnLoadConfig(WORD, WORD, HWND, BOOL&) {
 
 LRESULT CMainFrame::OnClearConfig(WORD, WORD, HWND, BOOL&) {
 	m_ConfigPath.clear();
-	m_ConfigDefinitions.clear();
+	m_Config.reset();
 	for (int i = 0; i < m_Tabs.GetPageCount(); i++)
 		ApplyConfig(static_cast<CSourceView*>(m_Tabs.GetPageData(i)));
 	SaveSettings();
@@ -1472,6 +1500,21 @@ void CMainFrame::LoadSettings() {
 		m_PreferredArch = ToUtf8(arch);
 	m_PaletteRecent = read(L"PaletteRecent");
 	m_ConfigPath = read(L"ConfigFile");
+	m_ConfigLocation = read(L"ConfigLocation");
+	m_SessionLocation = read(L"SessionLocation");
+	{
+		ULONG chars = 0;
+		if (key.QueryStringValue(L"Session", nullptr, &chars) == ERROR_SUCCESS && chars > 1) {
+			m_Session.resize(chars);
+			if (key.QueryStringValue(L"Session", m_Session.data(), &chars) == ERROR_SUCCESS)
+				m_Session.resize(wcslen(m_Session.c_str()));
+			else
+				m_Session.clear();
+		}
+		DWORD active = 0;
+		if (key.QueryDWORDValue(L"SessionActive", active) == ERROR_SUCCESS)
+			m_SessionActive = static_cast<int>(active);
+	}
 	m_FindFiles = read(L"FindFiles");
 	DWORD options = 0;
 	if (key.QueryDWORDValue(L"FindOptions", options) == ERROR_SUCCESS) {
@@ -1506,6 +1549,10 @@ void CMainFrame::SaveSettings() const {
 	key.SetDWORDValue(L"DarkMode", WTLHelper::IsDarkMode() ? 1 : 0);
 	key.SetStringValue(L"PaletteRecent", m_PaletteRecent.c_str());
 	key.SetStringValue(L"ConfigFile", m_ConfigPath.c_str());
+	key.SetStringValue(L"ConfigLocation", m_ConfigLocation.c_str());
+	key.SetStringValue(L"SessionLocation", m_SessionLocation.c_str());
+	key.SetStringValue(L"Session", m_Session.c_str());
+	key.SetDWORDValue(L"SessionActive", static_cast<DWORD>(m_SessionActive));
 	key.SetStringValue(L"FindFiles", m_FindFiles.c_str());
 	key.SetDWORDValue(L"FindOptions", (m_FindOptions.MatchCase ? 1 : 0) | (m_FindOptions.WholeWord ? 2 : 0) |
 		(m_FindOptions.Regex ? 4 : 0) | (m_FindOptions.CodeOnly ? 8 : 0));

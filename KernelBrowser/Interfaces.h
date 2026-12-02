@@ -23,6 +23,8 @@ struct IMainFrame {
 	// the hover's text: where the best definition is and what it looks like; "" for none
 	virtual std::string DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint) = 0;
 	virtual void CaretLineChanged(CSourceView* view, int line) = 0;
+	// opens the file (if it isn't) and selects there, with a history entry
+	virtual void NavigateTo(std::string const& path, int line, int column, int length) = 0;
 	virtual void SetStatusText(int pane, PCWSTR text) = 0;
 };
 

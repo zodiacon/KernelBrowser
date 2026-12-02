@@ -117,20 +117,90 @@ LRESULT CResultsView::OnGetDispInfo(int, LPNMHDR hdr, BOOL&) {
 		case ColumnLine:
 			m_Buffer = std::to_wstring(row.Hit.Line + 1);
 			break;
-		case ColumnText: {
-			// the line without its indentation, tabs as spaces
-			std::string_view text = row.Hit.Text;
-			while (!text.empty() && (text.front() == ' ' || text.front() == '\t'))
-				text.remove_prefix(1);
-			m_Buffer = ToWide(text);
-			std::ranges::replace(m_Buffer, L'\t', L' ');
+		case ColumnText:
+			m_Buffer = ShownText(row.Hit).Text;
 			break;
-		}
 		default:
 			m_Buffer.clear();
 	}
 	item.pszText = m_Buffer.data();
 	return 0;
+}
+
+CResultsView::Shown CResultsView::ShownText(SearchHit const& hit) {
+	// the line without its indentation, tabs as spaces; the match's bytes mapped to characters
+	std::string_view text = hit.Text;
+	size_t indent = 0;
+	while (indent < text.size() && (text[indent] == ' ' || text[indent] == '\t'))
+		indent++;
+	Shown shown;
+	shown.Text = ToWide(text.substr(indent));
+	std::ranges::replace(shown.Text, L'\t', L' ');
+	if (hit.Column >= indent && hit.Column <= text.size()) {
+		shown.MatchStart = ToWide(text.substr(indent, hit.Column - indent)).size();
+		auto end = std::min<size_t>(hit.Column + hit.Length, text.size());
+		shown.MatchLength = ToWide(text.substr(hit.Column, end - hit.Column)).size();
+	}
+	return shown;
+}
+
+LRESULT CResultsView::OnCustomDraw(int, LPNMHDR hdr, BOOL& bHandled) {
+	if (hdr->hwndFrom != m_List) {
+		bHandled = FALSE;
+		return CDRF_DODEFAULT;
+	}
+	auto cd = reinterpret_cast<NMLVCUSTOMDRAW*>(hdr);
+	switch (cd->nmcd.dwDrawStage) {
+		case CDDS_PREPAINT:
+			return CDRF_NOTIFYITEMDRAW;
+		case CDDS_ITEMPREPAINT:
+			return CDRF_NOTIFYSUBITEMDRAW;
+		case CDDS_ITEMPREPAINT | CDDS_SUBITEM: {
+			// the Text column draws its match highlighted; a selected row is left to the list (its theme's colors)
+			auto index = static_cast<int>(cd->nmcd.dwItemSpec);
+			if (cd->iSubItem != ColumnText || index < 0 || index >= static_cast<int>(m_Rows.size()) ||
+				(m_List.GetItemState(index, LVIS_SELECTED) & LVIS_SELECTED))
+				return CDRF_DODEFAULT;
+			auto shown = ShownText(m_Rows[index].Hit);
+			if (shown.MatchLength == 0)
+				return CDRF_DODEFAULT;
+
+			CDCHandle dc(cd->nmcd.hdc);
+			CRect rc;
+			m_List.GetSubItemRect(index, ColumnText, LVIR_BOUNDS, &rc);
+			auto dark = WTLHelper::IsDarkMode();
+			auto back = m_List.GetBkColor();
+			dc.FillSolidRect(&rc, back == CLR_NONE ? ::GetSysColor(COLOR_WINDOW) : back);
+			rc.left += Scale(6);
+			rc.right -= Scale(2);
+			auto old = dc.SelectFont(m_Font);
+			dc.SetBkMode(TRANSPARENT);
+			auto draw = [&](std::wstring_view piece, COLORREF color, COLORREF back) {
+				if (piece.empty() || rc.left >= rc.right)
+					return;
+				CRect measure(rc);
+				dc.DrawText(piece.data(), static_cast<int>(piece.size()), &measure, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT);
+				CRect box(rc.left, rc.top + 1, std::min(rc.left + measure.Width(), rc.right), rc.bottom - 1);
+				if (back != CLR_NONE)
+					dc.FillSolidRect(&box, back);
+				dc.SetTextColor(color);
+				dc.DrawText(piece.data(), static_cast<int>(piece.size()), &rc, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+				rc.left += measure.Width();
+			};
+			std::wstring_view text = shown.Text;
+			auto start = std::min(shown.MatchStart, text.size());
+			auto length = std::min(shown.MatchLength, text.size() - start);
+			auto fore = m_List.GetTextColor();
+			if (fore == CLR_NONE || fore == CLR_DEFAULT)
+				fore = ::GetSysColor(COLOR_WINDOWTEXT);
+			draw(text.substr(0, start), fore, CLR_NONE);
+			draw(text.substr(start, length), dark ? RGB(255, 255, 255) : RGB(0, 0, 0), dark ? RGB(119, 88, 18) : RGB(255, 214, 120));
+			draw(text.substr(start + length), fore, CLR_NONE);
+			dc.SelectFont(old);
+			return CDRF_SKIPDEFAULT;
+		}
+	}
+	return CDRF_DODEFAULT;
 }
 
 LRESULT CResultsView::OnItemActivate(int, LPNMHDR hdr, BOOL&) {

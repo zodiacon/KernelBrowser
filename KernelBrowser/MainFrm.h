@@ -7,6 +7,7 @@
 #include <SymbolDb.h>
 #include <Indexer.h>
 #include <TextSearch.h>
+#include <KernelConfig.h>
 #include <CommandPalette.h>
 #include "Interfaces.h"
 #include "FileTree.h"
@@ -47,6 +48,7 @@ public:
 	void OpenRelatedPath(CSourceView* view, std::string const& target) override;
 	std::string DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint) override;
 	void CaretLineChanged(CSourceView* view, int line) override;
+	void NavigateTo(std::string const& path, int line, int column, int length) override;
 
 	BEGIN_MSG_MAP(CMainFrame)
 		MESSAGE_HANDLER(WM_CREATE, OnCreate)
@@ -159,6 +161,9 @@ private:
 	// a .config: CONFIG_* definitions for the views' #if tracking; false if it can't be read
 	bool LoadConfig(std::wstring const& path);
 	void ApplyConfig(CSourceView* view) const;
+	// the open tabs and their positions, saved for the next run / reopened
+	void SaveSession();
+	void RestoreSession();
 	LRESULT OnTreeItemExpanding(int, LPNMHDR, BOOL&);
 	LRESULT OnTreeOpen(int, LPNMHDR, BOOL&);
 	LRESULT OnPageActivated(int, LPNMHDR, BOOL&);
@@ -207,7 +212,6 @@ private:
 	CSourceView* ActiveView() const;
 	int FindTab(std::string_view path) const;
 	CSourceView* OpenFile(std::string const& path);
-	void NavigateTo(std::string const& path, int line, int column, int length);
 	void PushHistory();
 	std::optional<Location> CurrentLocation() const;
 	void GoToLocation(Location const& location);
@@ -253,7 +257,10 @@ private:
 	COutlineView m_Outline;
 	bool m_OutlinePlaced{ false };
 	std::wstring m_ConfigPath;
-	std::string m_ConfigDefinitions;
+	std::wstring m_ConfigLocation;              // the tree it was loaded for
+	std::optional<KernelConfig> m_Config;
+	std::wstring m_SessionLocation, m_Session;   // the tabs last open (path\tline\tfirst visible, one per line)
+	int m_SessionActive{ -1 };
 	std::string m_DescribeKey, m_DescribeText;   // the last file the hover read (version|path), and its text
 	CCustomHorSplitterWindow m_EditorSplitter;
 	CNativeCustomTabView m_Tabs;

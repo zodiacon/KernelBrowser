@@ -6,6 +6,8 @@
 #include "Interfaces.h"
 #include "FindBar.h"
 
+struct KernelConfig;
+
 //
 // A read-only source file in Scintilla, with the lexer for its language (C, Makefile, Kconfig, Rust; plain text
 // otherwise).
@@ -13,7 +15,7 @@
 //   Makefile's foo.o and dir/, a Kconfig's symbols and source "path"); Ctrl+click or F12 follows it through the frame.
 // - Hovering an identifier shows its definition in a call tip.
 // - Ctrl+F shows the find bar (the view's "tool bar").
-// - With a .config loaded, code its #if's leave out is dimmed (the C lexer's preprocessor tracking).
+// - With a .config loaded, code its #if's leave out is dimmed (FindInactiveLines, an indicator over the lines).
 //
 class CSourceView : public CFrameView<CSourceView, IMainFrame>, public CFindBar::IHost {
 public:
@@ -47,8 +49,8 @@ public:
 	void FindNext(int direction);       // F3 / Shift+F3: with the last text, or the bar if there's none
 	bool IsFindVisible() const;
 
-	// "CONFIG_A=1 CONFIG_B_MODULE=1 ..." for the C lexer's #if tracking; "" turns it off
-	void SetPreprocessorDefinitions(std::string const& definitions);
+	// dims the lines the configuration's #if's leave out; nullptr: none dimmed
+	void SetConfig(KernelConfig const* config);
 
 	// CFindBar::IHost
 	void OnFind(int direction) override;
@@ -108,6 +110,8 @@ private:
 	void FollowLink(Link link);
 
 	bool ShowSymbolTip(Sci_Position pos);
+	// where word (at wordStart) is declared as a parameter or local of the function it's in, if it is
+	std::optional<Sci_Position> FindLocalDeclaration(Sci_Position wordStart, std::string const& word) const;
 	void RunFind(int direction);
 	void ClearFindHighlights();
 

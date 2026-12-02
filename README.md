@@ -14,7 +14,9 @@ A native Windows (C++/WTL) browser for the Linux kernel sources: syntax highligh
 - **Ctrl+F** finds in the current file (match case, whole word, regular expression), highlighting every match; **F3 / Shift+F3** (or Enter / Shift+Enter in the box) go to the next and previous one, Escape closes the bar.
 - **Hovering** an identifier (or **Ctrl+I** at the caret) shows its definition: the kernel-doc comment, the signature, a macro's body, a struct's first lines or a Kconfig entry.
 - The **outline** under the file tree lists the current file's functions, macros, types and variables, members under their struct; it follows the caret, and selecting an item shows it.
-- **View → Load .config** (a configured build's, or a full defconfig) dims the code its `#if`s leave out. `IS_ENABLED()` counts only built-in (`=y`) options.
+- **View → Load .config** (a configured build's) dims the code its `#if`s leave out; a `.config` at the tree's root is loaded by itself. Options set to `=m` count for `IS_ENABLED()` and `IS_MODULE()` but not for `#ifdef`, as in a real build; a condition that depends on something from a header (`BITS_PER_LONG`, an architecture's macro) isn't dimmed either way.
+- **Locals**: F12, Ctrl+Click and hover on a parameter or local variable go to its declaration in the function.
+- The tabs (and where you were in each) come back the next time the same tree is opened.
 - **Kconfig and Makefiles**: `CONFIG_FOO` (in C, Makefiles and Kconfig files) goes to its `config FOO` entry; in a Makefile `foo.o` opens `foo.c` (or `.S`, `.rs`) and `dir/` its Makefile; in Kconfig `source "path"` opens the file.
 - **Alt+Left / Alt+Right** go back and forward. **Alt+L** shows the current file in the tree.
 - Command line: `KernelBrowser.exe [repository-or-folder] [path/in/tree.c[:line]]`

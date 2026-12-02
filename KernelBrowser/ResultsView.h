@@ -42,6 +42,7 @@ public:
 		MESSAGE_HANDLER(WTLHelper::ThemeChangedMessage, OnThemeChanged)
 		NOTIFY_CODE_HANDLER(LVN_GETDISPINFO, OnGetDispInfo)
 		NOTIFY_CODE_HANDLER(LVN_ITEMACTIVATE, OnItemActivate)
+		NOTIFY_CODE_HANDLER(NM_CUSTOMDRAW, OnCustomDraw)
 	END_MSG_MAP()
 
 private:
@@ -59,6 +60,14 @@ private:
 	LRESULT OnThemeChanged(UINT, WPARAM, LPARAM, BOOL&);
 	LRESULT OnGetDispInfo(int, LPNMHDR, BOOL&);
 	LRESULT OnItemActivate(int, LPNMHDR, BOOL&);
+	LRESULT OnCustomDraw(int, LPNMHDR, BOOL&);
+
+	// the Text column as shown (no indentation, tabs as spaces) and where the match is in it
+	struct Shown {
+		std::wstring Text;
+		size_t MatchStart{ 0 }, MatchLength{ 0 };
+	};
+	static Shown ShownText(SearchHit const& hit);
 
 	int Scale(int value) const;
 	int CaptionHeight() const;

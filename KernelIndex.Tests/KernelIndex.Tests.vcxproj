@@ -87,6 +87,7 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="ConfigTests.cpp" />
     <ClCompile Include="IndexTests.cpp" />
     <ClCompile Include="ParserTests.cpp" />
     <ClCompile Include="SearchTests.cpp" />

@@ -4,6 +4,7 @@
 #include <CParser.h>
 #include <CodeText.h>
 #include <Kconfig.h>
+#include <KernelConfig.h>
 
 namespace {
 	constexpr int IndicatorLink = 8;        // the underline
@@ -39,6 +40,54 @@ namespace {
 		"likely unlikely READ_ONCE WRITE_ONCE container_of EXPORT_SYMBOL EXPORT_SYMBOL_GPL";
 
 	constexpr int IndicatorFind = 10;       // the find bar's matches
+	constexpr int IndicatorInactive = 11;   // lines the loaded .config's #if's leave out: dimmed text
+
+	// a C declaration of word at offset i in (blanked) text: a type before it ("struct rq *rq", "int cpu",
+	// "unsigned long flags"), something like ; = , ) [ after it; or a DEFINE_X(word) / DECLARE_X(word) macro
+	bool IsDeclarationAt(std::string_view text, size_t i, size_t length) {
+		auto after = i + length;
+		while (after < text.size() && (text[after] == ' ' || text[after] == '\t'))
+			after++;
+		if (after >= text.size())
+			return false;
+		char next = text[after];
+		bool assignment = next == '=' && (after + 1 >= text.size() || text[after + 1] != '=');
+		if (next != ';' && next != ',' && next != ')' && next != '[' && !assignment)
+			return false;
+
+		auto skipBack = [&](size_t& j, std::string_view chars) {
+			while (j > 0 && chars.find(text[j - 1]) != std::string_view::npos)
+				j--;
+		};
+		size_t j = i;
+		skipBack(j, " \t\r\n");
+		// DEFINE_WAIT(wait), DECLARE_BITMAP(mask, ...)
+		if (j > 0 && text[j - 1] == '(') {
+			size_t k = j - 1;
+			skipBack(k, " \t");
+			auto end = k;
+			while (k > 0 && IsIdentChar(text[k - 1]))
+				k--;
+			auto macro = text.substr(k, end - k);
+			return macro.starts_with("DEFINE_") || macro.starts_with("DECLARE_");
+		}
+		skipBack(j, " \t\r\n*");
+		auto typeEnd = j;
+		while (j > 0 && IsIdentChar(text[j - 1]))
+			j--;
+		auto type = text.substr(j, typeEnd - j);
+		if (type.empty() || !IsIdentStart(type[0]))
+			return false;
+		static constexpr std::string_view statements[] = { "return", "else", "case", "goto", "sizeof", "typeof", "do", "__typeof__" };
+		if (std::ranges::find(statements, type) != std::end(statements))
+			return false;
+		// what's before the type: the start of a statement or parameter, or more of the type (struct, const...)
+		skipBack(j, " \t\r\n");
+		if (j == 0)
+			return true;
+		char before = text[j - 1];
+		return before == '{' || before == '}' || before == ';' || before == '(' || before == ',' || before == ')' || IsIdentChar(before);
+	}
 
 	constexpr char const* KconfigKeywords =
 		"config menuconfig menu endmenu choice endchoice if endif source rsource osource orsource comment mainmenu "
@@ -186,6 +235,7 @@ LRESULT CSourceView::OnCreate(UINT, WPARAM, LPARAM, BOOL& bHandled) {
 	Sci(SCI_INDICSETUNDER, IndicatorFind, 1);
 	Sci(SCI_INDICSETALPHA, IndicatorFind, 90);
 	Sci(SCI_INDICSETOUTLINEALPHA, IndicatorFind, 200);
+	Sci(SCI_INDICSETSTYLE, IndicatorInactive, INDIC_TEXTFORE);
 
 	ApplyColors();
 
@@ -229,9 +279,6 @@ void CSourceView::ApplyColors() {
 			style(SCE_C_ESCAPESEQUENCE, p.Number);
 			style(SCE_C_PREPROCESSOR, p.Preprocessor);
 			style(SCE_C_OPERATOR, p.Operator);
-			// what the loaded .config's #if's leave out (the lexer adds 64 to the style)
-			for (int id = 64; id < 128; id++)
-				Sci(SCI_STYLESETFORE, id, p.Inactive);
 			break;
 		case SourceLanguage::Makefile:
 			style(SCE_MAKE_COMMENT, p.Comment);
@@ -266,6 +313,7 @@ void CSourceView::ApplyColors() {
 	Sci(SCI_STYLESETBACK, STYLE_CALLTIP, p.CallTipBack);
 	Sci(SCI_STYLESETSIZEFRACTIONAL, STYLE_CALLTIP, 950);
 	Sci(SCI_INDICSETFORE, IndicatorFind, p.FindMatch);
+	Sci(SCI_INDICSETFORE, IndicatorInactive, p.Inactive);
 
 	Sci(SCI_STYLESETFORE, STYLE_LINENUMBER, p.LineNumber);
 	Sci(SCI_STYLESETBACK, STYLE_LINENUMBER, p.MarginBack);
@@ -453,9 +501,55 @@ CSourceView::Link CSourceView::FindLinkAt(Sci_Position pos) const {
 	if (start == end)
 		return link;
 	auto word = TextRange(start, end);
-	if (word.empty() || (word[0] >= '0' && word[0] <= '9') || !Frame()->HasDefinition(word))
+	if (word.empty() || (word[0] >= '0' && word[0] <= '9'))
+		return link;
+	// a definition in the index, or a parameter or local of this function
+	if (!Frame()->HasDefinition(word) && !FindLocalDeclaration(start, word))
 		return link;
 	return { LinkKind::Identifier, start, end, false, {} };
+}
+
+std::optional<Sci_Position> CSourceView::FindLocalDeclaration(Sci_Position wordStart, std::string const& word) const {
+	if (!IsCLike() || word.empty())
+		return std::nullopt;
+	auto hint = HintBefore(wordStart);
+	if (hint != LookupHint::None)
+		return std::nullopt;    // a member or a tag: not a variable
+	auto line = static_cast<uint32_t>(Sci(SCI_LINEFROMPOSITION, wordStart));
+	SymbolDef const* function = nullptr;
+	for (auto const& d : m_Definitions) {
+		if (d.Line > line)
+			break;
+		if (d.Kind == SymbolKind::Function && line <= d.EndLine)
+			function = &d;
+	}
+	if (!function)
+		return std::nullopt;
+	// its parameters and the declarations before the word (the word itself may be one)
+	auto from = Sci(SCI_POSITIONFROMLINE, function->Line);
+	auto text = BlankCommentsAndStrings(TextRange(from, wordStart + static_cast<Sci_Position>(word.size())));
+	std::optional<Sci_Position> found;
+	for (size_t i = text.find(word); i != std::string::npos; i = text.find(word, i + 1)) {
+		bool whole = (i == 0 || !IsIdentChar(text[i - 1])) && (i + word.size() >= text.size() || !IsIdentChar(text[i + word.size()]));
+		if (whole && IsDeclarationAt(text, i, word.size()))
+			found = from + static_cast<Sci_Position>(i);
+	}
+	return found;
+}
+
+void CSourceView::SetConfig(KernelConfig const* config) {
+	Sci(SCI_SETINDICATORCURRENT, IndicatorInactive);
+	Sci(SCI_INDICATORCLEARRANGE, 0, Sci(SCI_GETLENGTH));
+	if (!config || !IsCLike())
+		return;
+	auto length = static_cast<size_t>(Sci(SCI_GETLENGTH));
+	auto text = reinterpret_cast<char const*>(Sci(SCI_GETCHARACTERPOINTER));
+	for (auto [first, last] : FindInactiveLines({ text, length }, *config)) {
+		auto start = Sci(SCI_POSITIONFROMLINE, first);
+		auto end = Sci(SCI_GETLINEENDPOSITION, last);
+		if (end > start)
+			Sci(SCI_INDICATORFILLRANGE, start, end - start);
+	}
 }
 
 CSourceView::Link CSourceView::FindMakefileLink(Sci_Position pos) const {
@@ -575,6 +669,15 @@ void CSourceView::FollowLink(Link link) {
 			Frame()->OpenRelatedPath(this, link.Target);
 			break;
 		case LinkKind::Identifier:
+			// a parameter or local of this function first: the index only knows file-scope names
+			if (link.Target.empty()) {
+				if (auto local = FindLocalDeclaration(link.Start, text)) {
+					auto line = Sci(SCI_LINEFROMPOSITION, *local);
+					Frame()->NavigateTo(m_Path, static_cast<int>(line), static_cast<int>(*local - Sci(SCI_POSITIONFROMLINE, line)),
+						static_cast<int>(text.size()));
+					break;
+				}
+			}
 			Frame()->GoToDefinition(this, link.Target.empty() ? text : link.Target,
 				IsCLike() ? HintBefore(link.Start) : LookupHint::None);
 			break;
@@ -709,6 +812,23 @@ bool CSourceView::ShowSymbolTip(Sci_Position pos) {
 	if (IsCLike()) {
 		if (!IsLinkableStyle(static_cast<int>(Sci(SCI_GETSTYLEAT, pos))))
 			return false;
+		// a parameter or local: its declaration
+		if (auto local = FindLocalDeclaration(start, word)) {
+			auto line = Sci(SCI_LINEFROMPOSITION, *local);
+			auto declaration = TextRange(Sci(SCI_POSITIONFROMLINE, line), Sci(SCI_GETLINEENDPOSITION, line));
+			declaration.erase(0, declaration.find_first_not_of(" \t"));
+			// before the function's body: a parameter
+			bool parameter = false;
+			for (auto const& d : m_Definitions) {
+				if (d.Kind == SymbolKind::Function && d.Line <= line && static_cast<uint32_t>(line) <= d.EndLine) {
+					auto body = TextRange(Sci(SCI_POSITIONFROMLINE, d.Line), *local).find('{');
+					parameter = body == std::string::npos;
+				}
+			}
+			auto tip = std::format("{} {}:{}\n\n{}", parameter ? "parameter" : "local variable", m_Path, line + 1, declaration);
+			Sci(SCI_CALLTIPSHOW, start, reinterpret_cast<sptr_t>(tip.c_str()));
+			return true;
+		}
 		query = word;
 		hint = HintBefore(start);
 	}
@@ -871,12 +991,3 @@ void CSourceView::RunFind(int direction) {
 	m_FindBar.SetStatus(std::format(L"{} of {}{}", index + 1, count, count >= 100'000 ? L"+" : L""));
 }
 
-void CSourceView::SetPreprocessorDefinitions(std::string const& definitions) {
-	if (!IsCLike())
-		return;
-	auto on = definitions.empty() ? "0" : "1";
-	Sci(SCI_SETPROPERTY, reinterpret_cast<uptr_t>("lexer.cpp.track.preprocessor"), reinterpret_cast<sptr_t>(on));
-	Sci(SCI_SETPROPERTY, reinterpret_cast<uptr_t>("lexer.cpp.update.preprocessor"), reinterpret_cast<sptr_t>(on));
-	Sci(SCI_SETKEYWORDS, 4, reinterpret_cast<sptr_t>(definitions.c_str()));
-	Sci(SCI_COLOURISE, 0, -1);
-}
