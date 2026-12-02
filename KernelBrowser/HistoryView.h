@@ -35,11 +35,12 @@ public:
 		Invalidate();
 	}
 
-	void Begin(std::string path) {
+	// a file's history, or (function given) a function's in it
+	void Begin(std::string path, std::string const& function = {}) {
 		m_Path = std::move(path);
 		m_Changes.clear();
 		m_List.DeleteAllItems();
-		m_Title = ToWide("History: " + m_Path);
+		m_Title = ToWide(function.empty() ? "History: " + m_Path : "History of " + function + "() in " + m_Path);
 		m_Status = L"Going through the versions...";
 		Invalidate();
 	}

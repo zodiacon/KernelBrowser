@@ -196,3 +196,25 @@ TEST(FolderSource, VersionListingAndIndexing) {
 	for (auto suffix : { "", "-wal", "-shm" })
 		fs::remove(dbPath.string() + suffix, ec);
 }
+
+TEST(Index, ReadInfo) {
+	auto path = std::filesystem::temp_directory_path() / "kb-readinfo-test.db";
+	for (auto suffix : { "", "-wal", "-shm" })
+		std::filesystem::remove(path.string() + suffix);
+	{
+		SymbolDb db;
+		ASSERT_TRUE(db.Open(path));
+		db.SetLocation("C:/src/linux");
+		db.SetVersionIndexed(db.GetOrCreateVersion("v6.1"), true);
+		db.GetOrCreateVersion("v6.2");
+	}
+	auto info = SymbolDb::ReadInfo(path);
+	ASSERT_TRUE(info);
+	EXPECT_EQ(info->Location, "C:/src/linux");
+	ASSERT_EQ(info->Versions.size(), 2u);
+	EXPECT_EQ(info->Versions[0], (std::pair<std::string, bool>{ "v6.2", false }));
+	EXPECT_EQ(info->Versions[1], (std::pair<std::string, bool>{ "v6.1", true }));
+	EXPECT_FALSE(SymbolDb::ReadInfo(path.parent_path() / "kb-no-such-index.db"));
+	for (auto suffix : { "", "-wal", "-shm" })
+		std::filesystem::remove(path.string() + suffix);
+}

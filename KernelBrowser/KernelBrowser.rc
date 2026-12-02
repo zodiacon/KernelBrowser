@@ -105,12 +105,15 @@ BEGIN
         MENUITEM "&Compare with Version...\tCtrl+Shift+D", ID_HISTORY_COMPARE
         MENUITEM "Compare &Tree with Version...", ID_HISTORY_COMPARE_TREE
         MENUITEM "File &History\tCtrl+Shift+H",  ID_HISTORY_FILE
+        MENUITEM "F&unction History\tCtrl+Alt+Shift+H", ID_HISTORY_FUNCTION
         MENUITEM "&Blame\tCtrl+Shift+B",         ID_HISTORY_BLAME
     END
     POPUP "&Index"
     BEGIN
         MENUITEM "&Index This Version\tF5",     ID_INDEX_START
         MENUITEM "&Cancel Indexing",            ID_INDEX_CANCEL
+        MENUITEM SEPARATOR
+        MENUITEM "&Manage Indexes...",          ID_INDEX_MANAGE
     END
     POPUP "&View"
     BEGIN
@@ -175,6 +178,7 @@ BEGIN
     "I",            ID_GO_QUICK_INFO,       VIRTKEY, CONTROL, NOINVERT
     "D",            ID_HISTORY_COMPARE,     VIRTKEY, SHIFT, CONTROL, NOINVERT
     "H",            ID_HISTORY_FILE,        VIRTKEY, SHIFT, CONTROL, NOINVERT
+    "H",            ID_HISTORY_FUNCTION,    VIRTKEY, SHIFT, CONTROL, ALT, NOINVERT
     "B",            ID_HISTORY_BLAME,       VIRTKEY, SHIFT, CONTROL, NOINVERT
     "C",            ID_EDIT_COPY_LOCATION,  VIRTKEY, SHIFT, CONTROL, NOINVERT
     "H",            ID_GO_CALL_HIERARCHY,   VIRTKEY, SHIFT, ALT, NOINVERT
@@ -244,6 +248,18 @@ BEGIN
     DEFPUSHBUTTON   "Clone",IDOK,226,146,50,14
     PUSHBUTTON      "Cancel",IDCANCEL,282,146,50,14
 END
+IDD_INDEXES DIALOGEX 0, 0, 460, 220
+STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME
+CAPTION "Indexes"
+FONT 9, "Segoe UI", 400, 0, 0x0
+BEGIN
+    LTEXT           "Each repository or folder has its index (made when it's first opened); deleting one frees its space, and it's made again the next time that tree is opened.",IDC_STATIC,8,6,444,18
+    CONTROL         "",IDC_INDEX_LIST,"SysListView32",LVS_REPORT | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP,8,28,444,160
+    LTEXT           "",IDC_INDEX_TOTAL,8,198,330,10
+    PUSHBUTTON      "&Delete",IDC_INDEX_DELETE,346,196,50,14
+    DEFPUSHBUTTON   "Close",IDCANCEL,402,196,50,14
+END
+
 /////////////////////////////////////////////////////////////////////////////
 // Version
 

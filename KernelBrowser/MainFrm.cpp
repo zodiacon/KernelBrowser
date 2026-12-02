@@ -141,6 +141,7 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_FILE_CLONE, m_Clone == nullptr);
 	UIEnable(ID_GO_HEADER_SOURCE, view != nullptr);
 	UIEnable(ID_HISTORY_COMPARE_TREE, HasHistory());
+	UIEnable(ID_HISTORY_FUNCTION, view != nullptr && HasHistory());
 	UISetCheck(ID_WINDOW_SPLIT_EDITOR, SideVisible());
 	UIEnable(ID_WINDOW_OTHER_GROUP, SideVisible());
 	UIEnable(ID_WINDOW_MOVE_TO_GROUP, view != nullptr);
@@ -179,6 +180,9 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 	// the tool bar, then the version and architecture pickers, in a rebar
 	CreateSimpleReBar(ATL_SIMPLE_REBAR_NOBORDER_STYLE);
 	m_ToolBar = ToolbarHelper::CreateAndInitToolBar(m_hWndToolBar, ToolBarButtons, _countof(ToolBarButtons), ToolBarImageSize);
+	// its buttons' size at this DPI: another DPI's is scaled from it (the tool bar grows its buttons, but never shrinks them)
+	m_ToolBarButtonSize = m_ToolBar.GetButtonSize();
+	m_ToolBarDpi = static_cast<int>(::GetDpiForWindow(m_hWnd));
 	AddSimpleReBarBand(m_ToolBar, nullptr, FALSE, 0, FALSE);
 	SizeToolBarBand();
 	UIAddToolBar(m_ToolBar);
@@ -407,6 +411,8 @@ bool CMainFrame::OpenSourceLocation(std::wstring const& path, std::string const&
 	m_DbPath = SymbolDb::DefaultPathFor(m_Source->Location());
 	if (!m_Db.Open(m_DbPath))
 		AtlMessageBox(m_hWnd, std::format(L"Cannot open the index {}", m_DbPath.wstring()).c_str(), IDR_MAINFRAME, MB_ICONWARNING);
+	else
+		m_Db.SetLocation(m_Source->Location());   // so the list of indexes can name it
 
 	auto versions = m_Source->Versions();
 	m_ToolPanel.Version.ResetContent();
@@ -661,6 +667,11 @@ LRESULT CMainFrame::OnDpiChanged(UINT, WPARAM, LPARAM lParam, BOOL&) {
 	auto rc = reinterpret_cast<RECT const*>(lParam);
 	SetWindowPos(nullptr, rc, SWP_NOZORDER | SWP_NOACTIVATE);
 	ToolbarHelper::UpdateToolBarImages(m_ToolBar, ToolBarButtons, _countof(ToolBarButtons), ToolBarImageSize);
+	if (m_ToolBarButtonSize && m_ToolBarDpi) {
+		auto dpi = static_cast<int>(::GetDpiForWindow(m_hWnd));
+		m_ToolBar.SetButtonSize(::MulDiv(LOWORD(m_ToolBarButtonSize), dpi, m_ToolBarDpi), ::MulDiv(HIWORD(m_ToolBarButtonSize), dpi, m_ToolBarDpi));
+		m_ToolBar.AutoSize();
+	}
 	SizeToolBarBand();
 	SetMenuIcons();
 	CreateTabImages();
@@ -1868,6 +1879,72 @@ LRESULT CMainFrame::OnFileHistory(WORD, WORD, HWND, BOOL&) {
 		if (!::PostMessage(hWnd, WM_HISTORY_DONE, generation, reinterpret_cast<LPARAM>(changes)))
 			delete changes;
 		});
+	return 0;
+}
+
+LRESULT CMainFrame::OnFunctionHistory(WORD, WORD, HWND, BOOL&) {
+	auto view = ActiveView();
+	if (!view || !HasHistory())
+		return 0;
+	// the function the caret is in (the innermost), else a function this file defines named at the caret
+	std::string function;
+	auto line = static_cast<uint32_t>(view->CurrentLine());
+	for (auto const& d : view->Definitions())
+		if (d.Kind == SymbolKind::Function && d.Line <= line && line <= d.EndLine)
+			function = d.Name;
+	if (function.empty()) {
+		auto word = view->WordAtCaret().first;
+		if (std::ranges::any_of(view->Definitions(), [&](SymbolDef const& d) { return d.Kind == SymbolKind::Function && d.Name == word; }))
+			function = word;
+	}
+	if (function.empty()) {
+		::MessageBeep(MB_ICONWARNING);
+		SetStatusText(StatusMessage, L"Function History: the caret isn't in (or on) a function this file defines");
+		return 0;
+	}
+	// each version's file read and parsed (each distinct one once), on a thread
+	auto generation = ++m_HistoryGeneration;
+	if (m_HistoryJob.joinable()) {
+		m_HistoryJob.request_stop();
+		m_HistoryJob.join();
+	}
+	ShowResults(true);
+	m_BottomPane.ShowPage(2);
+	m_History.Begin(view->Path(), function);
+	m_HistoryJob = std::jthread([hWnd = m_hWnd, generation, repository = m_Source->Location(), versions = m_Source->Versions(),
+		path = view->Path(), function](std::stop_token stop) {
+		::SetThreadDescription(::GetCurrentThread(), L"Function history");
+		auto changes = new std::vector<FileChange>(FunctionChanges(repository, versions, path, function));
+		if (stop.stop_requested() || !::PostMessage(hWnd, WM_HISTORY_DONE, generation, reinterpret_cast<LPARAM>(changes)))
+			delete changes;
+		});
+	return 0;
+}
+
+LRESULT CMainFrame::OnManageIndexes(WORD, WORD, HWND, BOOL&) {
+	CIndexesDlg dlg;
+	dlg.Current = m_Db.IsOpen() ? m_DbPath : std::filesystem::path();
+	dlg.KnownLocations = m_Recent;
+	dlg.DeleteCurrent = [this] {
+		// closed, deleted, made again (from scratch: nothing is shared with what's gone)
+		StopIndexing();
+		StopSearch();
+		StopCallers();
+		m_Db.Close();
+		bool ok = true;
+		for (auto suffix : { L"-wal", L"-shm", L"" }) {
+			std::error_code ec;
+			std::filesystem::remove(m_DbPath.wstring() + suffix, ec);
+			ok = ok && !ec;
+		}
+		if (m_Db.Open(m_DbPath) && m_Source) {
+			m_Db.SetLocation(m_Source->Location());
+			SetStatusText(StatusIndex, L"Indexing soon...");
+			SetTimer(TimerStartIndexing, 700);
+		}
+		return ok;
+	};
+	dlg.DoModal(m_hWnd);
 	return 0;
 }
 

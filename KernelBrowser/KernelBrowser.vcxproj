@@ -109,6 +109,7 @@
     <ClInclude Include="FindBar.h" />
     <ClInclude Include="FindInFilesDlg.h" />
     <ClInclude Include="HistoryView.h" />
+    <ClInclude Include="IndexesDlg.h" />
     <ClInclude Include="Interfaces.h" />
     <ClInclude Include="MainFrm.h" />
     <ClInclude Include="OutlineView.h" />

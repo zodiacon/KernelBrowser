@@ -62,3 +62,8 @@ TreeDiffResult GitTreeDiff(std::string const& repository, std::string const& old
 
 // A commit's whole message, with its author and date first
 std::optional<std::string> GitCommitText(std::string const& repository, std::string const& commit);
+
+// The releases a function changed in: its definitions' text in each version's file (the parser's, every one of that
+// name: #ifdef variants), compared like the file's blobs (FileChanges); "added" where it first appears
+std::vector<FileChange> FunctionChanges(std::string const& repository, std::vector<std::string> const& versions,
+	std::string const& path, std::string const& function);

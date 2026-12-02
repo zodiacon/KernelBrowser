@@ -90,6 +90,7 @@
     <ClCompile Include="ConfigTests.cpp" />
     <ClCompile Include="IndexTests.cpp" />
     <ClCompile Include="ParserTests.cpp" />
+    <ClCompile Include="ResolverTests.cpp" />
     <ClCompile Include="RstTests.cpp" />
     <ClCompile Include="SearchTests.cpp" />
     <ClCompile Include="TypeTests.cpp" />

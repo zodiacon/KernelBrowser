@@ -33,6 +33,9 @@ struct MemberUse {
 	                                        // or a cast or container_of() names it
 	bool RootIsCall{ false };               // the root is a call's result: Chain[0] is the function, these its arguments
 	std::string RootArguments;
+	// the call's arguments that are names, and their types where the function declares them: a macro's expansion
+	// (GET_OPS(dev)->open is ((dev)->hw->ops)->open) is typed with them
+	std::vector<std::pair<std::string, TypeName>> ArgumentTypes;
 	std::string Struct;                     // an initializer's struct (its tag)
 	std::string Object;                     // an initializer's object, or the access as written ("x->a->member")
 	std::string Value;                      // what's stored (Store, Initializer) when it's a name: a function, usually
@@ -62,8 +65,11 @@ public:
 
 	// the member's definition, nullopt when a type along the way isn't known
 	std::optional<DefinitionLocation> Resolve(MemberUse const& use);
+	using Locals = std::vector<std::pair<std::string, TypeName>>;
 	std::optional<DefinitionLocation> ResolveChain(std::vector<std::string> const& chain, std::optional<TypeName> rootType,
-		bool rootIsCall = false, std::string const& rootArguments = {});
+		bool rootIsCall = false, std::string const& rootArguments = {}, Locals const& locals = {});
+	// an expression's type (what a macro expands to): parentheses, & and * aside, a cast, a call, or a name and its members
+	std::optional<TypeName> ExpressionType(std::string_view expression, Locals const& locals, int depth = 0);
 	std::optional<DefinitionLocation> MemberOf(TypeName const& type, std::string const& member);
 
 private:
@@ -75,7 +81,11 @@ private:
 	FileText const* File(std::string const& path);
 	std::vector<DefinitionLocation> const& Containers(TypeName const& type, int depth = 0);
 	std::optional<TypeName> GlobalType(std::string const& name, int depth = 0);
-	std::optional<TypeName> CallType(std::string const& name, std::string const& arguments, int depth = 0);
+	std::optional<TypeName> CallType(std::string const& name, std::string const& arguments, int depth = 0, Locals const& locals = {});
+	// the members' containers along a chain: a member's struct's, or the anonymous struct or union it's declared with
+	std::optional<DefinitionLocation> FindMember(std::vector<DefinitionLocation> const& containers, std::string const& member);
+	std::vector<DefinitionLocation> MemberContainers(DefinitionLocation const& member);
+	std::string MacroText(DefinitionLocation const& macro);
 	std::optional<TypeName> MacroType(DefinitionLocation const& macro, int depth);
 	std::string TextBeforeName(DefinitionLocation const& d);
 

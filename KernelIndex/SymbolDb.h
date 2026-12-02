@@ -3,6 +3,7 @@
 #include "Symbols.h"
 #include "SourceProvider.h"
 #include <filesystem>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -52,6 +53,16 @@ public:
 
 	// %LOCALAPPDATA%\KernelBrowser\<name>-<hash>.db for a repository or folder
 	static std::filesystem::path DefaultPathFor(std::string const& location);
+
+	// the repository or folder an index is for (kept in it, so a list of the indexes can name their trees)
+	void SetLocation(std::string_view location);
+	// an index's location ("" if it doesn't say) and versions (and whether each is fully indexed), read without
+	// changing it; nullopt if it can't be read
+	struct Info {
+		std::string Location;
+		std::vector<std::pair<std::string, bool>> Versions;
+	};
+	static std::optional<Info> ReadInfo(std::filesystem::path const& path);
 
 	int64_t GetOrCreateVersion(std::string_view name);
 	bool IsVersionIndexed(std::string_view name);

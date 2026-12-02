@@ -191,6 +191,17 @@ namespace {
 			}
 			else {
 				use.RootIsCall = true;
+				for (auto argument : SplitArguments(chain.RootArguments)) {
+					std::string_view name = argument;
+					while (!name.empty() && (name.front() == '&' || name.front() == '*' || name.front() == '(' || name.front() == ' '))
+						name.remove_prefix(1);
+					while (!name.empty() && (name.back() == ')' || name.back() == ' '))
+						name.remove_suffix(1);
+					if (name.empty() || !IsIdentStart(name.front()) || !std::ranges::all_of(name, IsIdentChar))
+						continue;
+					if (auto type = LocalType(source, lines, function, name, chain.Start))
+						use.ArgumentTypes.emplace_back(std::string(name), *type);
+				}
 				use.RootArguments = std::move(chain.RootArguments);
 			}
 		}
@@ -487,35 +498,171 @@ std::optional<TypeName> MemberResolver::GlobalType(std::string const& name, int 
 	return m_Globals[name] = type;
 }
 
-std::optional<TypeName> MemberResolver::CallType(std::string const& name, std::string const& arguments, int depth) {
+std::optional<TypeName> MemberResolver::CallType(std::string const& name, std::string const& arguments, int depth,
+	Locals const& locals) {
+	auto local = [&](std::string const& n) -> std::optional<TypeName> {
+		for (auto const& [argument, type] : locals)
+			if (argument == n)
+				return type;
+		return std::nullopt;
+	};
 	// container_of(ptr, struct foo, member) and the like name the type; list_next_entry(pos, member) is pos's
 	if (auto type = ContainerType(name, arguments))
 		return type;
 	if (ReturnsFirstArgumentType(name)) {
 		auto parts = SplitArguments(arguments);
-		if (!parts.empty() && !parts[0].empty() && IsIdentStart(parts[0][0]))
+		if (!parts.empty() && !parts[0].empty() && IsIdentStart(parts[0][0])) {
+			if (auto type = local(parts[0]))
+				return type;
 			return GlobalType(parts[0], depth + 1);
+		}
 		return std::nullopt;
 	}
 	if (depth > 3)
 		return std::nullopt;
+	// a function's return type (kept by name); a macro's expansion with these arguments, else what its body names
 	auto key = "()" + name;
-	if (auto it = m_Globals.find(key); it != m_Globals.end())
+	if (auto it = m_Globals.find(key); it != m_Globals.end() && it->second)
 		return it->second;
-	m_Globals[key] = std::nullopt;
-	// a function's return type; a macro's body
 	std::optional<TypeName> type;
 	LookupContext context{ name, {}, LookupHint::None, m_Arch };
 	for (auto const& ranked : RankDefinitions(Definitions(name), context)) {
 		auto const& d = ranked.Location;
-		if (d.Kind == SymbolKind::Function || d.Kind == SymbolKind::Declaration)
-			type = TypeFromDeclaration(TextBeforeName(d));
-		else if (d.Kind == SymbolKind::Macro)
-			type = MacroType(d, depth + 1);
-		if (type)
+		if (d.Kind == SymbolKind::Function || d.Kind == SymbolKind::Declaration) {
+			if ((type = TypeFromDeclaration(TextBeforeName(d)))) {
+				m_Globals[key] = type;
+				break;
+			}
+		}
+		else if (d.Kind == SymbolKind::Macro) {
+			if (auto expansion = ExpandMacro(MacroText(d), arguments))
+				type = ExpressionType(*expansion, locals, depth + 1);
+			if (!type)
+				type = MacroType(d, depth + 1);
+			if (type)
+				break;
+		}
+	}
+	return type;
+}
+
+std::string MemberResolver::MacroText(DefinitionLocation const& macro) {
+	auto file = File(macro.Path);
+	std::string text;
+	if (!file)
+		return text;
+	for (auto i = macro.Line; i < file->Lines.size() && i < macro.Line + 80; i++) {
+		text += file->Lines[i];
+		text += '\n';
+		auto line = file->Lines[i];
+		while (!line.empty() && (line.back() == ' ' || line.back() == '\t'))
+			line.remove_suffix(1);
+		if (line.empty() || line.back() != '\\')
 			break;
 	}
-	return m_Globals[key] = type;
+	return text;
+}
+
+std::optional<TypeName> MemberResolver::ExpressionType(std::string_view expression, Locals const& locals, int depth) {
+	if (depth > 5)
+		return std::nullopt;
+	auto blanked = BlankCommentsAndStrings(expression);
+	std::string_view e = blanked;
+	auto trim = [](std::string_view s) {
+		while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\n' || s.front() == '\r'))
+			s.remove_prefix(1);
+		while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\n' || s.back() == '\r' || s.back() == ';'))
+			s.remove_suffix(1);
+		return s;
+	};
+	auto matching = [](std::string_view s, size_t open) -> size_t {   // the ')' closing s[open]
+		int nesting = 0;
+		for (size_t i = open; i < s.size(); i++) {
+			if (s[i] == '(')
+				nesting++;
+			else if (s[i] == ')' && --nesting == 0)
+				return i;
+		}
+		return std::string_view::npos;
+	};
+	// & and * (the pointer-ness doesn't matter for a member), and parentheses around the whole of it
+	for (bool more = true; more;) {
+		e = trim(e);
+		more = false;
+		if (!e.empty() && (e.front() == '&' || e.front() == '*')) {
+			e.remove_prefix(1);
+			more = true;
+		}
+		else if (!e.empty() && e.front() == '(' && matching(e, 0) == e.size() - 1) {
+			e = e.substr(1, e.size() - 2);
+			more = true;
+		}
+	}
+	if (e.empty() || e.starts_with("({"))
+		return std::nullopt;   // a statement expression
+	// (struct foo *)p: the cast's type (not (p)->x, a chain)
+	auto castClose = e.front() == '(' ? matching(e, 0) : std::string_view::npos;
+	auto afterCast = castClose == std::string_view::npos ? std::string_view::npos : e.find_first_not_of(" \t", castClose + 1);
+	if (afterCast != std::string_view::npos && e[afterCast] != '-' && e[afterCast] != '.') {
+		auto cast = e.substr(1, castClose - 1);
+		if (cast.find('*') == std::string_view::npos)
+			return std::nullopt;
+		return TypeFromDeclaration(cast.substr(0, cast.rfind('*')));
+	}
+	auto local = [&](std::string_view n) -> std::optional<TypeName> {
+		for (auto const& [argument, type] : locals)
+			if (argument == n)
+				return type;
+		return std::nullopt;
+	};
+	// it ends with a call, f(...)
+	if (e.back() == ')') {
+		auto depthCount = 0;
+		size_t open = e.size();
+		for (size_t i = e.size(); i-- > 0;) {
+			if (e[i] == ')')
+				depthCount++;
+			else if (e[i] == '(' && --depthCount == 0) {
+				open = i;
+				break;
+			}
+		}
+		auto nameEnd = open;
+		while (nameEnd > 0 && e[nameEnd - 1] == ' ')
+			nameEnd--;
+		auto nameStart = nameEnd;
+		while (nameStart > 0 && IsIdentChar(e[nameStart - 1]))
+			nameStart--;
+		if (nameStart == nameEnd || IsMemberAccess(e, nameStart))
+			return std::nullopt;
+		return CallType(std::string(e.substr(nameStart, nameEnd - nameStart)), std::string(e.substr(open + 1, e.size() - open - 2)),
+			depth + 1, locals);
+	}
+	// a name, or a chain of members ending in one
+	auto end = e.size();
+	auto start = end;
+	while (start > 0 && IsIdentChar(e[start - 1]))
+		start--;
+	if (start == end || !IsIdentStart(e[start]))
+		return std::nullopt;
+	auto chain = AccessChainAt(e, start, end - start);
+	if (!chain) {
+		if (start != 0)
+			return std::nullopt;   // something else before the name
+		auto name = std::string(e.substr(start));
+		if (auto type = local(name))
+			return type;
+		return GlobalType(name, depth + 1);
+	}
+	std::optional<TypeName> rootType = chain->CastType;
+	if (!rootType && chain->RootIsCall)
+		rootType = CallType(chain->Names.front(), chain->RootArguments, depth + 1, locals);
+	if (!rootType && !chain->RootIsCall)
+		rootType = local(chain->Names.front());
+	auto member = ResolveChain(chain->Names, rootType, chain->RootIsCall && !rootType, chain->RootArguments, locals);
+	if (!member)
+		return std::nullopt;
+	return TypeFromDeclaration(TextBeforeName(*member));
 }
 
 std::optional<TypeName> MemberResolver::MacroType(DefinitionLocation const& macro, int depth) {
@@ -596,21 +743,69 @@ std::optional<TypeName> MemberResolver::MacroType(DefinitionLocation const& macr
 }
 
 std::optional<DefinitionLocation> MemberResolver::ResolveChain(std::vector<std::string> const& chain, std::optional<TypeName> rootType,
-	bool rootIsCall, std::string const& rootArguments) {
+	bool rootIsCall, std::string const& rootArguments, Locals const& locals) {
 	if (chain.size() < 2)
 		return std::nullopt;
-	auto type = rootType ? rootType : rootIsCall ? CallType(chain.front(), rootArguments) : GlobalType(chain.front());
-	for (size_t i = 1; type && i < chain.size(); i++) {
-		auto member = MemberOf(*type, chain[i]);
-		if (!member || i + 1 == chain.size())
-			return member;
-		type = TypeFromDeclaration(TextBeforeName(*member));
+	auto type = rootType ? rootType : rootIsCall ? CallType(chain.front(), rootArguments, 0, locals) : GlobalType(chain.front());
+	if (!type)
+		return std::nullopt;
+	// the first member by the root's type (kept), then each through the containers of the one before
+	auto member = MemberOf(*type, chain[1]);
+	for (size_t i = 2; member && i < chain.size(); i++)
+		member = FindMember(MemberContainers(*member), chain[i]);
+	return member;
+}
+
+std::optional<DefinitionLocation> MemberResolver::FindMember(std::vector<DefinitionLocation> const& containers, std::string const& member) {
+	if (containers.empty())
+		return std::nullopt;
+	auto const& defs = Definitions(member);
+	for (auto const& container : containers) {
+		auto it = std::ranges::find_if(defs, [&](DefinitionLocation const& d) {
+			return d.Kind == SymbolKind::Member && d.Path == container.Path && d.Line >= container.Line && d.Line <= container.EndLine;
+			});
+		if (it != defs.end()) {
+			auto found = *it;
+			if (found.Scope.empty())
+				found.Scope = container.Name;
+			return found;
+		}
 	}
 	return std::nullopt;
+}
+
+std::vector<DefinitionLocation> MemberResolver::MemberContainers(DefinitionLocation const& member) {
+	auto before = TextBeforeName(member);
+	if (auto type = TypeFromDeclaration(before))
+		return Containers(*type);
+	// union { ... } c;: the block the member is declared with, from its '{' back up the file
+	auto trimmed = TrimLine(before);
+	auto file = File(member.Path);
+	if (!file || !trimmed.ends_with('}') || member.Line >= file->Lines.size())
+		return {};
+	int nesting = 0;
+	for (auto line = static_cast<int64_t>(member.Line); line >= 0 && member.Line - line < 400; line--) {
+		auto text = file->Lines[static_cast<size_t>(line)];
+		if (static_cast<uint32_t>(line) == member.Line)
+			text = text.substr(0, std::min<size_t>(member.Column, text.size()));
+		for (size_t i = text.size(); i-- > 0;) {
+			if (text[i] == '}')
+				nesting++;
+			else if (text[i] == '{' && --nesting == 0) {
+				auto anonymous = member;
+				anonymous.Name = member.Scope.empty() ? member.Name : member.Scope;
+				anonymous.Kind = SymbolKind::Struct;
+				anonymous.Line = static_cast<uint32_t>(line);
+				anonymous.EndLine = member.Line;
+				return { anonymous };
+			}
+		}
+	}
+	return {};
 }
 
 std::optional<DefinitionLocation> MemberResolver::Resolve(MemberUse const& use) {
 	if (use.Kind == MemberUseKind::Initializer)
 		return MemberOf(TypeName{ use.Struct, true }, use.Member);
-	return ResolveChain(use.Chain, use.RootType, use.RootIsCall, use.RootArguments);
+	return ResolveChain(use.Chain, use.RootType, use.RootIsCall, use.RootArguments, use.ArgumentTypes);
 }

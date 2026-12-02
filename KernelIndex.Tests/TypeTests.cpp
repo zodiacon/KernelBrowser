@@ -158,6 +158,12 @@ TEST(Calls, ThroughPointers) {
 	std::string_view list = "{\n\tstruct vm_area_struct *mpnt = NULL, *tmp;\n\tint a, b;\n";
 	EXPECT_EQ(TypeFromDeclaration(DeclarationPrefix(list, list.find("tmp"))), (TypeName{ "vm_area_struct", true }));
 	EXPECT_EQ(DeclarationPrefix(list, list.find("b;")), "\n\tint ");
+
+	// found as declarations: a later name in a list, a name with an attribute; not a call's arguments
+	std::string_view body = "{\n\tstruct vm_area_struct *mpnt, *tmp;\n\tstruct rec *rec __free(put) = get(i);\n\tf(a, b);\n\ttmp = rec;\n";
+	EXPECT_TRUE(FindDeclaration(body, "tmp", body.find("tmp =")));
+	EXPECT_TRUE(FindDeclaration(body, "rec", body.find("tmp =")));
+	EXPECT_FALSE(FindDeclaration(body, "b", body.size()));
 }
 
 TEST(Types, Calls) {

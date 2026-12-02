@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "GitHistory.h"
+#include "CParser.h"
 #include <git2.h>
 #include <ctime>
 
@@ -227,4 +228,49 @@ TreeDiffResult GitTreeDiff(std::string const& repository, std::string const& old
 	cleanup();
 	result.Seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 	return result;
+}
+
+std::vector<FileChange> FunctionChanges(std::string const& repository, std::vector<std::string> const& versions,
+	std::string const& path, std::string const& function) {
+	auto keys = GitFileKeys(repository, versions, path);
+	Repository r(repository);
+	if (!r.Repo)
+		return {};
+	// each distinct blob read and parsed once: the function's definitions' text, or "" where it isn't defined
+	std::unordered_map<std::string, std::string> texts;
+	CParser parser;
+	std::vector<std::string> bodies(keys.size());
+	for (size_t i = 0; i < keys.size(); i++) {
+		if (keys[i].empty())
+			continue;
+		auto it = texts.find(keys[i]);
+		if (it == texts.end()) {
+			std::string body;
+			git_oid oid;
+			git_blob* blob = nullptr;
+			if (git_oid_fromstr(&oid, keys[i].c_str()) == 0 && git_blob_lookup(&blob, r.Repo, &oid) == 0) {
+				std::string text(static_cast<char const*>(git_blob_rawcontent(blob)), static_cast<size_t>(git_blob_rawsize(blob)));
+				git_blob_free(blob);
+				std::vector<size_t> starts{ 0 };
+				for (size_t c = 0; c < text.size(); c++)
+					if (text[c] == '\n')
+						starts.push_back(c + 1);
+				for (auto const& d : parser.Parse(text)) {
+					if (d.Kind != SymbolKind::Function || d.Name != function || d.Line >= starts.size())
+						continue;
+					auto from = starts[d.Line];
+					auto to = d.EndLine + 1 < starts.size() ? starts[d.EndLine + 1] : text.size();
+					body += text.substr(from, to - from);
+					body += '\0';
+				}
+			}
+			it = texts.emplace(keys[i], std::move(body)).first;
+		}
+		bodies[i] = it->second;
+	}
+	// FileChanges compares keys: the bodies are the keys (a short hash, so equal text is an equal key)
+	for (auto& body : bodies)
+		if (!body.empty())
+			body = std::format("{:016x}", std::hash<std::string>{}(body));
+	return FileChanges(versions, bodies);
 }

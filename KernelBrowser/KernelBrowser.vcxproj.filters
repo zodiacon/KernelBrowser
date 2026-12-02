@@ -32,6 +32,7 @@
     <ClInclude Include="DiffPage.h" />
     <ClInclude Include="HistoryView.h" />
     <ClInclude Include="CloneDlg.h" />
+    <ClInclude Include="IndexesDlg.h" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="KernelBrowser.rc" />

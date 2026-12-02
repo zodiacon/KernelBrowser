@@ -106,8 +106,29 @@ std::optional<TypeName> TypedefTarget(std::string_view typedefText) {
 
 bool IsDeclarationAt(std::string_view text, size_t i, size_t length) {
 	auto after = i + length;
-	while (after < text.size() && (text[after] == ' ' || text[after] == '\t'))
-		after++;
+	auto skipSpaces = [&] {
+		while (after < text.size() && (text[after] == ' ' || text[after] == '\t'))
+			after++;
+	};
+	skipSpaces();
+	// attributes after the name: __free(kfree), __aligned(8), __maybe_unused
+	while (after + 1 < text.size() && text[after] == '_' && text[after + 1] == '_') {
+		while (after < text.size() && IsIdentChar(text[after]))
+			after++;
+		skipSpaces();
+		if (after < text.size() && text[after] == '(') {
+			int depth = 0;
+			for (; after < text.size(); after++) {
+				if (text[after] == '(')
+					depth++;
+				else if (text[after] == ')' && --depth == 0) {
+					after++;
+					break;
+				}
+			}
+			skipSpaces();
+		}
+	}
 	if (after >= text.size())
 		return false;
 	char next = text[after];
@@ -132,6 +153,40 @@ bool IsDeclarationAt(std::string_view text, size_t i, size_t length) {
 		return macro.starts_with("DEFINE_") || macro.starts_with("DECLARE_");
 	}
 	skipBack(j, " \t\r\n*");
+	if (j > 0 && text[j - 1] == ',') {
+		// a later name in a list (struct vm_area_struct *mpnt, *tmp;): the list's first name is declared, outside
+		// parentheses (not a call's arguments), from the statement's start
+		size_t k = j - 1, first = std::string_view::npos;
+		int depth = 0;
+		while (k > 0) {
+			char c = text[k - 1];
+			if (c == ')' || c == ']')
+				depth++;
+			else if (c == '(' || c == '[') {
+				if (depth == 0)
+					return false;   // within parentheses: a call's arguments, a parameter list
+				depth--;
+			}
+			else if (depth == 0 && (c == ';' || c == '{' || c == '}'))
+				break;
+			else if (depth == 0 && c == ',')
+				first = k - 1;
+			k--;
+		}
+		auto end = first == std::string_view::npos ? j - 1 : first;   // the first ',' of the list
+		auto segment = text.substr(k, end - k);
+		if (auto assign = segment.find('='); assign != std::string_view::npos)
+			segment = segment.substr(0, assign);
+		while (!segment.empty() && (segment.back() == ' ' || segment.back() == '\t' || segment.back() == ']' || segment.back() == '['))
+			segment.remove_suffix(1);
+		auto nameEnd = segment.size();
+		while (!segment.empty() && IsIdentChar(segment.back()))
+			segment.remove_suffix(1);
+		if (segment.size() == nameEnd)
+			return false;
+		auto nameStart = k + segment.size();
+		return IsDeclarationAt(text.substr(0, end + 1), nameStart, nameEnd - segment.size());
+	}
 	auto typeEnd = j;
 	while (j > 0 && IsIdentChar(text[j - 1]))
 		j--;
@@ -336,8 +391,17 @@ std::optional<AccessChain> AccessChainAt(std::string_view text, size_t start, si
 				result.Start = nameStart;
 				break;
 			}
-			if (!inside.starts_with('('))
-				return std::nullopt;
+			if (!inside.starts_with('(')) {
+				// (p)->x, (*pp)->x: the name in the parentheses (a macro's parameter, usually)
+				auto name = inside;
+				while (!name.empty() && (name.front() == '*' || name.front() == '&' || name.front() == ' '))
+					name.remove_prefix(1);
+				if (name.empty() || !IsIdentStart(name.front()) || !std::ranges::all_of(name, IsIdentChar) || IsCKeyword(name))
+					return std::nullopt;
+				result.Names.emplace_back(name);
+				result.Start = q;
+				break;
+			}
 			auto castEnd = inside.find(')');
 			if (castEnd == std::string_view::npos)
 				return std::nullopt;

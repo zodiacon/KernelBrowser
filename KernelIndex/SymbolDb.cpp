@@ -389,3 +389,45 @@ std::vector<DefinitionLocation> SymbolDb::FileDefinitions(std::string_view versi
 	}
 	return result;
 }
+
+void SymbolDb::SetLocation(std::string_view location) {
+	if (auto stmt = Prepare("INSERT OR REPLACE INTO meta(key, value) VALUES('location', ?1)")) {
+		sqlite3_bind_text(stmt, 1, location.data(), static_cast<int>(location.size()), SQLITE_TRANSIENT);
+		sqlite3_step(stmt);
+		sqlite3_reset(stmt);
+	}
+}
+
+std::optional<SymbolDb::Info> SymbolDb::ReadInfo(std::filesystem::path const& path) {
+	sqlite3* db = nullptr;
+	auto u8 = path.u8string();
+	// read-write (nothing is written, and nothing is made where there's no index): a WAL database's last read-only
+	// connection leaves its -wal and -shm files behind, a read-write one tidies them up as it closes
+	if (sqlite3_open_v2(reinterpret_cast<char const*>(u8.c_str()), &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, nullptr) != SQLITE_OK) {
+		sqlite3_close(db);
+		db = nullptr;
+		if (sqlite3_open_v2(reinterpret_cast<char const*>(u8.c_str()), &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nullptr) != SQLITE_OK) {
+			sqlite3_close(db);
+			return std::nullopt;
+		}
+	}
+	sqlite3_busy_timeout(db, 2000);
+	Info info;
+	bool ok = false;
+	sqlite3_stmt* stmt = nullptr;
+	if (sqlite3_prepare_v2(db, "SELECT value FROM meta WHERE key='location'", -1, &stmt, nullptr) == SQLITE_OK) {
+		if (sqlite3_step(stmt) == SQLITE_ROW)
+			info.Location = reinterpret_cast<char const*>(sqlite3_column_text(stmt, 0));
+		sqlite3_finalize(stmt);
+	}
+	if (sqlite3_prepare_v2(db, "SELECT name, indexed FROM versions ORDER BY id DESC", -1, &stmt, nullptr) == SQLITE_OK) {
+		ok = true;
+		while (sqlite3_step(stmt) == SQLITE_ROW)
+			info.Versions.emplace_back(reinterpret_cast<char const*>(sqlite3_column_text(stmt, 0)), sqlite3_column_int(stmt, 1) != 0);
+		sqlite3_finalize(stmt);
+	}
+	sqlite3_close(db);
+	if (!ok)
+		return std::nullopt;
+	return info;
+}

@@ -21,6 +21,7 @@
 #include "DiffPage.h"
 #include "HistoryView.h"
 #include "CloneDlg.h"
+#include "IndexesDlg.h"
 #include <GitHistory.h>
 #include "ToolPanel.h"
 #include "resource.h"
@@ -146,6 +147,8 @@ public:
 		COMMAND_ID_HANDLER(ID_GO_CALL_HIERARCHY, OnCallHierarchy)
 		COMMAND_ID_HANDLER(ID_HISTORY_COMPARE, OnCompare)
 		COMMAND_ID_HANDLER(ID_HISTORY_FILE, OnFileHistory)
+		COMMAND_ID_HANDLER(ID_HISTORY_FUNCTION, OnFunctionHistory)
+		COMMAND_ID_HANDLER(ID_INDEX_MANAGE, OnManageIndexes)
 		COMMAND_ID_HANDLER(ID_HISTORY_COMPARE_TREE, OnCompareTree)
 		COMMAND_ID_HANDLER(ID_GO_HEADER_SOURCE, OnHeaderSource)
 		COMMAND_ID_HANDLER(ID_WINDOW_SPLIT_EDITOR, OnSplitEditor)
@@ -287,6 +290,10 @@ private:
 		std::string const& leftPath = {});
 	// History > Compare Tree with Version: the files that changed, in the results pane
 	LRESULT OnCompareTree(WORD, WORD, HWND, BOOL&);
+	// History > Function History: the releases the function at the caret changed in
+	LRESULT OnFunctionHistory(WORD, WORD, HWND, BOOL&);
+	// Index > Manage Indexes
+	LRESULT OnManageIndexes(WORD, WORD, HWND, BOOL&);
 	LRESULT OnTreeDiffDone(UINT, WPARAM generation, LPARAM lParam, BOOL&);
 	void StartTreeDiff(std::string const& olderVersion);
 	// Go > Header/Source File
@@ -472,6 +479,8 @@ private:
 	std::map<std::string, std::map<uint32_t, std::string>> m_Bookmarks;
 	CToolPanel m_ToolPanel;
 	CToolBarCtrl m_ToolBar;
+	DWORD m_ToolBarButtonSize{ 0 };     // at m_ToolBarDpi (LOWORD the width)
+	int m_ToolBarDpi{ 0 };
 	std::vector<HBITMAP> m_MenuBitmaps;
 	CFont m_UIFont;
 	std::wstring m_UIFontFace;      // empty: the system's message font
