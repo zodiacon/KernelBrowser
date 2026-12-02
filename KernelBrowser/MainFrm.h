@@ -60,6 +60,8 @@ public:
 	void ShowCommit(CSourceView* view, std::string const& commit, int line) override;
 	void ShowCommitChange(CSourceView* view, std::string const& commit, std::string const& path) override;
 	LRESULT OnLineChange(WORD, WORD, HWND, BOOL&);
+	// Go > Type Hierarchy: what a struct contains, the structs embedding it and those pointing to it
+	LRESULT OnTypeHierarchy(WORD, WORD, HWND, BOOL&);
 	void OpenRelatedPath(CSourceView* view, std::string const& target) override;
 	std::string DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint,
 		std::optional<std::string> const& callArguments = {}) override;
@@ -70,6 +72,9 @@ public:
 	void ToSideIfCtrl();
 	std::optional<DefinitionLocation> ResolveMember(CSourceView* view, MemberAccess const& access) override;
 	std::string DescribeDefinition(DefinitionLocation const& definition, size_t others) override;
+	// whether (and how) a function or variable is exported to modules
+	std::optional<ExportInfo> ExportOf(std::string const& name);
+	std::unordered_map<std::string, std::optional<ExportInfo>> m_ExportCache;   // version|name
 
 	// CCallTreeView::IHost (NavigateTo is IMainFrame's)
 	void RequestChildren(UINT_PTR request, CCallTreeView::Node const& node) override;
@@ -151,6 +156,7 @@ public:
 		COMMAND_ID_HANDLER(ID_HISTORY_FILE, OnFileHistory)
 		COMMAND_ID_HANDLER(ID_HISTORY_FUNCTION, OnFunctionHistory)
 		COMMAND_ID_HANDLER(ID_HISTORY_LINE_CHANGE, OnLineChange)
+		COMMAND_ID_HANDLER(ID_GO_TYPE_HIERARCHY, OnTypeHierarchy)
 		COMMAND_ID_HANDLER(ID_INDEX_MANAGE, OnManageIndexes)
 		COMMAND_ID_HANDLER(ID_HISTORY_COMPARE_TREE, OnCompareTree)
 		COMMAND_ID_HANDLER(ID_GO_HEADER_SOURCE, OnHeaderSource)

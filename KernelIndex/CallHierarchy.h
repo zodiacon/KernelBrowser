@@ -40,3 +40,7 @@ std::vector<CallerInfo> FindCallers(std::vector<std::unique_ptr<IContentReader>>
 // the callers in one file's text (what FindCallers does for each file)
 std::vector<CallerInfo> FindCallersInText(std::string_view text, std::string const& path, std::string const& name,
 	std::vector<SymbolDef> const& definitions);
+
+// Where a struct is a member's type, and what it contains (TypeUse), in the files; on a thread per reader
+std::vector<TypeUse> FindTypeUses(std::vector<std::unique_ptr<IContentReader>> readers, std::vector<SourceFile> const& files,
+	std::string const& type, std::stop_token stop);

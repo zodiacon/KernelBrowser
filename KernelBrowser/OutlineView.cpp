@@ -74,7 +74,7 @@ void COutlineView::Clear() {
 	Invalidate();
 }
 
-void COutlineView::Show(std::wstring title, std::vector<SymbolDef> const& defs, bool header) {
+void COutlineView::Show(std::wstring title, std::vector<SymbolDef> const& defs, bool header, std::vector<ExportInfo> const& exports) {
 	m_Syncing = true;
 	m_Tree.SetRedraw(FALSE);
 	m_Tree.DeleteAllItems();
@@ -94,7 +94,13 @@ void COutlineView::Show(std::wstring title, std::vector<SymbolDef> const& defs, 
 		if (!open.empty() && (d.Kind == SymbolKind::Member || d.Kind == SymbolKind::Enumerator || IsContainer(d.Kind)) &&
 			(d.Kind != SymbolKind::Heading || m_Defs[open.back()].Kind == SymbolKind::Heading))
 			parent = m_Items[open.back()];
-		m_Items[i] = m_Tree.InsertItem(TVIF_TEXT | TVIF_PARAM, ItemText(d).c_str(), 0, 0, 0, 0, static_cast<LPARAM>(i), parent, TVI_LAST);
+		auto text = ItemText(d);
+		if (d.Kind == SymbolKind::Function || d.Kind == SymbolKind::Variable) {
+			auto exported = std::ranges::find(exports, d.Name, &ExportInfo::Name);
+			if (exported != exports.end())
+				text += exported->Gpl ? L"  [export GPL]" : L"  [export]";
+		}
+		m_Items[i] = m_Tree.InsertItem(TVIF_TEXT | TVIF_PARAM, text.c_str(), 0, 0, 0, 0, static_cast<LPARAM>(i), parent, TVI_LAST);
 		if (IsContainer(d.Kind) && d.EndLine > d.Line)
 			open.push_back(i);
 	}

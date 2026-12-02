@@ -166,3 +166,25 @@ TEST(Text, FollowLine) {
 	EXPECT_EQ(FollowLine(lines, 2, ""), 2u);
 	EXPECT_EQ(TrimLine("  x y \r"), "x y");
 }
+
+TEST(Text, FindExports) {
+	std::string_view text =
+		"int a(void) { return 0; }\n"
+		"EXPORT_SYMBOL(a);\n"
+		"EXPORT_SYMBOL_GPL(b);\n"
+		"EXPORT_SYMBOL_NS_GPL(c, \"CXL\");\n"
+		"/* EXPORT_SYMBOL(d); */\n"
+		"EXPORT_SYMBOL_FOR_MODULES(e, \"kvm,kvm-intel\");\n"
+		"#define EXPORT_SYMBOL(sym) __EXPORT_SYMBOL(sym, \"\", \"\")\n";
+	auto exports = FindExports(text);
+	ASSERT_EQ(exports.size(), 5u);   // not the comment's; the #define's parameter is one (harmless: no such function)
+	EXPECT_EQ(exports[0].Name, "a");
+	EXPECT_FALSE(exports[0].Gpl);
+	EXPECT_EQ(exports[0].Line, 1u);
+	EXPECT_TRUE(exports[1].Gpl);
+	EXPECT_EQ(exports[2].Name, "c");
+	EXPECT_TRUE(exports[2].Gpl);
+	EXPECT_EQ(exports[2].Namespace, "CXL");
+	EXPECT_EQ(exports[3].Name, "e");
+	EXPECT_EQ(exports[3].Modules, "kvm,kvm-intel");
+}

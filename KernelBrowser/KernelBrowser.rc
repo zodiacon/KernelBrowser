@@ -67,6 +67,7 @@ BEGIN
         MENUITEM "Find All &References\tShift+F12", ID_GO_REFERENCES
         MENUITEM "&Quick Info\tCtrl+I",          ID_GO_QUICK_INFO
         MENUITEM "Call &Hierarchy\tShift+Alt+H", ID_GO_CALL_HIERARCHY
+        MENUITEM "T&ype Hierarchy\tCtrl+Alt+T",   ID_GO_TYPE_HIERARCHY
         MENUITEM SEPARATOR
         MENUITEM "Go to &File...\tCtrl+P",      ID_GO_FILE
         MENUITEM "Go to &Symbol...\tCtrl+T",    ID_GO_SYMBOL
@@ -193,6 +194,7 @@ BEGIN
     VK_F5,          ID_INDEX_START,         VIRTKEY, NOINVERT
     VK_F2,          ID_BOOKMARK_TOGGLE,     VIRTKEY, CONTROL, NOINVERT
     "O",            ID_GO_HEADER_SOURCE,    VIRTKEY, ALT, NOINVERT
+    "T",            ID_GO_TYPE_HIERARCHY,   VIRTKEY, CONTROL, ALT, NOINVERT
     0xDC,           ID_WINDOW_SPLIT_EDITOR,        VIRTKEY, CONTROL, NOINVERT
     VK_F6,          ID_WINDOW_OTHER_GROUP,  VIRTKEY, NOINVERT
     VK_F2,          ID_BOOKMARK_NEXT,       VIRTKEY, NOINVERT

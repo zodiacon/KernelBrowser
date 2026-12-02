@@ -3,6 +3,8 @@
 #include <FrameView.h>
 #include <WTLHelper.h>
 #include <Symbols.h>
+#include <CodeText.h>
+#include <TextSearch.h>
 #include "Interfaces.h"
 #include "FindBar.h"
 
@@ -26,6 +28,8 @@ public:
 	void SetText(std::string const& text);
 	// what the file defines, by line (parsed when the text is set: no index needed)
 	std::vector<SymbolDef> const& Definitions() const noexcept { return m_Definitions; }
+	// what the file exports to modules (EXPORT_SYMBOL...)
+	std::vector<ExportInfo> const& Exports() const noexcept { return m_Exports; }
 
 	// 0-based line and byte column; selects length bytes there (the definition's name)
 	void GoTo(int line, int column, int length = 0);
@@ -33,6 +37,7 @@ public:
 	int FirstVisibleLine() const;
 	void RestorePosition(int line, int firstVisible);
 	// a tab reopened by the session: its text not read yet, only where it was (SetText loads it)
+	// before Create: the editor window is made then too (SetText), so a deferred tab costs little
 	void SetDeferred(int line, int firstVisible) { m_Loaded = false; m_DeferredLine = line; m_DeferredFirst = firstVisible; }
 	bool IsLoaded() const noexcept { return m_Loaded; }
 	std::pair<int, int> DeferredPosition() const noexcept { return { m_DeferredLine, m_DeferredFirst }; }
@@ -70,6 +75,14 @@ public:
 	std::optional<MemberAccess> MemberAccessAtCaret() const;
 	// a parameter's or local's declaration up to its name ("struct task_struct *"), if word at wordStart is one
 	std::optional<std::string> LocalDeclarationPrefix(Sci_Position wordStart, std::string const& word) const;
+	// the word at the caret when it's a parameter or local: its uses in its function, the declaration first
+	struct LocalUses {
+		std::string Word, Function;
+		bool Parameter{ false };
+		uint32_t DeclarationLine{ 0 };
+		std::vector<SearchHit> Hits;
+	};
+	std::optional<LocalUses> LocalUsesAtCaret() const;
 
 	// find in the file
 	void ShowFind();
@@ -158,6 +171,7 @@ private:
 	bool ShowSymbolTip(Sci_Position pos);
 	// where word (at wordStart) is declared as a parameter or local of the function it's in, if it is
 	std::optional<Sci_Position> FindLocalDeclaration(Sci_Position wordStart, std::string const& word) const;
+	bool CreateEditor();
 	void RunFind(int direction);
 	void ClearFindHighlights();
 
@@ -177,6 +191,7 @@ private:
 
 	std::vector<BlameMark> m_Blame;
 	bool m_Loaded{ true };
+	std::vector<ExportInfo> m_Exports;
 	int m_DeferredLine{ 0 }, m_DeferredFirst{ 0 };
 	bool m_HasMarginText{ false };      // blame's text is in the margin
 

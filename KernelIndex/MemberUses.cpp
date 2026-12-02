@@ -825,3 +825,39 @@ std::optional<DefinitionLocation> MemberResolver::Resolve(MemberUse const& use) 
 		return MemberOf(TypeName{ use.Struct, true }, use.Member);
 	return ResolveChain(use.Chain, use.RootType, use.RootIsCall, use.RootArguments, use.ArgumentTypes);
 }
+
+std::vector<TypeUse> FindTypeUsesInText(std::string_view source, std::string const& path, std::string_view type,
+	std::vector<SymbolDef> const& definitions) {
+	std::vector<TypeUse> uses;
+	LineIndex lines(source);
+	// the struct's own definitions here: a member within one is its, in a nested anonymous struct or union too
+	std::vector<std::pair<uint32_t, uint32_t>> own;
+	for (auto const& d : definitions)
+		if ((d.Kind == SymbolKind::Struct || d.Kind == SymbolKind::Union) && d.Name == type)
+			own.emplace_back(d.Line, d.EndLine);
+	for (auto const& d : definitions) {
+		if (d.Kind != SymbolKind::Member)
+			continue;
+		bool inside = d.Scope == type || std::ranges::any_of(own, [&](auto const& r) { return d.Line > r.first && d.Line <= r.second; });
+		auto offset = lines.Start(d.Line) + d.Column;
+		if (offset > source.size())
+			continue;
+		// the type before the name on its line (the line above when the name starts its line); a later name in a list
+		// from the list's start (an #ifdef above the member isn't part of it)
+		auto prefix = std::string(source.substr(lines.Start(d.Line), d.Column));
+		if (TrimLine(prefix).empty() && d.Line > 0)
+			prefix = std::string(source.substr(lines.Start(d.Line - 1), lines.Start(d.Line) - lines.Start(d.Line - 1)));
+		if (prefix.find(',') != std::string::npos)
+			prefix = DeclarationPrefix(source, offset);
+		if (prefix.find('(') != std::string::npos)
+			continue;   // a function pointer: what it returns isn't the member's type
+		auto memberType = TypeFromDeclaration(prefix);
+		if (!memberType || (!inside && memberType->Name != type))
+			continue;
+		if (inside && memberType->Name == type && !memberType->Tag)
+			continue;
+		uses.push_back({ path, d.Line, d.Column, inside ? std::string(type) : d.Scope, d.Name, *memberType, prefix.find('*') != std::string::npos,
+			LineText(source, lines, d.Line) });
+	}
+	return uses;
+}

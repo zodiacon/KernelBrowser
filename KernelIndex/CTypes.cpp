@@ -207,10 +207,12 @@ bool IsDeclarationAt(std::string_view text, size_t i, size_t length) {
 std::optional<size_t> FindDeclaration(std::string_view functionText, std::string_view name, size_t end) {
 	if (name.empty())
 		return std::nullopt;
-	auto blanked = BlankCommentsAndStrings(functionText.substr(0, std::min(end, functionText.size())));
+	// the names starting before end; what follows one is seen too (the name itself may be the declaration: data in
+	// "void *data)" is one only by the ')' after it)
+	auto blanked = BlankCommentsAndStrings(functionText.substr(0, std::min(end + 256, functionText.size())));
 	std::string_view text = blanked;
 	std::optional<size_t> found;
-	for (size_t i = text.find(name); i != std::string_view::npos; i = text.find(name, i + 1)) {
+	for (size_t i = text.find(name); i != std::string_view::npos && i < end; i = text.find(name, i + 1)) {
 		bool whole = (i == 0 || !IsIdentChar(text[i - 1])) && (i + name.size() >= text.size() || !IsIdentChar(text[i + name.size()]));
 		if (whole && IsDeclarationAt(text, i, name.size()))
 			found = i;

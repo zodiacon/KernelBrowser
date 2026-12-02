@@ -142,3 +142,54 @@ uint32_t FollowLine(std::vector<std::string_view> const& lines, uint32_t line, s
 	}
 	return std::min(line, last);
 }
+
+std::vector<ExportInfo> FindExports(std::string_view source) {
+	std::vector<ExportInfo> exports;
+	auto blanked = BlankCommentsAndStrings(source);
+	std::string_view text = blanked;
+	constexpr std::string_view macro = "EXPORT_";
+	for (auto at = text.find(macro); at != std::string_view::npos; at = text.find(macro, at + macro.size())) {
+		if (at > 0 && IsIdentChar(text[at - 1]))
+			continue;
+		auto end = at;
+		while (end < text.size() && IsIdentChar(text[end]))
+			end++;
+		auto name = text.substr(at, end - at);
+		bool symbol = name.starts_with("EXPORT_SYMBOL") || name.starts_with("EXPORT_PER_CPU_SYMBOL");
+		if (!symbol)
+			continue;
+		auto open = text.find_first_not_of(" \t", end);
+		if (open == std::string_view::npos || text[open] != '(')
+			continue;
+		auto close = text.find(')', open);
+		if (close == std::string_view::npos)
+			continue;
+		// the arguments from the source (a namespace or the modules are strings, blanked in the other)
+		std::vector<std::string> arguments;
+		auto add = [&](size_t from, size_t to) {
+			auto argument = TrimLine(source.substr(from, to - from));
+			if (argument.size() >= 2 && argument.front() == '"' && argument.back() == '"')
+				argument = argument.substr(1, argument.size() - 2);
+			arguments.emplace_back(argument);
+		};
+		// split at the commas outside strings (the blanked text has none in them)
+		auto part = open + 1;
+		for (auto i = open + 1; i < close; i++) {
+			if (text[i] == ',') {
+				add(part, i);
+				part = i + 1;
+			}
+		}
+		add(part, close);
+		if (arguments.empty() || arguments[0].empty() || !IsIdentStart(arguments[0][0]))
+			continue;
+		ExportInfo info{ arguments[0], name.find("_GPL") != std::string_view::npos };
+		if (name.find("_NS") != std::string_view::npos && arguments.size() > 1)
+			info.Namespace = arguments[1];
+		if (name.find("_FOR_MODULES") != std::string_view::npos && arguments.size() > 1)
+			info.Modules = arguments[1];
+		info.Line = static_cast<uint32_t>(std::count(text.begin(), text.begin() + at, '\n'));
+		exports.push_back(std::move(info));
+	}
+	return exports;
+}

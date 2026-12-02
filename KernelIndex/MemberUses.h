@@ -106,3 +106,16 @@ private:
 	std::unordered_map<std::string, std::optional<DefinitionLocation>> m_Members;
 	std::unordered_map<std::string, std::optional<TypeName>> m_Globals;
 };
+
+// Where a struct (or union) is a member's type: embedded (struct foo x;) or pointed to (struct foo *p;); and its own
+// members whose type is a struct, union or typedef (what it contains)
+struct TypeUse {
+	std::string Path;
+	uint32_t Line{ 0 }, Column{ 0 };    // the member's name
+	std::string Container, Member;      // the struct the member is in ("" for an anonymous one), and the member
+	TypeName Type;                      // the member's type
+	bool Pointer{ false };
+	std::string Text;                   // the line
+};
+std::vector<TypeUse> FindTypeUsesInText(std::string_view text, std::string const& path, std::string_view type,
+	std::vector<SymbolDef> const& definitions);

@@ -106,13 +106,14 @@
 #define ID_HISTORY_FUNCTION             32837
 #define ID_INDEX_MANAGE                 32838
 #define ID_HISTORY_LINE_CHANGE          32839
+#define ID_GO_TYPE_HIERARCHY            32840
 
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        220
-#define _APS_NEXT_COMMAND_VALUE         32840
+#define _APS_NEXT_COMMAND_VALUE         32841
 #define _APS_NEXT_CONTROL_VALUE         1019
 #define _APS_NEXT_SYMED_VALUE           101
 #endif

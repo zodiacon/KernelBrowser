@@ -125,3 +125,13 @@ std::vector<MemberUse> FindMemberUses(std::vector<std::unique_ptr<IContentReader
 	SortByPlace(all);
 	return all;
 }
+std::vector<TypeUse> FindTypeUses(std::vector<std::unique_ptr<IContentReader>> readers, std::vector<SourceFile> const& files,
+	std::string const& type, std::stop_token stop) {
+	auto all = ForEachFile<TypeUse>(readers, files, stop, [&](std::string const& text, std::string const& path, CParser& parser) {
+		if (text.find(type) == std::string::npos)
+			return std::vector<TypeUse>{};
+		return FindTypeUsesInText(text, path, type, parser.Parse(text));
+		});
+	SortByPlace(all);
+	return all;
+}

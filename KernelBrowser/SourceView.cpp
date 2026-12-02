@@ -145,14 +145,23 @@ void CSourceView::SetupLexer() {
 }
 
 sptr_t CSourceView::Sci(unsigned message, uptr_t wParam, sptr_t lParam) const {
-	return m_SciFn(m_SciPtr, message, wParam, lParam);
+	// a deferred tab has no editor until its text is loaded: nothing to ask or tell
+	return m_SciFn ? m_SciFn(m_SciPtr, message, wParam, lParam) : 0;
 }
 
 LRESULT CSourceView::OnCreate(UINT, WPARAM, LPARAM, BOOL& bHandled) {
+	// a session's tab not shown yet gets its editor with its text (SetText)
+	if (m_Loaded && !CreateEditor())
+		return -1;
+	bHandled = FALSE;
+	return 0;
+}
+
+bool CSourceView::CreateEditor() {
 	auto hSci = ::CreateWindowExW(0, L"Scintilla", nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
 		0, 0, 0, 0, m_hWnd, nullptr, _Module.GetModuleInstance(), nullptr);
 	if (!hSci)
-		return -1;
+		return false;
 	m_Sci.SubclassWindow(hSci);
 	m_hWndClient = hSci;
 	m_SciFn = reinterpret_cast<SciFnDirect>(::SendMessage(hSci, SCI_GETDIRECTFUNCTION, 0, 0));
@@ -207,9 +216,7 @@ LRESULT CSourceView::OnCreate(UINT, WPARAM, LPARAM, BOOL& bHandled) {
 	Sci(SCI_INDICSETSTYLE, IndicatorInactive, INDIC_TEXTFORE);
 
 	ApplyColors();
-
-	bHandled = FALSE;
-	return 0;
+	return true;
 }
 
 void CSourceView::ApplyColors() {
@@ -417,6 +424,13 @@ void CSourceView::UpdateLineNumberMargin() {
 
 void CSourceView::SetText(std::string const& text) {
 	m_Loaded = true;
+	if (!m_SciFn) {
+		// a deferred tab's editor, now: made, styled for the code font and tab width, and laid out
+		if (!CreateEditor())
+			return;
+		RefreshStyles();
+		UpdateLayout();
+	}
 	Sci(SCI_SETREADONLY, 0);
 	Sci(SCI_CLEARALL);
 	Sci(SCI_APPENDTEXT, text.size(), reinterpret_cast<sptr_t>(text.data()));
@@ -432,9 +446,11 @@ void CSourceView::SetText(std::string const& text) {
 
 	// what the file defines, for the outline: parsed here, so it's there before (or without) the index
 	m_Definitions.clear();
+	m_Exports.clear();
 	if (m_Language == SourceLanguage::C && LanguageFromPath(m_Path) == SourceLanguage::C) {
 		CParser parser;
 		m_Definitions = parser.Parse(text);
+		m_Exports = FindExports(text);
 	}
 	else if (m_Language == SourceLanguage::Kconfig) {
 		m_Definitions = ParseKconfig(text);
@@ -592,6 +608,44 @@ CSourceView::Link CSourceView::FindLinkAt(Sci_Position pos) const {
 	return { LinkKind::Identifier, start, end, false, {} };
 }
 
+std::optional<CSourceView::LocalUses> CSourceView::LocalUsesAtCaret() const {
+	auto pos = Sci(SCI_GETCURRENTPOS);
+	auto start = Sci(SCI_WORDSTARTPOSITION, pos, 1), end = Sci(SCI_WORDENDPOSITION, pos, 1);
+	if (start == end)
+		return std::nullopt;
+	auto word = TextRange(start, end);
+	auto declaration = FindLocalDeclaration(start, word);
+	if (!declaration)
+		return std::nullopt;
+	auto line = static_cast<uint32_t>(Sci(SCI_LINEFROMPOSITION, start));
+	SymbolDef const* function = nullptr;
+	for (auto const& d : m_Definitions)
+		if (d.Kind == SymbolKind::Function && d.Line <= line && line <= d.EndLine)
+			function = &d;
+	if (!function)
+		return std::nullopt;
+	LocalUses uses{ word, function->Name };
+	auto from = Sci(SCI_POSITIONFROMLINE, function->Line);
+	auto to = Sci(SCI_GETLINEENDPOSITION, function->EndLine);
+	auto text = TextRange(from, to);
+	uses.Parameter = text.substr(0, static_cast<size_t>(*declaration - from)).find('{') == std::string::npos;
+	uses.DeclarationLine = static_cast<uint32_t>(Sci(SCI_LINEFROMPOSITION, *declaration));
+	// the whole word in code, not a member of something (x->data, x.data)
+	auto blanked = BlankCommentsAndStrings(text);
+	for (auto i = blanked.find(word); i != std::string::npos; i = blanked.find(word, i + word.size())) {
+		auto after = i + word.size();
+		if ((i > 0 && IsIdentChar(blanked[i - 1])) || (after < blanked.size() && IsIdentChar(blanked[after])) || IsMemberAccess(blanked, i))
+			continue;
+		auto at = from + static_cast<Sci_Position>(i);
+		auto hitLine = Sci(SCI_LINEFROMPOSITION, at);
+		auto lineStart = Sci(SCI_POSITIONFROMLINE, hitLine);
+		auto lineText = TextRange(lineStart, Sci(SCI_GETLINEENDPOSITION, hitLine));
+		uses.Hits.push_back({ m_Path, static_cast<uint32_t>(hitLine), static_cast<uint32_t>(at - lineStart),
+			static_cast<uint32_t>(word.size()), lineText.substr(0, 512) });
+	}
+	return uses;
+}
+
 std::optional<Sci_Position> CSourceView::FindLocalDeclaration(Sci_Position wordStart, std::string const& word) const {
 	if (!IsCLike() || word.empty())
 		return std::nullopt;
@@ -610,8 +664,9 @@ std::optional<Sci_Position> CSourceView::FindLocalDeclaration(Sci_Position wordS
 		return std::nullopt;
 	// its parameters and the declarations before the word (the word itself may be one)
 	auto from = Sci(SCI_POSITIONFROMLINE, function->Line);
-	auto text = TextRange(from, wordStart + static_cast<Sci_Position>(word.size()));
-	auto found = FindDeclaration(text, word, text.size());
+	// to the line's end: what follows the word tells whether it's declared there
+	auto text = TextRange(from, Sci(SCI_GETLINEENDPOSITION, line));
+	auto found = FindDeclaration(text, word, static_cast<size_t>(wordStart - from) + 1);
 	return found ? std::optional<Sci_Position>(from + static_cast<Sci_Position>(*found)) : std::nullopt;
 }
 

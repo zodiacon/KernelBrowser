@@ -144,6 +144,7 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_HISTORY_COMPARE_TREE, HasHistory());
 	UIEnable(ID_HISTORY_FUNCTION, view != nullptr && HasHistory());
 	UIEnable(ID_HISTORY_LINE_CHANGE, view != nullptr && HasHistory());
+	UIEnable(ID_GO_TYPE_HIERARCHY, view != nullptr);
 	UISetCheck(ID_WINDOW_SPLIT_EDITOR, SideVisible());
 	UIEnable(ID_WINDOW_OTHER_GROUP, SideVisible());
 	UIEnable(ID_WINDOW_MOVE_TO_GROUP, view != nullptr);
@@ -1185,7 +1186,7 @@ void CMainFrame::RefreshOutline() {
 	// rebuilt only for another view, or the same one's new definitions (another version's text)
 	std::pair<void const*, void const*> shown{ view, view->Definitions().data() };
 	if (shown != m_OutlineShown) {
-		m_Outline.Show(FileName(view->Path()), view->Definitions(), view->Path().ends_with(".h"));
+		m_Outline.Show(FileName(view->Path()), view->Definitions(), view->Path().ends_with(".h"), view->Exports());
 		m_OutlineShown = shown;
 	}
 	m_Outline.SyncToLine(view->CurrentLine());
@@ -1475,6 +1476,33 @@ std::vector<std::string_view> CMainFrame::FileLines(std::string const& path) {
 	return lines;
 }
 
+std::optional<ExportInfo> CMainFrame::ExportOf(std::string const& name) {
+	// the EXPORT_SYMBOL...(name) in a file defining it (a function's or variable's definition, not a prototype)
+	if (!m_Source || !m_Db.IsOpen())
+		return std::nullopt;
+	auto key = m_Source->Version() + "|" + name;
+	if (auto it = m_ExportCache.find(key); it != m_ExportCache.end())
+		return it->second;
+	std::optional<ExportInfo> found;
+	std::unordered_set<std::string> seen;
+	for (auto const& d : m_Db.FindDefinitions(m_Source->Version(), name)) {
+		if ((d.Kind != SymbolKind::Function && d.Kind != SymbolKind::Variable) || !seen.insert(d.Path).second)
+			continue;
+		if (auto text = FileText(d.Path)) {
+			for (auto& e : FindExports(*text))
+				if (e.Name == name) {
+					found = std::move(e);
+					break;
+				}
+		}
+		if (found)
+			break;
+	}
+	if (m_ExportCache.size() > 5000)
+		m_ExportCache.clear();
+	return m_ExportCache[key] = found;
+}
+
 std::string CMainFrame::DescribeDefinition(DefinitionLocation const& d, size_t others) {
 	auto lines = FileLines(d.Path);
 	if (d.Line >= lines.size())
@@ -1490,6 +1518,17 @@ std::string CMainFrame::DescribeDefinition(DefinitionLocation const& d, size_t o
 		out += std::format(" (in {})", d.Scope);
 	if (others > 0)
 		out += std::format("  +{} more", others);
+	// a function or variable exported to modules (by the file defining it)
+	if (d.Kind == SymbolKind::Function || d.Kind == SymbolKind::Declaration || d.Kind == SymbolKind::Variable) {
+		if (auto info = ExportOf(d.Name)) {
+			out += info->Gpl ? "\nexported to GPL modules (EXPORT_SYMBOL_GPL" : "\nexported to modules (EXPORT_SYMBOL";
+			if (!info->Namespace.empty())
+				out += std::format("_NS, in namespace {}", info->Namespace);
+			if (!info->Modules.empty())
+				out += std::format("_FOR_MODULES, only for {}", info->Modules);
+			out += ")";
+		}
+	}
 	out += "\n\n";
 
 	// the kernel-doc comment above it (/** ... */), up to 14 lines
@@ -1718,6 +1757,84 @@ void CMainFrame::ShowCommitChange(CSourceView* view, std::string const& commit, 
 	auto shortId = commit.substr(0, 12);
 	ToSideIfCtrl();
 	OpenDiff(path, shortId + "^", shortId);
+}
+
+LRESULT CMainFrame::OnTypeHierarchy(WORD, WORD, HWND, BOOL&) {
+	auto view = ActiveView();
+	if (!view || !m_Source || !m_Db.IsOpen())
+		return 0;
+	// the struct: named at the caret (struct foo, or a name the index has a struct or union of), else the one the caret's in
+	auto const& version = m_Source->Version();
+	auto [word, hint] = view->WordAtCaret();
+	auto isType = [&](std::string const& name) {
+		return std::ranges::any_of(m_Db.FindDefinitions(version, name), [](DefinitionLocation const& d) {
+			return d.Kind == SymbolKind::Struct || d.Kind == SymbolKind::Union;
+			});
+	};
+	std::string type;
+	if (!word.empty() && IsIdentStart(word[0]) && (hint == LookupHint::Tag || isType(word)))
+		type = word;
+	else {
+		auto line = static_cast<uint32_t>(view->CurrentLine());
+		for (auto const& d : view->Definitions())
+			if ((d.Kind == SymbolKind::Struct || d.Kind == SymbolKind::Union) && d.Line <= line && line <= d.EndLine)
+				type = d.Name;
+	}
+	if (type.empty()) {
+		::MessageBeep(MB_ICONWARNING);
+		SetStatusText(StatusMessage, L"Type Hierarchy: put the caret on a struct's name, or in its definition");
+		return 0;
+	}
+
+	StopSearch();
+	auto generation = ++m_SearchGeneration;
+	ShowResults(true);
+	m_BottomPane.ShowPage(0);
+	m_TreeDiff.reset();
+	auto classes = std::make_shared<std::unordered_map<std::string, CResultsView::Class>>();
+	m_Results.Begin(std::format(L"Type hierarchy of struct {}", ToWide(type)), [classes](SearchHit const& hit) {
+		auto it = classes->find(std::format("{}:{}:{}", hit.Path, hit.Line, hit.Column));
+		return it == classes->end() ? CResultsView::Class{} : it->second;
+		});
+	std::vector<SourceFile> files;
+	if (m_Db.IsVersionIndexed(version))
+		files = m_Db.FindReferenceFiles(version, type);
+	else
+		files = AllFiles();
+	std::erase_if(files, [](SourceFile const& f) { return LanguageFromPath(f.Path) != SourceLanguage::C; });
+	auto threads = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
+	std::vector<std::unique_ptr<IContentReader>> readers;
+	for (unsigned i = 0; i < threads; i++)
+		readers.push_back(m_Source->CreateReader());
+	m_Searching = true;
+	SetStatusText(StatusMessage, L"Searching...");
+	m_SearchThread = std::jthread([hWnd = m_hWnd, generation, readers = std::move(readers), files = std::move(files), type, classes](std::stop_token stop) mutable {
+		::SetThreadDescription(::GetCurrentThread(), L"Type hierarchy");
+		auto start = std::chrono::steady_clock::now();
+		auto uses = FindTypeUses(std::move(readers), files, type, stop);
+		if (stop.stop_requested())
+			return;
+		// what it contains first, then where it's embedded, then what points to it; tools/ and the like after the rest
+		std::vector<SearchHit> hits;
+		for (auto const& use : uses) {
+			bool contains = use.Container == type;
+			auto container = ToWide(use.Container.empty() ? std::string("(anonymous)") : use.Container);
+			int rank = contains ? 0 : use.Pointer ? 2 : 1;
+			if (use.Path.starts_with("tools/") || use.Path.starts_with("samples/") || use.Path.starts_with("scripts/"))
+				rank += 3;
+			CResultsView::Class info{ contains ? L"contains" : (use.Pointer ? L"pointer in " : L"embedded in ") + container, rank };
+			SearchHit hit{ use.Path, use.Line, use.Column, static_cast<uint32_t>(use.Member.size()), use.Text };
+			(*classes)[std::format("{}:{}:{}", hit.Path, hit.Line, hit.Column)] = std::move(info);
+			hits.push_back(std::move(hit));
+		}
+		SearchStats stats;
+		stats.Files = stats.Searched = files.size();
+		stats.Hits = hits.size();
+		stats.Seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+		::PostMessage(hWnd, WM_SEARCH_HITS, generation, reinterpret_cast<LPARAM>(new std::vector<SearchHit>(std::move(hits))));
+		::PostMessage(hWnd, WM_SEARCH_DONE, generation, reinterpret_cast<LPARAM>(new SearchStats(std::move(stats))));
+		});
+	return 0;
 }
 
 LRESULT CMainFrame::OnLineChange(WORD, WORD, HWND, BOOL&) {
@@ -2296,8 +2413,8 @@ CSourceView* CMainFrame::AddDeferredTab(std::string const& path, int line, int f
 	if (!m_Source || FindTab(path) >= 0)
 		return nullptr;
 	auto view = new CSourceView(this, path);
+	view->SetDeferred(line, firstVisible);   // before Create: no editor window until it's shown
 	view->Create(Tabs(), rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN);
-	view->SetDeferred(line, firstVisible);
 	Tabs().AddPage(view->m_hWnd, FileName(path).c_str(), TabImageFor(path), view);
 	return view;
 }
@@ -2639,6 +2756,26 @@ LRESULT CMainFrame::OnFindReferences(WORD, WORD, HWND, BOOL&) {
 	auto [word, hint] = view->WordAtCaret();
 	if (word.empty() || !IsIdentStart(word[0])) {
 		::MessageBeep(MB_ICONWARNING);
+		return 0;
+	}
+
+	// a parameter or local: its uses in its function (not every file's data, i or ret)
+	if (auto local = view->LocalUsesAtCaret()) {
+		StopSearch();
+		ShowResults(true);
+		m_BottomPane.ShowPage(0);
+		m_TreeDiff.reset();
+		auto declaration = local->DeclarationLine;
+		m_Results.Begin(std::format(L"References to {} {} in {}()", local->Parameter ? L"parameter" : L"local", ToWide(local->Word),
+			ToWide(local->Function)), [declaration](SearchHit const& hit) {
+				return hit.Line == declaration ? CResultsView::Class{ L"declaration", 0 } : CResultsView::Class{ L"", 1 };
+			});
+		auto count = local->Hits.size();
+		m_Results.Add(std::move(local->Hits));
+		m_Results.Finish();
+		auto status = std::format(L"{} in {}()", count, ToWide(local->Function));
+		m_Results.SetStatus(status);
+		SetStatusText(StatusMessage, status.c_str());
 		return 0;
 	}
 

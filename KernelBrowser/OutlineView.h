@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Symbols.h>
+#include <CodeText.h>
 #include <WTLHelper.h>
 
 //
@@ -17,7 +18,8 @@ public:
 	HWND Create(HWND parent, HFONT font, NavigateHandler onNavigate);
 
 	// a file's definitions (sorted by line); declarations are listed only in headers
-	void Show(std::wstring title, std::vector<SymbolDef> const& defs, bool header);
+	// exports: the file's EXPORT_SYMBOL...s, marked on their functions and variables
+	void Show(std::wstring title, std::vector<SymbolDef> const& defs, bool header, std::vector<ExportInfo> const& exports = {});
 	void Clear();
 	void SyncToLine(int line);
 	void SetFont(HFONT font) {

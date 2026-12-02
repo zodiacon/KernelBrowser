@@ -199,3 +199,59 @@ TEST(Types, ExpandMacro) {
 	EXPECT_FALSE(ExpandMacro("#define VALUE 42", "x").has_value());       // object-like
 	EXPECT_FALSE(ExpandMacro("#define two(a, b) a + b", "x").has_value());  // too few
 }
+
+TEST(Types, TypeUses) {
+	std::string_view text =
+		"struct foo {\n"                        // 0
+		"\tint a;\n"                            // 1
+		"\tstruct bar b;\n"                     // 2: foo contains a bar
+		"\tspinlock_t lock;\n"                  // 3: and a typedef'd type
+		"};\n"
+		"struct baz {\n"                        // 5
+		"\tstruct foo embedded;\n"              // 6
+		"\tstruct foo *pointer, *other;\n"      // 7
+		"\tstruct foo *(*make)(void);\n"        // 8: a function pointer's result isn't a member's type
+		"};\n";
+	CParser parser;
+	auto uses = FindTypeUsesInText(text, "t.h", "foo", parser.Parse(text));
+	ASSERT_EQ(uses.size(), 5u);
+	EXPECT_EQ(uses[0].Container, "foo");
+	EXPECT_EQ(uses[0].Member, "b");
+	EXPECT_EQ(uses[0].Type, (TypeName{ "bar", true }));
+	EXPECT_EQ(uses[1].Member, "lock");
+	EXPECT_EQ(uses[2].Container, "baz");
+	EXPECT_EQ(uses[2].Member, "embedded");
+	EXPECT_FALSE(uses[2].Pointer);
+	EXPECT_TRUE(uses[3].Pointer);
+	EXPECT_EQ(uses[4].Member, "other");
+	EXPECT_TRUE(uses[4].Pointer);
+}
+
+TEST(Types, TypeUsesNested) {
+	// mm_struct's members are in an anonymous struct within it: still its
+	std::string_view text =
+		"struct mm {\n"
+		"\tstruct {\n"
+		"\t\tstruct maple_tree mm_mt;\n"
+		"\t\tint count;\n"
+		"\t} __randomize_layout;\n"
+		"};\n";
+	CParser parser;
+	auto uses = FindTypeUsesInText(text, "t.h", "mm", parser.Parse(text));
+	ASSERT_EQ(uses.size(), 1u);
+	EXPECT_EQ(uses[0].Container, "mm");
+	EXPECT_EQ(uses[0].Member, "mm_mt");
+	EXPECT_EQ(uses[0].Type, (TypeName{ "maple_tree", true }));
+}
+
+TEST(Types, DeclarationAtItsName) {
+	// the caret on a parameter's own name: declared there (the ')' after it tells)
+	std::string_view text = "void walk(struct task_struct *top, void *data)\n{\n\tuse(data);\n}\n";
+	EXPECT_EQ(FindDeclaration(text, "data", text.find("data") + 1), text.find("data"));
+	// an #ifdef above a member isn't its type
+	std::string_view header = "struct s {\n#ifdef CONFIG_X\n\tunsigned long base;\n#endif\n\tstruct t member;\n};\n";
+	CParser parser;
+	auto uses = FindTypeUsesInText(header, "h.h", "s", parser.Parse(header));
+	ASSERT_EQ(uses.size(), 1u);
+	EXPECT_EQ(uses[0].Member, "member");
+}
