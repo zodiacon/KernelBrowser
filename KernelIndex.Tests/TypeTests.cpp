@@ -108,13 +108,56 @@ TEST(Calls, ThroughPointers) {
 	EXPECT_EQ(lookups[2].Kind, MemberUseKind::Access);
 
 	auto memberCalls = FindMemberCalls("{ f->f_op->open(f); ops[i].release (x); get()->run(); }");
-	ASSERT_EQ(memberCalls.size(), 2u);   // not get()->run(): a call's result
+	ASSERT_EQ(memberCalls.size(), 3u);
 	EXPECT_EQ(memberCalls[0].Chain, (std::vector<std::string>{ "f", "f_op", "open" }));
 	EXPECT_EQ(memberCalls[1].Chain, (std::vector<std::string>{ "ops", "release" }));
+	EXPECT_EQ(memberCalls[2].Chain, (std::vector<std::string>{ "get", "run" }));   // get()'s result
+	EXPECT_TRUE(memberCalls[2].RootIsCall);
+
+	// roots that are calls and casts
+	auto cast = AccessChainAt("((struct foo *)p)->ops->run", 24, 3);
+	ASSERT_TRUE(cast);
+	EXPECT_EQ(cast->CastType, (TypeName{ "foo", true }));
+	EXPECT_EQ(cast->Names, (std::vector<std::string>{ "", "ops", "run" }));
+	auto call = AccessChainAt("x = file_inode(f)->i_op->lookup", 25, 6);
+	ASSERT_TRUE(call);
+	EXPECT_TRUE(call->RootIsCall);
+	EXPECT_EQ(call->RootArguments, "f");
+	EXPECT_EQ(call->Names, (std::vector<std::string>{ "file_inode", "i_op", "lookup" }));
+	EXPECT_FALSE(AccessChainAt("if (a)->b", 8, 1));
+	EXPECT_FALSE(AccessChainAt("x->get()->b", 10, 1));   // a member's call
+
+	// a member copied to a local, then called
+	std::string_view copied =
+		"static int do_open(struct file *f)\n"
+		"{\n"
+		"\tint (*open)(struct inode *, struct file *);\n"
+		"\topen = f->f_op->open;\n"
+		"\tif (!open)\n"
+		"\t\topen = generic_open;\n"
+		"\treturn open(NULL, f);\n"
+		"}\n"
+		"static void *of(struct list_head *n)\n"
+		"{\n"
+		"\treturn container_of(n, struct bar, node)->ops->open;\n"
+		"}\n";
+	auto copies = FindMemberUsesInText(copied, "o.c", "open", parser.Parse(copied));
+	ASSERT_EQ(copies.size(), 2u);
+	EXPECT_EQ(copies[0].Kind, MemberUseKind::Call);
+	EXPECT_EQ(copies[0].Line, 3u);
+	EXPECT_EQ(copies[0].CallLine, 6u);
+	EXPECT_EQ(copies[0].RootType, (TypeName{ "file", true }));
+	EXPECT_EQ(copies[1].Kind, MemberUseKind::Access);
+	EXPECT_EQ(copies[1].RootType, (TypeName{ "bar", true }));   // container_of() names it
 
 	auto declaration = FindDeclaration(text.substr(text.find("static int user")), "f", 60);
 	ASSERT_TRUE(declaration);
 	EXPECT_EQ(TypeFromDeclaration(DeclarationPrefix(text.substr(text.find("static int user")), *declaration)), (TypeName{ "file", true }));
+
+	// a later declarator in a list: the statement's type
+	std::string_view list = "{\n\tstruct vm_area_struct *mpnt = NULL, *tmp;\n\tint a, b;\n";
+	EXPECT_EQ(TypeFromDeclaration(DeclarationPrefix(list, list.find("tmp"))), (TypeName{ "vm_area_struct", true }));
+	EXPECT_EQ(DeclarationPrefix(list, list.find("b;")), "\n\tint ");
 }
 
 TEST(Types, Calls) {

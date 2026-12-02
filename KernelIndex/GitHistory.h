@@ -44,5 +44,21 @@ struct BlameResult {
 BlameResult GitBlame(std::string const& repository, std::string const& version, std::string const& path,
 	std::string const& oldestVersion);
 
+// The files that differ between two versions, under a folder ("" for the whole tree), by path; renames are found
+// (similar content too)
+struct TreeChange {
+	enum class Kind { Added, Changed, Removed, Renamed };
+	Kind Type{ Kind::Changed };
+	std::string Path;           // in the newer version (the older one's for a removed file)
+	std::string OldPath;        // a renamed file's in the older version
+};
+struct TreeDiffResult {
+	std::vector<TreeChange> Changes;
+	std::string Error;
+	double Seconds{ 0 };
+};
+TreeDiffResult GitTreeDiff(std::string const& repository, std::string const& olderVersion, std::string const& newerVersion,
+	std::string const& folder);
+
 // A commit's whole message, with its author and date first
 std::optional<std::string> GitCommitText(std::string const& repository, std::string const& commit);

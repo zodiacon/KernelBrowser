@@ -93,13 +93,18 @@
 #define ID_FILE_RECENT_FIRST            32821
 #define ID_FILE_RECENT_LAST             32830
 #define ID_FILE_RECENT_CLEAR            32831
+#define ID_GO_HEADER_SOURCE             32832
+#define ID_HISTORY_COMPARE_TREE         32833
+#define ID_WINDOW_SPLIT_EDITOR          32834
+#define ID_WINDOW_OTHER_GROUP           32835
+#define ID_WINDOW_MOVE_TO_GROUP         32836
 
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        219
-#define _APS_NEXT_COMMAND_VALUE         32832
+#define _APS_NEXT_COMMAND_VALUE         32837
 #define _APS_NEXT_CONTROL_VALUE         1016
 #define _APS_NEXT_SYMED_VALUE           101
 #endif

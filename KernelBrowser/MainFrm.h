@@ -140,6 +140,12 @@ public:
 		COMMAND_ID_HANDLER(ID_GO_CALL_HIERARCHY, OnCallHierarchy)
 		COMMAND_ID_HANDLER(ID_HISTORY_COMPARE, OnCompare)
 		COMMAND_ID_HANDLER(ID_HISTORY_FILE, OnFileHistory)
+		COMMAND_ID_HANDLER(ID_HISTORY_COMPARE_TREE, OnCompareTree)
+		COMMAND_ID_HANDLER(ID_GO_HEADER_SOURCE, OnHeaderSource)
+		COMMAND_ID_HANDLER(ID_WINDOW_SPLIT_EDITOR, OnSplitEditor)
+		COMMAND_ID_HANDLER(ID_WINDOW_OTHER_GROUP, OnOtherGroup)
+		COMMAND_ID_HANDLER(ID_WINDOW_MOVE_TO_GROUP, OnMoveToGroup)
+		MESSAGE_HANDLER(WM_TREEDIFF_DONE, OnTreeDiffDone)
 		COMMAND_ID_HANDLER(ID_HISTORY_BLAME, OnBlame)
 		COMMAND_ID_HANDLER(ID_EDIT_COPY, OnCopy)
 		COMMAND_ID_HANDLER(ID_EDIT_COPY_PATH, OnCopyPath)
@@ -186,6 +192,7 @@ private:
 	static constexpr UINT WM_BLAME_DONE = WM_APP + 15;        // lParam: BlameJob* (the frame deletes it)
 	static constexpr UINT WM_HISTORY_DONE = WM_APP + 16;      // wParam: the generation, lParam: std::vector<FileChange>*
 	static constexpr UINT WM_CLONE_PROGRESS = WM_APP + 17;    // lParam: std::wstring* (git's latest line)
+	static constexpr UINT WM_TREEDIFF_DONE = WM_APP + 19;     // wParam: the generation, lParam: TreeDiffResult*
 	static constexpr UINT WM_CLONE_DONE = WM_APP + 18;        // wParam: git's exit code, lParam: std::wstring* (its last lines)
 
 	struct CloneState {
@@ -265,7 +272,24 @@ private:
 	LRESULT OnCopyPath(WORD, WORD, HWND, BOOL&);
 	LRESULT OnExportResults(WORD, WORD, HWND, BOOL&);
 	// history: a diff tab between two versions of a file, and what's needed for it
-	void OpenDiff(std::string const& path, std::string const& leftVersion, std::string const& rightVersion);
+	void OpenDiff(std::string const& path, std::string const& leftVersion, std::string const& rightVersion,
+		std::string const& leftPath = {});
+	// History > Compare Tree with Version: the files that changed, in the results pane
+	LRESULT OnCompareTree(WORD, WORD, HWND, BOOL&);
+	LRESULT OnTreeDiffDone(UINT, WPARAM generation, LPARAM lParam, BOOL&);
+	void StartTreeDiff(std::string const& olderVersion);
+	// Go > Header/Source File
+	LRESULT OnHeaderSource(WORD, WORD, HWND, BOOL&);
+	// the second tab group (Window > Split Editor)
+	LRESULT OnSplitEditor(WORD, WORD, HWND, BOOL&);
+	LRESULT OnOtherGroup(WORD, WORD, HWND, BOOL&);
+	LRESULT OnMoveToGroup(WORD, WORD, HWND, BOOL&);
+	CNativeCustomTabView& Tabs() const;     // the active group's
+	bool SideVisible() const;
+	void ShowSide(bool show);
+	void SetGroup(int group);
+	// every page in both groups: fn(view or nullptr, diff or nullptr)
+	void ForEachPage(std::function<void(CSourceView*, CDiffPage*)> const& fn) const;
 	CSourceView* ViewAt(int page) const;          // null for a diff tab
 	CDiffPage* DiffAt(int page) const;
 	bool HasHistory() const;                      // a git repository: other versions to compare with
@@ -399,6 +423,20 @@ private:
 	std::deque<std::pair<std::string, std::string>> m_FileCache;   // version|path, text
 	CCustomHorSplitterWindow m_EditorSplitter;
 	CNativeCustomTabView m_Tabs;
+	CNativeCustomTabView m_SideTabs;                   // the second group, right of the first (hidden until split)
+	CCustomSplitterWindow m_GroupSplitter;
+	int m_Group{ 0 };                                  // the active group: 0 or 1
+	// the tree comparison the results show (activating a file opens its diff)
+	struct TreeDiffState {
+		std::string Older, Newer;
+		std::unordered_map<std::string, std::string> OldPaths;     // renamed files: new path -> old
+		std::unordered_map<std::string, std::wstring> Kinds;       // path -> added, changed, removed, renamed
+	};
+	std::optional<TreeDiffState> m_TreeDiff;
+	bool m_CompareTree{ false };                       // the palette's versions are for a tree comparison
+	std::string m_CompareFolder;
+	std::jthread m_TreeDiffJob;
+	UINT_PTR m_TreeDiffGeneration{ 0 };
 	CBottomPane m_BottomPane;
 	CResultsView m_Results;
 	CCallTreeView m_CallTree;

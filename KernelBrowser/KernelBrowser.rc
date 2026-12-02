@@ -73,6 +73,7 @@ BEGIN
         MENUITEM "Go to &Line...\tCtrl+G",      ID_GO_LINE
         MENUITEM SEPARATOR
         MENUITEM "&Locate in File Tree\tAlt+L", ID_GO_LOCATE_IN_TREE
+        MENUITEM "Header/Source File\tAlt+O",   ID_GO_HEADER_SOURCE
         MENUITEM SEPARATOR
         POPUP "Boo&kmarks"
         BEGIN
@@ -102,6 +103,7 @@ BEGIN
     POPUP "Histor&y"
     BEGIN
         MENUITEM "&Compare with Version...\tCtrl+Shift+D", ID_HISTORY_COMPARE
+        MENUITEM "Compare &Tree with Version...", ID_HISTORY_COMPARE_TREE
         MENUITEM "File &History\tCtrl+Shift+H",  ID_HISTORY_FILE
         MENUITEM "&Blame\tCtrl+Shift+B",         ID_HISTORY_BLAME
     END
@@ -142,6 +144,10 @@ BEGIN
     BEGIN
         MENUITEM "&Close\tCtrl+W",              ID_WINDOW_CLOSE_TAB
         MENUITEM "Close &All",                  ID_WINDOW_CLOSE_ALL_TABS
+        MENUITEM SEPARATOR
+        MENUITEM "&Split Editor\tCtrl+\\",     ID_WINDOW_SPLIT_EDITOR
+        MENUITEM "&Move Tab to Other Group",    ID_WINDOW_MOVE_TO_GROUP
+        MENUITEM "Switch to &Other Group\tF6",  ID_WINDOW_OTHER_GROUP
     END
     POPUP "&Help"
     BEGIN
@@ -179,6 +185,9 @@ BEGIN
     "L",            ID_GO_LOCATE_IN_TREE,   VIRTKEY, ALT, NOINVERT
     VK_F5,          ID_INDEX_START,         VIRTKEY, NOINVERT
     VK_F2,          ID_BOOKMARK_TOGGLE,     VIRTKEY, CONTROL, NOINVERT
+    "O",            ID_GO_HEADER_SOURCE,    VIRTKEY, ALT, NOINVERT
+    0xDC,           ID_WINDOW_SPLIT_EDITOR,        VIRTKEY, CONTROL, NOINVERT
+    VK_F6,          ID_WINDOW_OTHER_GROUP,  VIRTKEY, NOINVERT
     VK_F2,          ID_BOOKMARK_NEXT,       VIRTKEY, NOINVERT
     VK_F2,          ID_BOOKMARK_PREV,       VIRTKEY, SHIFT, NOINVERT
     "W",            ID_WINDOW_CLOSE_TAB,    VIRTKEY, CONTROL, NOINVERT

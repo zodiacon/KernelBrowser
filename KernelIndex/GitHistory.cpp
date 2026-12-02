@@ -166,3 +166,65 @@ std::optional<std::string> GitCommitText(std::string const& repository, std::str
 		text.pop_back();
 	return text;
 }
+
+TreeDiffResult GitTreeDiff(std::string const& repository, std::string const& olderVersion, std::string const& newerVersion,
+	std::string const& folder) {
+	TreeDiffResult result;
+	auto start = std::chrono::steady_clock::now();
+	Repository r(repository);
+	if (!r.Repo) {
+		result.Error = LastError();
+		return result;
+	}
+	git_object* older = nullptr;
+	git_object* newer = nullptr;
+	git_diff* diff = nullptr;
+	auto cleanup = [&] {
+		git_diff_free(diff);
+		git_object_free(older);
+		git_object_free(newer);
+	};
+	if (git_revparse_single(&older, r.Repo, (olderVersion + "^{tree}").c_str()) != 0 ||
+		git_revparse_single(&newer, r.Repo, (newerVersion + "^{tree}").c_str()) != 0) {
+		result.Error = LastError();
+		cleanup();
+		return result;
+	}
+	git_diff_options options = GIT_DIFF_OPTIONS_INIT;
+	std::string spec = folder.empty() ? std::string() : (folder.ends_with('/') ? folder : folder + "/");
+	char* specs[] = { spec.data() };
+	if (!spec.empty()) {
+		options.pathspec.strings = specs;
+		options.pathspec.count = 1;
+		options.flags |= GIT_DIFF_DISABLE_PATHSPEC_MATCH;     // a prefix, not a pattern
+	}
+	if (git_diff_tree_to_tree(&diff, r.Repo, reinterpret_cast<git_tree*>(older), reinterpret_cast<git_tree*>(newer), &options) != 0) {
+		result.Error = LastError();
+		cleanup();
+		return result;
+	}
+	git_diff_find_options find = GIT_DIFF_FIND_OPTIONS_INIT;
+	find.flags = GIT_DIFF_FIND_RENAMES;
+	git_diff_find_similar(diff, &find);
+	auto count = git_diff_num_deltas(diff);
+	result.Changes.reserve(count);
+	for (size_t i = 0; i < count; i++) {
+		auto delta = git_diff_get_delta(diff, i);
+		TreeChange change;
+		switch (delta->status) {
+		case GIT_DELTA_ADDED: change.Type = TreeChange::Kind::Added; break;
+		case GIT_DELTA_DELETED: change.Type = TreeChange::Kind::Removed; break;
+		case GIT_DELTA_RENAMED: change.Type = TreeChange::Kind::Renamed; break;
+		case GIT_DELTA_MODIFIED: change.Type = TreeChange::Kind::Changed; break;
+		default: continue;
+		}
+		change.Path = delta->status == GIT_DELTA_DELETED ? delta->old_file.path : delta->new_file.path;
+		if (delta->status == GIT_DELTA_RENAMED)
+			change.OldPath = delta->old_file.path;
+		result.Changes.push_back(std::move(change));
+	}
+	std::ranges::sort(result.Changes, {}, &TreeChange::Path);
+	cleanup();
+	result.Seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+	return result;
+}

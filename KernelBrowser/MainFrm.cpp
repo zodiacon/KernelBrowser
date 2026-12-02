@@ -101,7 +101,7 @@ BOOL CMainFrame::PreTranslateMessage(MSG* pMsg) {
 		return FALSE;
 	if (CFrameWindowImpl<CMainFrame>::PreTranslateMessage(pMsg))
 		return TRUE;
-	return m_Tabs.PreTranslateMessage(pMsg);
+	return Tabs().PreTranslateMessage(pMsg);
 }
 
 BOOL CMainFrame::OnIdle() {
@@ -137,6 +137,20 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_EDIT_COPY_LOCATION, view != nullptr);
 	UIEnable(ID_SEARCH_EXPORT, m_Results.Count() > 0);
 	UIEnable(ID_FILE_CLONE, m_Clone == nullptr);
+	UIEnable(ID_GO_HEADER_SOURCE, view != nullptr);
+	UIEnable(ID_HISTORY_COMPARE_TREE, HasHistory());
+	UISetCheck(ID_WINDOW_SPLIT_EDITOR, SideVisible());
+	UIEnable(ID_WINDOW_OTHER_GROUP, SideVisible());
+	UIEnable(ID_WINDOW_MOVE_TO_GROUP, view != nullptr);
+	if (SideVisible()) {
+		if (m_SideTabs.GetPageCount() == 0)
+			ShowSide(false);
+		// the group with the focus is the active one (not a hidden page's: a tab view can leave the focus there)
+		else if (auto focus = ::GetFocus(); focus && ::IsWindowVisible(focus) && m_SideTabs.IsChild(focus))
+			SetGroup(1);
+		else if (focus && ::IsWindowVisible(focus) && m_Tabs.IsChild(focus))
+			SetGroup(0);
+	}
 	UIEnable(ID_BOOKMARK_TOGGLE, view != nullptr);
 	UIEnable(ID_BOOKMARK_NEXT, !m_Bookmarks.empty());
 	UIEnable(ID_BOOKMARK_PREV, !m_Bookmarks.empty());
@@ -195,11 +209,21 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 	// the editors over the search results (hidden until a search)
 	m_EditorSplitter.Create(m_Splitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
 	m_EditorSplitter.SetSplitterExtendedStyle(SPLIT_BOTTOMALIGNED);   // the results keep their height
-	m_Tabs.Create(m_EditorSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
+	// the tab groups: the second one hidden until the editor is split
+	m_GroupSplitter.Create(m_EditorSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
+	m_Tabs.Create(m_GroupSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
+	m_SideTabs.Create(m_GroupSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
+	m_GroupSplitter.SetSplitterPanes(m_Tabs, m_SideTabs);
+	m_GroupSplitter.SetSinglePaneMode(SPLIT_PANE_LEFT);
 	CreateTabImages();
 	// under the editors: the search results and the call hierarchy, as tabs
 	m_BottomPane.Create(m_EditorSplitter, m_UIFont);
 	m_Results.Create(m_BottomPane, m_UIFont, [this](SearchHit const& hit) {
+		if (m_TreeDiff) {
+			auto old = m_TreeDiff->OldPaths.find(hit.Path);
+			OpenDiff(hit.Path, m_TreeDiff->Older, m_TreeDiff->Newer, old == m_TreeDiff->OldPaths.end() ? std::string() : old->second);
+			return;
+		}
 		NavigateTo(hit.Path, static_cast<int>(hit.Line), static_cast<int>(hit.Column), static_cast<int>(hit.Length));
 		});
 	m_CallTree.Create(m_BottomPane, m_UIFont, this);
@@ -209,7 +233,7 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 		OpenDiff(path, change.Previous, change.Version);
 		});
 	m_BottomPane.AddPage(m_History, L"History");
-	m_EditorSplitter.SetSplitterPanes(m_Tabs, m_BottomPane);
+	m_EditorSplitter.SetSplitterPanes(m_GroupSplitter, m_BottomPane);
 	m_EditorSplitter.SetSinglePaneMode(SPLIT_PANE_TOP);
 	m_Splitter.SetSplitterPanes(m_LeftSplitter, m_EditorSplitter);
 	UpdateLayout();
@@ -301,7 +325,7 @@ void CMainFrame::UpdateTitle() {
 	std::wstring title;
 	if (auto view = ActiveView())
 		title = ToWide(view->Path()) + L" - ";
-	else if (auto diff = DiffAt(m_Tabs.GetActivePage()))
+	else if (auto diff = DiffAt(Tabs().GetActivePage()))
 		title = diff->Title() + L" - ";
 	title += L"Kernel Browser";
 	if (m_Source)
@@ -352,6 +376,7 @@ bool CMainFrame::OpenSourceLocation(std::wstring const& path, std::string const&
 	m_CallTree.Clear();
 	m_HaveAllFiles = false;
 	m_Tabs.RemoveAllPages();
+	ShowSide(false);
 	m_Back.clear();
 	m_Forward.clear();
 	m_FileTree.Clear();
@@ -419,18 +444,21 @@ bool CMainFrame::SwitchVersion(std::string const& version) {
 	FillArchitectures();
 
 	// the open files, as they are in this version
-	for (int i = m_Tabs.GetPageCount() - 1; i >= 0; i--) {
-		auto view = ViewAt(i);
-		if (!view)
-			continue;   // a diff tab compares versions of its own
-		if (auto text = m_Source->ReadFile(view->Path())) {
-			auto line = view->CurrentLine(), first = view->FirstVisibleLine();
-			view->SetText(*text);
-			ApplyConfig(view);
-			view->RestorePosition(line, first);
-		}
-		else {
-			m_Tabs.RemovePage(i);
+	for (auto tabs : { &m_Tabs, &m_SideTabs }) {
+		for (int i = tabs->GetPageCount() - 1; i >= 0; i--) {
+			auto data = tabs->GetPageData(i);
+			if (m_DiffPages.contains(data))
+				continue;   // a diff tab compares versions of its own
+			auto view = static_cast<CSourceView*>(data);
+			if (auto text = m_Source->ReadFile(view->Path())) {
+				auto line = view->CurrentLine(), first = view->FirstVisibleLine();
+				view->SetText(*text);
+				ApplyConfig(view);
+				view->RestorePosition(line, first);
+			}
+			else {
+				tabs->RemovePage(i);
+			}
 		}
 	}
 	UpdateOutline();
@@ -837,15 +865,28 @@ void CMainFrame::CreateTabImages() {
 	}
 	if (auto old = m_Tabs.SetImageList(images.Detach()))
 		::ImageList_Destroy(old);
+	if (m_SideTabs.IsWindow()) {
+		CImageList side;
+		side.Create(size, size, ILC_COLOR32 | ILC_MASK, _countof(TabImageIcons), 0);
+		for (auto id : TabImageIcons) {
+			HICON icon = nullptr;
+			::LoadIconWithScaleDown(_Module.GetResourceInstance(), MAKEINTRESOURCE(id), size, size, &icon);
+			side.AddIcon(icon);
+			if (icon)
+				::DestroyIcon(icon);
+		}
+		if (auto old = m_SideTabs.SetImageList(side.Detach()))
+			::ImageList_Destroy(old);
+	}
 }
 
 CSourceView* CMainFrame::ActiveView() const {
-	auto page = m_Tabs.GetActivePage();
+	auto page = Tabs().GetActivePage();
 	return page < 0 ? nullptr : ViewAt(page);
 }
 
 int CMainFrame::FindTab(std::string_view path) const {
-	for (int i = 0; i < m_Tabs.GetPageCount(); i++)
+	for (int i = 0; i < Tabs().GetPageCount(); i++)
 		if (auto view = ViewAt(i); view && view->Path() == path)
 			return i;
 	return -1;
@@ -853,7 +894,7 @@ int CMainFrame::FindTab(std::string_view path) const {
 
 CSourceView* CMainFrame::OpenFile(std::string const& path) {
 	if (auto index = FindTab(path); index >= 0) {
-		m_Tabs.SetActivePage(index);
+		Tabs().SetActivePage(index);
 		return ViewAt(index);
 	}
 	if (!m_Source)
@@ -864,11 +905,11 @@ CSourceView* CMainFrame::OpenFile(std::string const& path) {
 		return nullptr;
 	}
 	auto view = new CSourceView(this, path);
-	view->Create(m_Tabs, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN);
+	view->Create(Tabs(), rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN);
 	view->SetText(*text);
 	ApplyConfig(view);
 	ApplyBookmarks(view);
-	m_Tabs.AddPage(view->m_hWnd, FileName(path).c_str(), TabImageFor(path), view);
+	Tabs().AddPage(view->m_hWnd, FileName(path).c_str(), TabImageFor(path), view);
 	UpdateOutline();
 	return view;
 }
@@ -1037,7 +1078,9 @@ LRESULT CMainFrame::OnTreeOpen(int, LPNMHDR, BOOL&) {
 	return FALSE;
 }
 
-LRESULT CMainFrame::OnPageActivated(int, LPNMHDR, BOOL&) {
+LRESULT CMainFrame::OnPageActivated(int, LPNMHDR hdr, BOOL&) {
+	if (SideVisible() && (hdr->hwndFrom == m_SideTabs.m_hWnd || hdr->hwndFrom == m_Tabs.m_hWnd))
+		m_Group = hdr->hwndFrom == m_SideTabs.m_hWnd ? 1 : 0;
 	UpdateTitle();
 	if (auto view = ActiveView()) {
 		SetStatusText(StatusMessage, ToWide(view->Path()).c_str());
@@ -1051,15 +1094,19 @@ LRESULT CMainFrame::OnPageActivated(int, LPNMHDR, BOOL&) {
 }
 
 LRESULT CMainFrame::OnCloseTab(WORD, WORD, HWND, BOOL&) {
-	auto page = m_Tabs.GetActivePage();
+	auto& tabs = Tabs();
+	auto page = tabs.GetActivePage();
 	if (page >= 0)
-		m_Tabs.RemovePage(page);
+		tabs.RemovePage(page);
+	if (SideVisible() && m_SideTabs.GetPageCount() == 0)
+		ShowSide(false);
 	UpdateOutline();
 	return 0;
 }
 
 LRESULT CMainFrame::OnCloseAllTabs(WORD, WORD, HWND, BOOL&) {
 	m_Tabs.RemoveAllPages();
+	ShowSide(false);
 	UpdateOutline();
 	return 0;
 }
@@ -1121,13 +1168,15 @@ void CMainFrame::ApplyUIFont() {
 	m_History.SetFont(font);
 	m_BottomPane.SetFont(font);
 	m_Tabs.SetFont(font);
+	m_SideTabs.SetFont(font);
 	m_ToolPanel.SetFont(font);
 	::SendMessage(m_hWndStatusBar, WM_SETFONT, reinterpret_cast<WPARAM>(font.m_hFont), TRUE);
 	if (m_Palette.IsWindow())
 		m_Palette.Palette().SetFont(font);
-	for (int i = 0; i < m_Tabs.GetPageCount(); i++)
-		if (auto view = ViewAt(i))
+	ForEachPage([&](CSourceView* view, CDiffPage*) {
+		if (view)
 			view->SetUIFont(font);
+		});
 
 	// the pickers' band follows the panel's new size
 	CReBarCtrl rebar(m_hWndToolBar);
@@ -1150,13 +1199,14 @@ void CMainFrame::ApplyUIFont() {
 
 void CMainFrame::RefreshCodeFont() {
 	UpdateCodeFontHandle();
-	for (int i = 0; i < m_Tabs.GetPageCount(); i++)
-		if (auto view = ViewAt(i))
+	ForEachPage([&](CSourceView* view, CDiffPage* diff) {
+		if (view)
 			view->RefreshStyles();
-		else if (auto diff = DiffAt(i)) {
+		else if (diff) {
 			diff->SetFont(m_CodeFont);
 			diff->SetTabSize(CSourceView::TabWidth());
 		}
+		});
 }
 
 LRESULT CMainFrame::OnCodeFont(WORD, WORD, HWND, BOOL&) {
@@ -1638,16 +1688,16 @@ std::optional<DefinitionLocation> CMainFrame::ResolveMember(CSourceView* view, M
 //
 
 CSourceView* CMainFrame::ViewAt(int page) const {
-	if (page < 0 || page >= m_Tabs.GetPageCount())
+	if (page < 0 || page >= Tabs().GetPageCount())
 		return nullptr;
-	auto data = m_Tabs.GetPageData(page);
+	auto data = Tabs().GetPageData(page);
 	return m_DiffPages.contains(data) ? nullptr : static_cast<CSourceView*>(data);
 }
 
 CDiffPage* CMainFrame::DiffAt(int page) const {
-	if (page < 0 || page >= m_Tabs.GetPageCount())
+	if (page < 0 || page >= Tabs().GetPageCount())
 		return nullptr;
-	auto data = m_Tabs.GetPageData(page);
+	auto data = Tabs().GetPageData(page);
 	return m_DiffPages.contains(data) ? static_cast<CDiffPage*>(data) : nullptr;
 }
 
@@ -1664,31 +1714,32 @@ void CMainFrame::UpdateCodeFontHandle() {
 	CFont created;
 	if (!created.CreateFontIndirect(&font))
 		return;
-	for (int i = 0; i < m_Tabs.GetPageCount(); i++) {
-		if (auto diff = DiffAt(i))
+	ForEachPage([&](CSourceView*, CDiffPage* diff) {
+		if (diff)
 			diff->SetFont(created);
-	}
+		});
 	auto old = m_CodeFont.Detach();
 	m_CodeFont.Attach(created.Detach());
 	if (old)
 		::DeleteObject(old);
 }
 
-void CMainFrame::OpenDiff(std::string const& path, std::string const& leftVersion, std::string const& rightVersion) {
+void CMainFrame::OpenDiff(std::string const& path, std::string const& leftVersion, std::string const& rightVersion,
+	std::string const& leftPath) {
 	if (!m_Source)
 		return;
 	CWaitCursor wait;
-	auto read = [&](std::string const& version) -> std::string {
+	auto read = [&](std::string const& version, std::string const& file) -> std::string {
 		if (version.empty())
 			return {};
-		return m_Source->ReadFileAt(version, path).value_or(std::string());
+		return m_Source->ReadFileAt(version, file).value_or(std::string());
 	};
-	auto left = read(leftVersion), right = read(rightVersion);
+	auto left = read(leftVersion, leftPath.empty() ? path : leftPath), right = read(rightVersion, path);
 	auto page = new CDiffPage;
 	page->OnDestroyed = [this](CDiffPage* p) { m_DiffPages.erase(p); };
-	page->Create(m_Tabs, path, leftVersion, rightVersion, left, right, m_CodeFont, CSourceView::TabWidth());
+	page->Create(Tabs(), path, leftVersion, rightVersion, left, right, m_CodeFont, CSourceView::TabWidth());
 	m_DiffPages.insert(page);
-	m_Tabs.AddPage(page->m_hWnd, page->Title().c_str(), TabImageFor(path), page);
+	Tabs().AddPage(page->m_hWnd, page->Title().c_str(), TabImageFor(path), page);
 	auto [removed, added] = page->Counts();
 	SetStatusText(StatusMessage, std::format(L"{}: {} line(s) removed, {} added from {} to {}", ToWide(path), removed, added,
 		ToWide(leftVersion.empty() ? "nothing" : leftVersion), ToWide(rightVersion.empty() ? "nothing" : rightVersion)).c_str());
@@ -1701,6 +1752,7 @@ LRESULT CMainFrame::OnCompare(WORD, WORD, HWND, BOOL&) {
 		return 0;
 	// the palette lists the other versions, newest first: picking one opens the diff
 	m_CompareFile = view->Path();
+	m_CompareTree = false;
 	m_VersionItems.clear();
 	for (auto const& version : m_Source->Versions()) {
 		if (version != m_Source->Version())
@@ -1715,7 +1767,7 @@ void CALLBACK CMainFrame::GetVersionItem(void* context, NMCMDPGETITEM* item) {
 	auto self = static_cast<CMainFrame*>(context);
 	if (item->index < self->m_VersionItems.size()) {
 		item->pszName = self->m_VersionItems[item->index].c_str();
-		item->pszShortcut = L"compare";
+		item->pszShortcut = self->m_CompareTree ? L"compare the tree" : L"compare";
 	}
 }
 
@@ -1877,7 +1929,7 @@ LRESULT CMainFrame::OnCopy(WORD, WORD, HWND, BOOL&) {
 		CopyToClipboard(m_hWnd, ToWide(m_Results.Text(true)));
 		return 0;
 	}
-	if (auto diff = DiffAt(m_Tabs.GetActivePage()); diff && (focus == diff->m_hWnd || diff->IsChild(focus))) {
+	if (auto diff = DiffAt(Tabs().GetActivePage()); diff && (focus == diff->m_hWnd || diff->IsChild(focus))) {
 		diff->Copy();
 		return 0;
 	}
@@ -2066,7 +2118,7 @@ LRESULT CMainFrame::OnCallersDone(UINT, WPARAM request, LPARAM lParam, BOOL&) {
 				continue;
 			}
 			CCallTreeView::Node caller{ use.Function, use.FunctionKind, use.Path, use.FunctionLine, use.FunctionColumn, true,
-				use.Line, use.Column, 1, true, false };
+				use.CallLine, use.CallColumn, 1, true, false };
 			caller.Uncertain = uncertain(use);
 			children.push_back(std::move(caller));
 		}
@@ -2156,10 +2208,14 @@ std::vector<CCallTreeView::Node> CMainFrame::FindCallees(CCallTreeView::Node con
 		if (callees.size() >= 300)
 			break;
 		auto const& root = call.Chain.front();
-		// the root's type: a parameter or local of this function, else a global
+		// the root's type: a cast's, a call's result, a parameter or local of this function, else a global
 		std::optional<TypeName> type;
 		auto offset = bodyStart + call.Offset;
-		if (auto declaration = FindDeclaration(definition, root, offset))
+		if (call.CastType)
+			type = call.CastType;
+		else if (call.RootIsCall)
+			type = CallType(nullptr, root, call.RootArguments, -1, 0);
+		else if (auto declaration = FindDeclaration(definition, root, offset))
 			type = TypeFromDeclaration(DeclarationPrefix(definition, *declaration));
 		else
 			type = NameType(nullptr, root, -1, 0);
@@ -2205,9 +2261,10 @@ bool CMainFrame::LoadConfig(std::wstring const& path) {
 	m_Config = std::move(*config);
 	m_ConfigPath = path;
 	m_ConfigLocation = m_LastLocation;
-	for (int i = 0; i < m_Tabs.GetPageCount(); i++)
-		if (auto view = ViewAt(i))
+	ForEachPage([&](CSourceView* view, CDiffPage*) {
+		if (view)
 			ApplyConfig(view);
+		});
 	SetStatusText(StatusMessage, std::format(L"{}: {} options; code it leaves out is dimmed", path, count).c_str());
 	return true;
 }
@@ -2224,11 +2281,16 @@ void CMainFrame::SaveSession() {
 	m_Session.clear();
 	m_SessionLocation = m_LastLocation;
 	m_SessionActive = m_Tabs.GetActivePage();
-	for (int i = 0; i < m_Tabs.GetPageCount(); i++) {
-		auto view = ViewAt(i);
-		if (!view)
-			continue;
-		m_Session += std::format(L"{}\t{}\t{}\n", ToWide(view->Path()), view->CurrentLine(), view->FirstVisibleLine());
+	int group = 0;
+	for (auto tabs : { &m_Tabs, &m_SideTabs }) {
+		for (int i = 0; i < tabs->GetPageCount(); i++) {
+			auto data = tabs->GetPageData(i);
+			if (m_DiffPages.contains(data))
+				continue;
+			auto view = static_cast<CSourceView*>(data);
+			m_Session += std::format(L"{}\t{}\t{}\t{}\n", ToWide(view->Path()), view->CurrentLine(), view->FirstVisibleLine(), group);
+		}
+		group++;
 	}
 }
 
@@ -2239,14 +2301,27 @@ void CMainFrame::RestoreSession() {
 	std::wstring entry;
 	int opened = 0;
 	while (std::getline(lines, entry)) {
-		auto tab1 = entry.find(L'\t'), tab2 = entry.rfind(L'\t');
-		if (tab1 == std::wstring::npos || tab2 == tab1)
+		// path, line, first visible line, and (since the split editor) the group
+		std::vector<std::wstring> fields;
+		for (size_t start = 0;;) {
+			auto tab = entry.find(L'\t', start);
+			fields.push_back(entry.substr(start, tab == std::wstring::npos ? std::wstring::npos : tab - start));
+			if (tab == std::wstring::npos)
+				break;
+			start = tab + 1;
+		}
+		if (fields.size() < 3)
 			continue;
-		if (auto view = OpenFile(ToUtf8(entry.substr(0, tab1)))) {
-			view->RestorePosition(_wtoi(entry.c_str() + tab1 + 1), _wtoi(entry.c_str() + tab2 + 1));
+		bool side = fields.size() > 3 && fields[3] == L"1";
+		if (side && !SideVisible())
+			ShowSide(true);
+		SetGroup(side ? 1 : 0);
+		if (auto view = OpenFile(ToUtf8(fields[0]))) {
+			view->RestorePosition(_wtoi(fields[1].c_str()), _wtoi(fields[2].c_str()));
 			opened++;
 		}
 	}
+	SetGroup(0);
 	if (m_SessionActive >= 0 && m_SessionActive < m_Tabs.GetPageCount())
 		m_Tabs.SetActivePage(m_SessionActive);
 	if (auto view = ActiveView())
@@ -2280,9 +2355,10 @@ LRESULT CMainFrame::OnLoadConfig(WORD, WORD, HWND, BOOL&) {
 LRESULT CMainFrame::OnClearConfig(WORD, WORD, HWND, BOOL&) {
 	m_ConfigPath.clear();
 	m_Config.reset();
-	for (int i = 0; i < m_Tabs.GetPageCount(); i++)
-		if (auto view = ViewAt(i))
+	ForEachPage([&](CSourceView* view, CDiffPage*) {
+		if (view)
 			ApplyConfig(view);
+		});
 	SaveSettings();
 	return 0;
 }
@@ -2353,6 +2429,7 @@ void CMainFrame::StartSearch(std::wstring title, std::vector<SourceFile> files, 
 	auto generation = ++m_SearchGeneration;
 	ShowResults(true);
 	m_BottomPane.ShowPage(0);
+	m_TreeDiff.reset();
 	m_Results.Begin(std::move(title), std::move(classify));
 
 	// a reader per thread, made here: the provider isn't thread safe
@@ -2475,6 +2552,7 @@ void CMainFrame::FindMemberReferences(DefinitionLocation const& target) {
 	auto owner = target.Scope.empty() ? std::wstring() : ToWide(target.Scope) + L".";
 	// the hits' kinds, filled by the search before it sends them
 	auto classes = std::make_shared<std::unordered_map<std::string, CResultsView::Class>>();
+	m_TreeDiff.reset();
 	m_Results.Begin(std::format(L"References to {}{}", owner, ToWide(member)), [classes](SearchHit const& hit) {
 		auto it = classes->find(std::format("{}:{}:{}", hit.Path, hit.Line, hit.Column));
 		return it == classes->end() ? CResultsView::Class{} : it->second;
@@ -2804,8 +2882,12 @@ LRESULT CMainFrame::OnPaletteExecute(int, LPNMHDR hdr, BOOL&) {
 	if (item->provider == 0)
 		return 0;   // a command: WM_COMMAND follows
 	if (item->provider == m_VersionsProvider) {
-		if (item->index < m_VersionItems.size() && m_Source)
-			OpenDiff(m_CompareFile, ToUtf8(m_VersionItems[item->index]), m_Source->Version());
+		if (item->index < m_VersionItems.size() && m_Source) {
+			if (m_CompareTree)
+				StartTreeDiff(ToUtf8(m_VersionItems[item->index]));
+			else
+				OpenDiff(m_CompareFile, ToUtf8(m_VersionItems[item->index]), m_Source->Version());
+		}
 		return 1;
 	}
 	if (item->provider == m_FilesProvider) {
@@ -3148,6 +3230,7 @@ LRESULT CMainFrame::OnListBookmarks(WORD, WORD, HWND, BOOL&) {
 	StopSearch();
 	ShowResults(true);
 	m_BottomPane.ShowPage(0);
+	m_TreeDiff.reset();
 	m_Results.Begin(L"Bookmarks");
 	std::vector<SearchHit> hits;
 	for (auto const& [path, lines] : m_Bookmarks) {
@@ -3170,9 +3253,295 @@ LRESULT CMainFrame::OnClearBookmarks(WORD, WORD, HWND, BOOL&) {
 	if (m_Bookmarks.empty() || AtlMessageBox(m_hWnd, L"Remove every bookmark in this tree?", IDR_MAINFRAME, MB_ICONQUESTION | MB_YESNO) != IDYES)
 		return 0;
 	m_Bookmarks.clear();
-	for (int i = 0; i < m_Tabs.GetPageCount(); i++)
-		if (auto view = ViewAt(i))
+	ForEachPage([&](CSourceView* view, CDiffPage*) {
+		if (view)
 			ApplyBookmarks(view);
+		});
 	SaveBookmarks();
+	return 0;
+}
+
+//
+// Tab groups: Window > Split Editor shows a second group right of the first
+//
+
+CNativeCustomTabView& CMainFrame::Tabs() const {
+	return const_cast<CNativeCustomTabView&>(m_Group == 1 && SideVisible() ? m_SideTabs : m_Tabs);
+}
+
+bool CMainFrame::SideVisible() const {
+	return m_GroupSplitter.IsWindow() && m_GroupSplitter.GetSinglePaneMode() == SPLIT_PANE_NONE;
+}
+
+void CMainFrame::ShowSide(bool show) {
+	if (!m_GroupSplitter.IsWindow() || show == SideVisible())
+		return;
+	if (show) {
+		m_GroupSplitter.SetSinglePaneMode(SPLIT_PANE_NONE);
+		CRect rc;
+		m_GroupSplitter.GetClientRect(&rc);
+		m_GroupSplitter.SetSplitterPos(rc.Width() / 2);
+	}
+	else {
+		m_SideTabs.RemoveAllPages();
+		m_GroupSplitter.SetSinglePaneMode(SPLIT_PANE_LEFT);
+		SetGroup(0);
+	}
+}
+
+void CMainFrame::SetGroup(int group) {
+	if (group == m_Group)
+		return;
+	m_Group = group;
+	UpdateTitle();
+	UpdateOutline();
+}
+
+void CMainFrame::ForEachPage(std::function<void(CSourceView*, CDiffPage*)> const& fn) const {
+	for (auto tabs : { &m_Tabs, &m_SideTabs }) {
+		if (!tabs->IsWindow())
+			continue;
+		for (int i = 0; i < tabs->GetPageCount(); i++) {
+			auto data = tabs->GetPageData(i);
+			if (m_DiffPages.contains(data))
+				fn(nullptr, static_cast<CDiffPage*>(data));
+			else
+				fn(static_cast<CSourceView*>(data), nullptr);
+		}
+	}
+}
+
+LRESULT CMainFrame::OnSplitEditor(WORD, WORD, HWND, BOOL&) {
+	if (SideVisible()) {
+		ShowSide(false);
+		if (auto view = ActiveView())
+			view->SetFocus();
+		return 0;
+	}
+	// the current file again, on the right, where it is
+	auto view = ActiveView();
+	ShowSide(true);
+	if (!view)
+		return 0;
+	auto path = view->Path();
+	auto line = view->CurrentLine(), first = view->FirstVisibleLine();
+	SetGroup(1);
+	if (auto side = OpenFile(path)) {
+		side->RestorePosition(line, first);
+		side->SetFocus();
+	}
+	return 0;
+}
+
+LRESULT CMainFrame::OnOtherGroup(WORD, WORD, HWND, BOOL&) {
+	if (!SideVisible())
+		return 0;
+	SetGroup(1 - m_Group);
+	if (auto view = ActiveView())
+		view->SetFocus();
+	else if (auto diff = DiffAt(Tabs().GetActivePage()))
+		diff->SetFocus();
+	return 0;
+}
+
+LRESULT CMainFrame::OnMoveToGroup(WORD, WORD, HWND, BOOL&) {
+	auto view = ActiveView();
+	if (!view)
+		return 0;
+	auto path = view->Path();
+	auto line = view->CurrentLine(), first = view->FirstVisibleLine();
+	auto from = m_Group;
+	ShowSide(true);
+	// closed here (the group it's in), opened there
+	SetGroup(from);
+	auto& tabs = Tabs();
+	tabs.RemovePage(tabs.GetActivePage());
+	SetGroup(1 - from);
+	if (auto moved = OpenFile(path)) {
+		moved->RestorePosition(line, first);
+		moved->SetFocus();
+	}
+	if (m_SideTabs.GetPageCount() == 0)
+		ShowSide(false);
+	return 0;
+}
+
+//
+// Go > Header/Source File: foo.c <-> foo.h
+//
+
+LRESULT CMainFrame::OnHeaderSource(WORD, WORD, HWND, BOOL&) {
+	auto view = ActiveView();
+	if (!view || !m_Source)
+		return 0;
+	auto const& path = view->Path();
+	auto slash = path.rfind('/');
+	auto dir = slash == std::string::npos ? std::string() : path.substr(0, slash + 1);
+	auto name = path.substr(dir.size());
+	auto dot = name.rfind('.');
+	auto ext = dot == std::string::npos ? std::string() : name.substr(dot);
+	auto stem = name.substr(0, dot);
+	bool header = ext == ".h";
+	if (!header && ext != ".c" && ext != ".S") {
+		::MessageBeep(MB_ICONWARNING);
+		SetStatusText(StatusMessage, L"Header/Source: not a .c, .S or .h file");
+		return 0;
+	}
+	std::vector<std::string> wanted = header ? std::vector<std::string>{ stem + ".c", stem + ".S" } : std::vector<std::string>{ stem + ".h" };
+	// the candidates: the same directory first, then include/linux/ for a .c, then the longest shared path
+	auto shared = [&](std::string const& other) {
+		size_t common = 0;
+		for (size_t i = 0; i < std::min(dir.size(), other.size()) && dir[i] == other[i]; i++)
+			if (dir[i] == '/')
+				common = i + 1;
+		return static_cast<int>(std::count(dir.begin(), dir.begin() + common, '/'));
+	};
+	std::vector<std::pair<int, std::string>> found;
+	for (auto const& file : AllFiles()) {
+		auto fileSlash = file.Path.rfind('/');
+		auto fileName = fileSlash == std::string::npos ? file.Path : file.Path.substr(fileSlash + 1);
+		if (std::ranges::find(wanted, fileName) == wanted.end())
+			continue;
+		auto fileDir = fileSlash == std::string::npos ? std::string() : file.Path.substr(0, fileSlash + 1);
+		// which go together: the same folder; a source's header in include/ or a folder above it; a header in include/
+		// with a source anywhere, the shallower first (include/linux/bitmap.h is lib/bitmap.c's, not fs/ext4/bitmap.c's);
+		// another header with a source in a folder above or below it. Not a sibling folder's (kernel/livepatch/core.h
+		// isn't kernel/sched/core.c's). tools/ last.
+		auto depth = static_cast<int>(std::count(fileDir.begin(), fileDir.end(), '/'));
+		bool nested = dir.starts_with(fileDir) || fileDir.starts_with(dir);
+		int score;
+		if (fileDir == dir)
+			score = 10000;
+		else if (!header && fileDir == "include/linux/")
+			score = 9000;
+		else if (!header && fileDir.starts_with("include/") && dir.starts_with(fileDir.substr(8, fileDir.find('/', 8) - 7)))
+			score = 8000 - depth;   // include/sound/ for sound/, include/net/ for net/
+		else if (header && dir.starts_with("include/"))
+			score = shared(fileDir) * 100 - depth;
+		else if (nested)
+			score = 7000 + shared(fileDir) * 100 - depth;
+		else
+			continue;
+		if (fileDir.starts_with("tools/") || fileDir.starts_with("scripts/") || fileDir.starts_with("samples/"))
+			score -= 50;
+		found.emplace_back(score, file.Path);
+	}
+	if (found.empty()) {
+		::MessageBeep(MB_ICONWARNING);
+		SetStatusText(StatusMessage, std::format(L"No {} for {}", header ? L"source file" : L"header", ToWide(path)).c_str());
+		return 0;
+	}
+	std::ranges::sort(found, [](auto const& a, auto const& b) { return a.first != b.first ? a.first > b.first : a.second < b.second; });
+	size_t chosen = 0;
+	if (found.size() > 1 && found[0].first == found[1].first) {
+		// as good as each other: the user picks
+		CMenu menu;
+		menu.CreatePopupMenu();
+		auto count = std::min<size_t>(found.size(), 40);
+		for (size_t i = 0; i < count; i++)
+			menu.AppendMenu(MF_STRING, static_cast<UINT_PTR>(i + 1), ToWide(found[i].second).c_str());
+		if (found.size() > count)
+			menu.AppendMenu(MF_STRING | MF_GRAYED, static_cast<UINT_PTR>(0), std::format(L"({} more)", found.size() - count).c_str());
+		POINT pt;
+		::GetCursorPos(&pt);
+		SetForegroundWindow(m_hWnd);
+		auto id = menu.TrackPopupMenu(TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, m_hWnd);
+		if (id == 0)
+			return 0;
+		chosen = static_cast<size_t>(id - 1);
+	}
+	NavigateTo(found[chosen].second, 0, 0, 0);
+	return 0;
+}
+
+//
+// History > Compare Tree with Version: the files that changed between two versions
+//
+
+LRESULT CMainFrame::OnCompareTree(WORD, WORD, HWND, BOOL&) {
+	if (!HasHistory())
+		return 0;
+	// the folder selected in the file tree when it has the focus, else the whole tree
+	m_CompareFolder.clear();
+	if (::GetFocus() == m_FileTree.Tree().m_hWnd) {
+		if (auto folder = m_FileTree.FolderAt(m_FileTree.Tree().GetSelectedItem()))
+			m_CompareFolder = *folder;
+	}
+	m_CompareTree = true;
+	m_VersionItems.clear();
+	for (auto const& version : m_Source->Versions()) {
+		if (version != m_Source->Version())
+			m_VersionItems.push_back(ToWide(version));
+	}
+	m_Palette.Palette().SetProviderItemCount(m_VersionsProvider, m_VersionItems.size());
+	ShowPalette(L"~");
+	return 0;
+}
+
+void CMainFrame::StartTreeDiff(std::string const& other) {
+	if (!m_Source)
+		return;
+	// the older version on the left: the one later in the list (newest first)
+	auto versions = m_Source->Versions();
+	auto current = m_Source->Version();
+	auto position = [&](std::string const& v) { return std::ranges::find(versions, v) - versions.begin(); };
+	bool otherOlder = position(other) > position(current);
+	TreeDiffState state{ otherOlder ? other : current, otherOlder ? current : other, {}, {} };
+	StopSearch();
+	if (m_TreeDiffJob.joinable()) {
+		m_TreeDiffJob.request_stop();
+		m_TreeDiffJob.join();
+	}
+	auto generation = ++m_TreeDiffGeneration;
+	ShowResults(true);
+	m_BottomPane.ShowPage(0);
+	auto where = m_CompareFolder.empty() ? std::wstring() : std::format(L" in {}/", ToWide(m_CompareFolder));
+	m_Results.Begin(std::format(L"Changes from {} to {}{}", ToWide(state.Older), ToWide(state.Newer), where), [this](SearchHit const& hit) {
+		if (!m_TreeDiff)
+			return CResultsView::Class{};
+		auto it = m_TreeDiff->Kinds.find(hit.Path);
+		return it == m_TreeDiff->Kinds.end() ? CResultsView::Class{} : CResultsView::Class{ it->second, 1 };
+		});
+	m_Results.SetStatus(L"Comparing...");
+	m_TreeDiff = state;
+	SetStatusText(StatusMessage, L"Comparing the trees...");
+	m_TreeDiffJob = std::jthread([hWnd = m_hWnd, generation, repository = m_Source->Location(), state, folder = m_CompareFolder](std::stop_token stop) {
+		::SetThreadDescription(::GetCurrentThread(), L"Tree diff");
+		auto result = std::make_unique<TreeDiffResult>(GitTreeDiff(repository, state.Older, state.Newer, folder));
+		if (!stop.stop_requested())
+			::PostMessage(hWnd, WM_TREEDIFF_DONE, generation, reinterpret_cast<LPARAM>(result.release()));
+		});
+}
+
+LRESULT CMainFrame::OnTreeDiffDone(UINT, WPARAM generation, LPARAM lParam, BOOL&) {
+	std::unique_ptr<TreeDiffResult> result(reinterpret_cast<TreeDiffResult*>(lParam));
+	if (generation != m_TreeDiffGeneration || !m_TreeDiff)
+		return 0;
+	if (m_TreeDiffJob.joinable())
+		m_TreeDiffJob.join();
+	if (!result->Error.empty()) {
+		m_Results.SetStatus(ToWide(result->Error));
+		return 0;
+	}
+	std::vector<SearchHit> hits;
+	size_t counts[4]{};
+	for (auto const& change : result->Changes) {
+		static constexpr PCWSTR kinds[] = { L"added", L"changed", L"removed", L"renamed" };
+		auto kind = static_cast<size_t>(change.Type);
+		counts[kind]++;
+		m_TreeDiff->Kinds[change.Path] = kinds[kind];
+		std::string text;
+		if (change.Type == TreeChange::Kind::Renamed) {
+			text = "from " + change.OldPath;
+			m_TreeDiff->OldPaths[change.Path] = change.OldPath;
+		}
+		hits.push_back({ change.Path, 0, 0, 0, std::move(text) });
+	}
+	m_Results.Add(std::move(hits));
+	m_Results.Finish();
+	auto status = std::format(L"{} files: {} changed, {} added, {} removed, {} renamed ({:.1f} s)", result->Changes.size(), counts[1], counts[0],
+		counts[2], counts[3], result->Seconds);
+	m_Results.SetStatus(status);
+	SetStatusText(StatusMessage, status.c_str());
 	return 0;
 }

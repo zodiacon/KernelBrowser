@@ -167,7 +167,22 @@ std::string DeclarationPrefix(std::string_view text, size_t offset) {
 	auto from = offset > 400 ? offset - 400 : 0;
 	auto blanked = BlankCommentsAndStrings(text.substr(from, offset - from));
 	auto start = blanked.find_last_of(";{}(,");
-	return blanked.substr(start == std::string::npos ? 0 : start + 1);
+	auto prefix = blanked.substr(start == std::string::npos ? 0 : start + 1);
+	if (start == std::string::npos || blanked[start] != ',' || std::ranges::any_of(prefix, [](char c) { return IsIdentChar(c); }))
+		return prefix;
+	// a later declarator ("struct vm_area_struct *mpnt, *tmp"): the statement's type, before its first declarator
+	auto statement = blanked.find_last_of(";{}(", start);
+	auto first = blanked.substr(statement == std::string::npos ? 0 : statement + 1, start - (statement == std::string::npos ? 0 : statement + 1));
+	if (auto assign = first.find('='); assign != std::string::npos)
+		first.resize(assign);
+	while (!first.empty() && (first.back() == ' ' || first.back() == '\t' || first.back() == '\r' || first.back() == '\n' || first.back() == ']'))
+		first.pop_back();   // an array's size isn't handled beyond its bracket; rare in a declaration list
+	auto nameEnd = first.size();
+	while (!first.empty() && IsIdentChar(first.back()))
+		first.pop_back();
+	if (first.size() == nameEnd)
+		return prefix;
+	return first;
 }
 
 std::vector<std::string> SplitArguments(std::string_view inside) {
@@ -257,6 +272,17 @@ namespace {
 	}
 }
 
+namespace {
+	std::string_view Trim(std::string_view s) {
+		constexpr std::string_view spaces = " \t\r\n";
+		while (!s.empty() && spaces.find(s.front()) != std::string_view::npos)
+			s.remove_prefix(1);
+		while (!s.empty() && spaces.find(s.back()) != std::string_view::npos)
+			s.remove_suffix(1);
+		return s;
+	}
+}
+
 bool IsMemberAccess(std::string_view text, size_t start) {
 	return OperatorBefore(text, SkipSpaceBack(text, start)) != 0;
 }
@@ -283,11 +309,52 @@ std::optional<AccessChain> AccessChainAt(std::string_view text, size_t start, si
 			}
 			p = SkipSpaceBack(text, q);
 		}
+		if (p > 0 && text[p - 1] == ')') {
+			// the root is a call's result, name(...), or a cast in parentheses, ((struct foo *)p)
+			size_t close = p - 1, q = close;
+			int depth = 0;
+			while (true) {
+				if (text[q] == ')')
+					depth++;
+				else if (text[q] == '(' && --depth == 0)
+					break;
+				if (q == 0)
+					return std::nullopt;
+				q--;
+			}
+			auto inside = Trim(text.substr(q + 1, close - q - 1));
+			auto nameEnd = SkipSpaceBack(text, q), nameStart = nameEnd;
+			while (nameStart > 0 && IsIdentChar(text[nameStart - 1]))
+				nameStart--;
+			if (nameStart < nameEnd) {
+				auto name = text.substr(nameStart, nameEnd - nameStart);
+				if (!IsIdentStart(name[0]) || IsCKeyword(name) || OperatorBefore(text, SkipSpaceBack(text, nameStart)))
+					return std::nullopt;   // sizeof(...), a member's call (x->get()->y)
+				result.Names.emplace_back(name);
+				result.RootIsCall = true;
+				result.RootArguments = std::string(inside);
+				result.Start = nameStart;
+				break;
+			}
+			if (!inside.starts_with('('))
+				return std::nullopt;
+			auto castEnd = inside.find(')');
+			if (castEnd == std::string_view::npos)
+				return std::nullopt;
+			auto cast = inside.substr(1, castEnd - 1);
+			auto type = cast.find('*') == std::string_view::npos ? std::nullopt : TypeFromDeclaration(cast.substr(0, cast.rfind('*')));
+			if (!type)
+				return std::nullopt;
+			result.Names.emplace_back();
+			result.CastType = type;
+			result.Start = q;
+			break;
+		}
 		auto end = p;
 		while (p > 0 && IsIdentChar(text[p - 1]))
 			p--;
 		if (p == end || !IsIdentStart(text[p]))
-			return std::nullopt;   // a call's result, a cast, a parenthesized expression, an initializer's .member
+			return std::nullopt;   // a parenthesized expression, an initializer's .member
 		result.Names.emplace_back(text.substr(p, end - p));
 		auto before = SkipSpaceBack(text, p);
 		auto nextOp = OperatorBefore(text, before);
@@ -319,7 +386,7 @@ std::vector<MemberCall> FindMemberCalls(std::string_view source) {
 		if (next == std::string_view::npos || text[next] != '(')
 			continue;
 		if (auto chain = AccessChainAt(text, start, i - start))
-			calls.push_back({ start, std::move(chain->Names) });
+			calls.push_back({ start, std::move(chain->Names), chain->RootIsCall, std::move(chain->RootArguments), chain->CastType });
 	}
 	return calls;
 }

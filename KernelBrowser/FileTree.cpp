@@ -95,6 +95,15 @@ std::optional<std::string> CFileTree::FileAt(HTREEITEM item) const {
 	return m_Nodes[index].Path;
 }
 
+std::optional<std::string> CFileTree::FolderAt(HTREEITEM item) const {
+	if (!item)
+		return std::nullopt;
+	auto index = static_cast<size_t>(m_Tree.GetItemData(item));
+	if (index >= m_Nodes.size() || !m_Nodes[index].IsDirectory)
+		return std::nullopt;
+	return m_Nodes[index].Path;
+}
+
 bool CFileTree::Reveal(std::string_view path) {
 	HTREEITEM parent = TVI_ROOT;
 	HTREEITEM found = nullptr;

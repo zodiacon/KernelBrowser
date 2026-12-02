@@ -51,18 +51,25 @@ struct CallSite {
 std::vector<CallSite> FindCallSites(std::string_view text, std::string_view name);
 
 // Calls through members in a body: f->f_op->open(...) is { "f", "f_op", "open" } at open's offset. Calls on
-// something else (a call's result, a cast) aren't listed.
+// something else (an expression in parentheses) aren't listed.
 struct MemberCall {
 	size_t Offset{ 0 };
 	std::vector<std::string> Chain;     // the root, the members, the called member last
+	bool RootIsCall{ false };           // the root is a call's result: Chain[0] is the function, these its arguments
+	std::string RootArguments;
+	std::optional<TypeName> CastType;   // the root is a cast's result (Chain[0] is "")
 };
 std::vector<MemberCall> FindMemberCalls(std::string_view body);
 
 // In blanked text, the access chain ending in the name at start: f->f_op->open is { f, f_op, open }, from f; nullopt when
-// no . or -> comes before the name, or what's before it isn't names (a call's result, a cast, an initializer's .member)
+// no . or -> comes before the name, or what's before it isn't a name, a call (foo(x)->a) or a cast ((struct foo *)p)->a
 struct AccessChain {
 	std::vector<std::string> Names;
 	size_t Start{ 0 };   // the root's offset
+	// the root is a call's result (Names[0] is the function, these its arguments) or a cast's (Names[0] is "")
+	bool RootIsCall{ false };
+	std::string RootArguments;
+	std::optional<TypeName> CastType;
 };
 std::optional<AccessChain> AccessChainAt(std::string_view text, size_t start, size_t length);
 // whether . or -> comes before the name at start (blanked text)

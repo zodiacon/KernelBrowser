@@ -17,6 +17,8 @@ public:
 	void OnItemExpanding(NMTREEVIEW const* tv);
 	// the file's path if the item is a file
 	std::optional<std::string> FileAt(HTREEITEM item) const;
+	// the folder's path if the item is a folder
+	std::optional<std::string> FolderAt(HTREEITEM item) const;
 	// expands down to a file and selects it
 	bool Reveal(std::string_view path);
 

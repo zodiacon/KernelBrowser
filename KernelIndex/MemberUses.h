@@ -17,7 +17,7 @@
 //
 enum class MemberUseKind {
 	Access,         // read, or anything else
-	Call,           // x->member(...)
+	Call,           // x->member(...), or a local it's copied to called: fn = x->member; ... fn(...)
 	Store,          // x->member = value;
 	Initializer,    // .member = value in a struct's initializer
 };
@@ -27,8 +27,12 @@ struct MemberUse {
 	std::string Member;
 	std::string Path;
 	uint32_t Line{ 0 }, Column{ 0 };        // the member's name, 0-based
+	uint32_t CallLine{ 0 }, CallColumn{ 0 }; // a Call's call: the member's name, or the call of the local it was copied to
 	std::vector<std::string> Chain;         // the root, the members, this one last (x->a->member); empty for an initializer
-	std::optional<TypeName> RootType;       // the root's type, when the function it's in declares it (a parameter or local)
+	std::optional<TypeName> RootType;       // the root's type, when the function it's in declares it (a parameter or local),
+	                                        // or a cast or container_of() names it
+	bool RootIsCall{ false };               // the root is a call's result: Chain[0] is the function, these its arguments
+	std::string RootArguments;
 	std::string Struct;                     // an initializer's struct (its tag)
 	std::string Object;                     // an initializer's object, or the access as written ("x->a->member")
 	std::string Value;                      // what's stored (Store, Initializer) when it's a name: a function, usually
@@ -58,7 +62,8 @@ public:
 
 	// the member's definition, nullopt when a type along the way isn't known
 	std::optional<DefinitionLocation> Resolve(MemberUse const& use);
-	std::optional<DefinitionLocation> ResolveChain(std::vector<std::string> const& chain, std::optional<TypeName> rootType);
+	std::optional<DefinitionLocation> ResolveChain(std::vector<std::string> const& chain, std::optional<TypeName> rootType,
+		bool rootIsCall = false, std::string const& rootArguments = {});
 	std::optional<DefinitionLocation> MemberOf(TypeName const& type, std::string const& member);
 
 private:
@@ -69,7 +74,9 @@ private:
 	std::vector<DefinitionLocation> const& Definitions(std::string const& name);
 	FileText const* File(std::string const& path);
 	std::vector<DefinitionLocation> const& Containers(TypeName const& type, int depth = 0);
-	std::optional<TypeName> GlobalType(std::string const& name);
+	std::optional<TypeName> GlobalType(std::string const& name, int depth = 0);
+	std::optional<TypeName> CallType(std::string const& name, std::string const& arguments, int depth = 0);
+	std::optional<TypeName> MacroType(DefinitionLocation const& macro, int depth);
 	std::string TextBeforeName(DefinitionLocation const& d);
 
 	SymbolDb& m_Db;
