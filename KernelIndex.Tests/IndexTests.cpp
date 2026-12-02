@@ -1,4 +1,5 @@
 #include "pch.h"
+#include <GitHistory.h>
 #include <SourceProvider.h>
 #include <SymbolDb.h>
 #include <Resolver.h>
@@ -14,6 +15,22 @@ TEST(Versions, KernelOrder) {
 	EXPECT_TRUE(KernelVersionLess("v6.1", "v6.1.5"));
 	EXPECT_FALSE(KernelVersionLess("v6.10", "v6.9"));
 	EXPECT_TRUE(KernelVersionLess("v6.0", "v2.6.11-tree")) << "names that aren't versions come last";
+}
+
+TEST(History, FileChanges) {
+	// newest first, as Versions() gives them; "" where the version doesn't have the file
+	std::vector<std::string> versions{ "v6.4", "v6.3", "v6.2", "v6.1", "v6.0" };
+	std::vector<std::string> keys{ "", "b", "b", "a", "" };
+	auto changes = FileChanges(versions, keys);
+	ASSERT_EQ(changes.size(), 3u);
+	EXPECT_EQ(changes[0].Version, "v6.4");
+	EXPECT_EQ(changes[0].Type, FileChange::Kind::Removed);
+	EXPECT_EQ(changes[0].Previous, "v6.3");
+	EXPECT_EQ(changes[1].Version, "v6.2");
+	EXPECT_EQ(changes[1].Type, FileChange::Kind::Changed);
+	EXPECT_EQ(changes[1].Previous, "v6.1");
+	EXPECT_EQ(changes[2].Version, "v6.1");
+	EXPECT_EQ(changes[2].Type, FileChange::Kind::Added);
 }
 
 TEST(Language, FromPath) {

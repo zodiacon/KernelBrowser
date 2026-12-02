@@ -33,6 +33,9 @@ public:
 	// selects the next (1) or previous (-1) hit and goes there; false if there's none
 	bool Step(int direction);
 	CListViewCtrl& List() noexcept { return m_List; }
+	// the hits as text, path:line: text, one per line: all of them, or the selected one
+	std::string Text(bool selectedOnly) const;
+	std::wstring const& Title() const noexcept { return m_Title; }
 	void SetFont(HFONT font) {
 		m_Font = font;
 		m_List.SetFont(font);

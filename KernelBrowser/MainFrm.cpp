@@ -6,6 +6,7 @@
 #include <CodeText.h>
 #include <fstream>
 #include <sstream>
+#include <ctime>
 #include "Utf8.h"
 #include <WTLHelper.h>
 #include <ToolbarHelper.h>
@@ -119,6 +120,13 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_SEARCH_FIND, view != nullptr);
 	UIEnable(ID_GO_QUICK_INFO, view != nullptr);
 	UIEnable(ID_GO_CALL_HIERARCHY, view != nullptr);
+	UIEnable(ID_HISTORY_COMPARE, view != nullptr && HasHistory());
+	UIEnable(ID_HISTORY_FILE, view != nullptr && HasHistory());
+	UIEnable(ID_HISTORY_BLAME, view != nullptr && HasHistory());
+	UISetCheck(ID_HISTORY_BLAME, view != nullptr && view->HasBlame());
+	UIEnable(ID_EDIT_COPY_PATH, view != nullptr);
+	UIEnable(ID_EDIT_COPY_LOCATION, view != nullptr);
+	UIEnable(ID_SEARCH_EXPORT, m_Results.Count() > 0);
 	UIEnable(ID_SEARCH_FIND_NEXT, view != nullptr);
 	UIEnable(ID_SEARCH_FIND_PREV, view != nullptr);
 	UIEnable(ID_VIEW_CLEAR_CONFIG, m_Config.has_value());
@@ -191,6 +199,10 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 	m_CallTree.Create(m_BottomPane, m_UIFont, this);
 	m_BottomPane.AddPage(m_Results, L"Results");
 	m_BottomPane.AddPage(m_CallTree, L"Call Hierarchy");
+	m_History.Create(m_BottomPane, m_UIFont, [this](std::string const& path, FileChange const& change) {
+		OpenDiff(path, change.Previous, change.Version);
+		});
+	m_BottomPane.AddPage(m_History, L"History");
 	m_EditorSplitter.SetSplitterPanes(m_Tabs, m_BottomPane);
 	m_EditorSplitter.SetSinglePaneMode(SPLIT_PANE_TOP);
 	m_Splitter.SetSplitterPanes(m_LeftSplitter, m_EditorSplitter);
@@ -198,7 +210,8 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 	CReBarCtrl(m_hWndToolBar).MinimizeBand(0);   // the spare width goes to the pickers' band, not the tool bar's
 	m_Splitter.SetSplitterPos(scale(300));
 	CreatePalette();
-	ApplyUIFont();      // the file tree, tabs and status bar too, which have the system's fonts until now
+	ApplyUIFont();
+	UpdateCodeFontHandle();      // the file tree, tabs and status bar too, which have the system's fonts until now
 
 	auto loop = _Module.GetMessageLoop();
 	loop->AddMessageFilter(this);
@@ -273,6 +286,8 @@ void CMainFrame::UpdateTitle() {
 	std::wstring title;
 	if (auto view = ActiveView())
 		title = ToWide(view->Path()) + L" - ";
+	else if (auto diff = DiffAt(m_Tabs.GetActivePage()))
+		title = diff->Title() + L" - ";
 	title += L"Kernel Browser";
 	if (m_Source)
 		title += std::format(L" - {} @ {}", ToWide(m_Source->Location()), ToWide(m_Source->Version()));
@@ -388,7 +403,9 @@ bool CMainFrame::SwitchVersion(std::string const& version) {
 
 	// the open files, as they are in this version
 	for (int i = m_Tabs.GetPageCount() - 1; i >= 0; i--) {
-		auto view = static_cast<CSourceView*>(m_Tabs.GetPageData(i));
+		auto view = ViewAt(i);
+		if (!view)
+			continue;   // a diff tab compares versions of its own
 		if (auto text = m_Source->ReadFile(view->Path())) {
 			auto line = view->CurrentLine(), first = view->FirstVisibleLine();
 			view->SetText(*text);
@@ -509,7 +526,7 @@ void CMainFrame::SetMenuIcons() {
 	// dark mode, no owner drawing
 	static constexpr std::pair<UINT, int> icons[] = {
 		{ ID_FILE_OPEN_SOURCE, IDI_OPEN }, { ID_GO_BACK, IDI_BACK }, { ID_GO_FORWARD, IDI_FORWARD }, { ID_GO_DEFINITION, IDI_GOTO },
-		{ ID_GO_REFERENCES, IDI_REFERENCE }, { ID_SEARCH_IN_FILES, IDI_FIND }, { ID_SEARCH_FIND, IDI_FIND },
+		{ ID_GO_REFERENCES, IDI_REFERENCE }, { ID_SEARCH_IN_FILES, IDI_FIND }, { ID_SEARCH_FIND, IDI_FIND }, { ID_EDIT_COPY, IDI_COPY }, { ID_SEARCH_EXPORT, IDI_EXPORT },
 	};
 	for (auto bitmap : m_MenuBitmaps)
 		::DeleteObject(bitmap);
@@ -574,12 +591,12 @@ void CMainFrame::CreateTabImages() {
 
 CSourceView* CMainFrame::ActiveView() const {
 	auto page = m_Tabs.GetActivePage();
-	return page < 0 ? nullptr : static_cast<CSourceView*>(m_Tabs.GetPageData(page));
+	return page < 0 ? nullptr : ViewAt(page);
 }
 
 int CMainFrame::FindTab(std::string_view path) const {
 	for (int i = 0; i < m_Tabs.GetPageCount(); i++)
-		if (static_cast<CSourceView*>(m_Tabs.GetPageData(i))->Path() == path)
+		if (auto view = ViewAt(i); view && view->Path() == path)
 			return i;
 	return -1;
 }
@@ -587,7 +604,7 @@ int CMainFrame::FindTab(std::string_view path) const {
 CSourceView* CMainFrame::OpenFile(std::string const& path) {
 	if (auto index = FindTab(path); index >= 0) {
 		m_Tabs.SetActivePage(index);
-		return static_cast<CSourceView*>(m_Tabs.GetPageData(index));
+		return ViewAt(index);
 	}
 	if (!m_Source)
 		return nullptr;
@@ -844,6 +861,7 @@ void CMainFrame::ApplyUIFont() {
 	m_Outline.SetFont(font);
 	m_Results.SetFont(font);
 	m_CallTree.SetFont(font);
+	m_History.SetFont(font);
 	m_BottomPane.SetFont(font);
 	m_Tabs.SetFont(font);
 	m_ToolPanel.SetFont(font);
@@ -851,7 +869,8 @@ void CMainFrame::ApplyUIFont() {
 	if (m_Palette.IsWindow())
 		m_Palette.Palette().SetFont(font);
 	for (int i = 0; i < m_Tabs.GetPageCount(); i++)
-		static_cast<CSourceView*>(m_Tabs.GetPageData(i))->SetUIFont(font);
+		if (auto view = ViewAt(i))
+			view->SetUIFont(font);
 
 	// the pickers' band follows the panel's new size
 	CReBarCtrl rebar(m_hWndToolBar);
@@ -873,8 +892,14 @@ void CMainFrame::ApplyUIFont() {
 }
 
 void CMainFrame::RefreshCodeFont() {
+	UpdateCodeFontHandle();
 	for (int i = 0; i < m_Tabs.GetPageCount(); i++)
-		static_cast<CSourceView*>(m_Tabs.GetPageData(i))->RefreshStyles();
+		if (auto view = ViewAt(i))
+			view->RefreshStyles();
+		else if (auto diff = DiffAt(i)) {
+			diff->SetFont(m_CodeFont);
+			diff->SetTabSize(CSourceView::TabWidth());
+		}
 }
 
 LRESULT CMainFrame::OnCodeFont(WORD, WORD, HWND, BOOL&) {
@@ -1219,6 +1244,287 @@ std::optional<DefinitionLocation> CMainFrame::ResolveMember(CSourceView* view, M
 }
 
 //
+// History: diffs between versions, the releases a file changed in, blame
+//
+
+CSourceView* CMainFrame::ViewAt(int page) const {
+	if (page < 0 || page >= m_Tabs.GetPageCount())
+		return nullptr;
+	auto data = m_Tabs.GetPageData(page);
+	return m_DiffPages.contains(data) ? nullptr : static_cast<CSourceView*>(data);
+}
+
+CDiffPage* CMainFrame::DiffAt(int page) const {
+	if (page < 0 || page >= m_Tabs.GetPageCount())
+		return nullptr;
+	auto data = m_Tabs.GetPageData(page);
+	return m_DiffPages.contains(data) ? static_cast<CDiffPage*>(data) : nullptr;
+}
+
+bool CMainFrame::HasHistory() const {
+	return m_Source && m_Source->IsVersioned();
+}
+
+void CMainFrame::UpdateCodeFontHandle() {
+	LOGFONTW font{};
+	wcsncpy_s(font.lfFaceName, ToWide(CSourceView::CodeFontFace()).c_str(), _TRUNCATE);
+	font.lfHeight = -::MulDiv(CSourceView::CodeFontSize(), static_cast<int>(::GetDpiForWindow(m_hWnd)), 720);
+	font.lfWeight = FW_NORMAL;
+	font.lfCharSet = DEFAULT_CHARSET;
+	CFont created;
+	if (!created.CreateFontIndirect(&font))
+		return;
+	for (int i = 0; i < m_Tabs.GetPageCount(); i++) {
+		if (auto diff = DiffAt(i))
+			diff->SetFont(created);
+	}
+	auto old = m_CodeFont.Detach();
+	m_CodeFont.Attach(created.Detach());
+	if (old)
+		::DeleteObject(old);
+}
+
+void CMainFrame::OpenDiff(std::string const& path, std::string const& leftVersion, std::string const& rightVersion) {
+	if (!m_Source)
+		return;
+	CWaitCursor wait;
+	auto read = [&](std::string const& version) -> std::string {
+		if (version.empty())
+			return {};
+		return m_Source->ReadFileAt(version, path).value_or(std::string());
+	};
+	auto left = read(leftVersion), right = read(rightVersion);
+	auto page = new CDiffPage;
+	page->OnDestroyed = [this](CDiffPage* p) { m_DiffPages.erase(p); };
+	page->Create(m_Tabs, path, leftVersion, rightVersion, left, right, m_CodeFont, CSourceView::TabWidth());
+	m_DiffPages.insert(page);
+	m_Tabs.AddPage(page->m_hWnd, page->Title().c_str(), TabImageFor(path), page);
+	auto [removed, added] = page->Counts();
+	SetStatusText(StatusMessage, std::format(L"{}: {} line(s) removed, {} added from {} to {}", ToWide(path), removed, added,
+		ToWide(leftVersion.empty() ? "nothing" : leftVersion), ToWide(rightVersion.empty() ? "nothing" : rightVersion)).c_str());
+	page->SetFocus();
+}
+
+LRESULT CMainFrame::OnCompare(WORD, WORD, HWND, BOOL&) {
+	auto view = ActiveView();
+	if (!view || !HasHistory())
+		return 0;
+	// the palette lists the other versions, newest first: picking one opens the diff
+	m_CompareFile = view->Path();
+	m_VersionItems.clear();
+	for (auto const& version : m_Source->Versions()) {
+		if (version != m_Source->Version())
+			m_VersionItems.push_back(ToWide(version));
+	}
+	m_Palette.Palette().SetProviderItemCount(m_VersionsProvider, m_VersionItems.size());
+	ShowPalette(L"~");
+	return 0;
+}
+
+void CALLBACK CMainFrame::GetVersionItem(void* context, NMCMDPGETITEM* item) {
+	auto self = static_cast<CMainFrame*>(context);
+	if (item->index < self->m_VersionItems.size()) {
+		item->pszName = self->m_VersionItems[item->index].c_str();
+		item->pszShortcut = L"compare";
+	}
+}
+
+LRESULT CMainFrame::OnFileHistory(WORD, WORD, HWND, BOOL&) {
+	auto view = ActiveView();
+	if (!view || !HasHistory())
+		return 0;
+	// each version's blob for the file, on a thread: a few hundred tags' trees
+	auto generation = ++m_HistoryGeneration;
+	if (m_HistoryJob.joinable()) {
+		m_HistoryJob.request_stop();
+		m_HistoryJob.join();
+	}
+	ShowResults(true);
+	m_BottomPane.ShowPage(2);
+	m_History.Begin(view->Path());
+	m_HistoryJob = std::jthread([hWnd = m_hWnd, generation, repository = m_Source->Location(), versions = m_Source->Versions(),
+		path = view->Path()](std::stop_token stop) {
+		::SetThreadDescription(::GetCurrentThread(), L"History");
+		auto keys = GitFileKeys(repository, versions, path);
+		if (stop.stop_requested())
+			return;
+		auto changes = new std::vector<FileChange>(FileChanges(versions, keys));
+		if (!::PostMessage(hWnd, WM_HISTORY_DONE, generation, reinterpret_cast<LPARAM>(changes)))
+			delete changes;
+		});
+	return 0;
+}
+
+LRESULT CMainFrame::OnHistoryDone(UINT, WPARAM generation, LPARAM lParam, BOOL&) {
+	std::unique_ptr<std::vector<FileChange>> changes(reinterpret_cast<std::vector<FileChange>*>(lParam));
+	if (generation != m_HistoryGeneration)
+		return 0;
+	if (m_HistoryJob.joinable())
+		m_HistoryJob.join();
+	auto status = std::format(L"changed in {} of {} versions; Enter shows a release's change", changes->size(), m_Source ? m_Source->Versions().size() : 0);
+	m_History.Show(std::move(*changes), status);
+	return 0;
+}
+
+std::string CMainFrame::BlameOldestVersion() const {
+	// 20 releases (not -rc tags) before the current version: older lines are attributed to that one
+	auto versions = m_Source->Versions();
+	auto it = std::ranges::find(versions, m_Source->Version());
+	if (it == versions.end())
+		return {};
+	int releases = 0;
+	for (++it; it != versions.end(); ++it) {
+		if (it->starts_with('v') && it->find("-rc") == std::string::npos && ++releases == 20)
+			return *it;
+	}
+	return {};
+}
+
+LRESULT CMainFrame::OnBlame(WORD, WORD, HWND, BOOL&) {
+	auto view = ActiveView();
+	if (!view || !HasHistory())
+		return 0;
+	if (view->HasBlame()) {
+		view->SetBlame({});     // a toggle
+		return 0;
+	}
+	auto key = m_Source->Version() + "|" + view->Path();
+	if (!m_BlamePending.insert(key).second)
+		return 0;
+	auto oldest = BlameOldestVersion();
+	SetStatusText(StatusMessage, std::format(L"Blaming {} (back to {})...", ToWide(view->Path()),
+		oldest.empty() ? std::wstring(L"the first commit") : ToWide(oldest)).c_str());
+	// libgit2's blame can't be stopped: the thread is detached and posts what it found (or nothing, if the
+	// window is gone by then)
+	std::thread([hWnd = m_hWnd, repository = m_Source->Location(), version = m_Source->Version(), path = view->Path(), oldest] {
+		::SetThreadDescription(::GetCurrentThread(), L"Blame");
+		auto job = new BlameJob{ path, version, GitBlame(repository, version, path, oldest) };
+		if (!::PostMessage(hWnd, WM_BLAME_DONE, 0, reinterpret_cast<LPARAM>(job)))
+			delete job;
+		}).detach();
+	return 0;
+}
+
+LRESULT CMainFrame::OnBlameDone(UINT, WPARAM, LPARAM lParam, BOOL&) {
+	std::unique_ptr<BlameJob> job(reinterpret_cast<BlameJob*>(lParam));
+	m_BlamePending.erase(job->Version + "|" + job->Path);
+	if (!job->Result.Error.empty()) {
+		SetStatusText(StatusMessage, ToWide("Blame failed: " + job->Result.Error).c_str());
+		return 0;
+	}
+	if (!m_Source || m_Source->Version() != job->Version)
+		return 0;   // another version by now
+	auto index = FindTab(job->Path);
+	auto view = ViewAt(index);
+	if (!view)
+		return 0;
+	// "1a2b3c4d Linus Torvalds 2024-05-12" on each commit's first line
+	std::vector<CSourceView::BlameMark> marks;
+	std::unordered_set<std::string> commits;
+	auto oldest = BlameOldestVersion();
+	for (auto const& hunk : job->Result.Hunks) {
+		std::string label;
+		if (hunk.Boundary && !oldest.empty()) {
+			label = "before " + oldest;
+		}
+		else {
+			std::time_t when = hunk.Time;
+			std::tm tm{};
+			gmtime_s(&tm, &when);
+			char date[16];
+			std::strftime(date, sizeof(date), "%Y-%m-%d", &tm);
+			auto author = hunk.Author.size() > 18 ? hunk.Author.substr(0, 17) + "." : hunk.Author;
+			label = std::format("{} {:<18} {}", hunk.Commit.substr(0, 8), author, date);
+		}
+		commits.insert(hunk.Commit);
+		marks.push_back({ hunk.FirstLine, hunk.Lines, std::move(label), hunk.Commit });
+	}
+	view->SetBlame(std::move(marks));
+	SetStatusText(StatusMessage, std::format(L"Blame: {} commits, {:.1f} s; click the margin for a commit's message",
+		commits.size(), job->Result.Seconds).c_str());
+	return 0;
+}
+
+void CMainFrame::ShowCommit(CSourceView* view, std::string const& commit, int line) {
+	if (!m_Source || !view)
+		return;
+	if (auto text = GitCommitText(m_Source->Location(), commit)) {
+		// the first 25 lines: a call tip isn't a reading pane
+		std::string shown;
+		int lines = 0;
+		for (size_t start = 0; start < text->size() && lines < 25; lines++) {
+			auto end = text->find('\n', start);
+			shown += text->substr(start, end == std::string::npos ? std::string::npos : end - start + 1);
+			if (end == std::string::npos)
+				break;
+			start = end + 1;
+		}
+		if (lines >= 25)
+			shown += "...";
+		view->ShowTipAtLine(line, shown);
+	}
+}
+
+bool CMainFrame::CopyToClipboard(HWND owner, std::wstring const& text) {
+	if (!::OpenClipboard(owner))
+		return false;
+	::EmptyClipboard();
+	auto bytes = (text.size() + 1) * sizeof(wchar_t);
+	auto memory = ::GlobalAlloc(GMEM_MOVEABLE, bytes);
+	if (memory) {
+		std::memcpy(::GlobalLock(memory), text.c_str(), bytes);
+		::GlobalUnlock(memory);
+		if (!::SetClipboardData(CF_UNICODETEXT, memory))
+			::GlobalFree(memory);
+	}
+	::CloseClipboard();
+	return memory != nullptr;
+}
+
+LRESULT CMainFrame::OnCopy(WORD, WORD, HWND, BOOL&) {
+	auto focus = ::GetFocus();
+	if (focus == m_Results.List()) {
+		CopyToClipboard(m_hWnd, ToWide(m_Results.Text(true)));
+		return 0;
+	}
+	if (auto diff = DiffAt(m_Tabs.GetActivePage()); diff && (focus == diff->m_hWnd || diff->IsChild(focus))) {
+		diff->Copy();
+		return 0;
+	}
+	::SendMessage(focus, WM_COPY, 0, 0);
+	return 0;
+}
+
+LRESULT CMainFrame::OnCopyPath(WORD, WORD id, HWND, BOOL&) {
+	if (auto view = ActiveView()) {
+		auto text = id == ID_EDIT_COPY_LOCATION ? std::format("{}:{}", view->Path(), view->CurrentLine() + 1) : view->Path();
+		if (CopyToClipboard(m_hWnd, ToWide(text)))
+			SetStatusText(StatusMessage, std::format(L"Copied {}", ToWide(text)).c_str());
+	}
+	return 0;
+}
+
+LRESULT CMainFrame::OnExportResults(WORD, WORD, HWND, BOOL&) {
+	if (m_Results.Count() == 0)
+		return 0;
+	CShellFileSaveDialog dlg(L"results.txt", FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM, L"txt");
+	COMDLG_FILTERSPEC filters[] = { { L"Text", L"*.txt" }, { L"All files", L"*.*" } };
+	dlg.GetPtr()->SetFileTypes(_countof(filters), filters);
+	WTLHelper::SuspendHook();
+	auto ok = dlg.DoModal(m_hWnd) == IDOK;
+	WTLHelper::ResumeHook();
+	if (!ok)
+		return 0;
+	CString path;
+	dlg.GetFilePath(path);
+	// the title, then path:line: text for each hit (UTF-8, as the sources)
+	std::ofstream file(std::filesystem::path(path.GetString()), std::ios::binary);
+	file << ToUtf8(m_Results.Title()) << "\r\n\r\n" << m_Results.Text(false);
+	SetStatusText(StatusMessage, file ? std::format(L"Saved {} results to {}", m_Results.Count(), path.GetString()).c_str() : L"Saving failed");
+	return 0;
+}
+
+//
 // Call hierarchy
 //
 
@@ -1356,7 +1662,8 @@ bool CMainFrame::LoadConfig(std::wstring const& path) {
 	m_ConfigPath = path;
 	m_ConfigLocation = m_LastLocation;
 	for (int i = 0; i < m_Tabs.GetPageCount(); i++)
-		ApplyConfig(static_cast<CSourceView*>(m_Tabs.GetPageData(i)));
+		if (auto view = ViewAt(i))
+			ApplyConfig(view);
 	SetStatusText(StatusMessage, std::format(L"{}: {} options; code it leaves out is dimmed", path, count).c_str());
 	return true;
 }
@@ -1374,7 +1681,9 @@ void CMainFrame::SaveSession() {
 	m_SessionLocation = m_LastLocation;
 	m_SessionActive = m_Tabs.GetActivePage();
 	for (int i = 0; i < m_Tabs.GetPageCount(); i++) {
-		auto view = static_cast<CSourceView*>(m_Tabs.GetPageData(i));
+		auto view = ViewAt(i);
+		if (!view)
+			continue;
 		m_Session += std::format(L"{}\t{}\t{}\n", ToWide(view->Path()), view->CurrentLine(), view->FirstVisibleLine());
 	}
 }
@@ -1428,7 +1737,8 @@ LRESULT CMainFrame::OnClearConfig(WORD, WORD, HWND, BOOL&) {
 	m_ConfigPath.clear();
 	m_Config.reset();
 	for (int i = 0; i < m_Tabs.GetPageCount(); i++)
-		ApplyConfig(static_cast<CSourceView*>(m_Tabs.GetPageData(i)));
+		if (auto view = ViewAt(i))
+			ApplyConfig(view);
 	SaveSettings();
 	return 0;
 }
@@ -1494,7 +1804,7 @@ void CMainFrame::ShowResults(bool show) {
 }
 
 void CMainFrame::StartSearch(std::wstring title, std::vector<SourceFile> files, SearchOptions const& options,
-	CResultsView::Classifier classify) {
+	CResultsView::Classifier classify, std::optional<std::pair<std::vector<SourceFile>, SearchOptions>> second) {
 	StopSearch();
 	auto generation = ++m_SearchGeneration;
 	ShowResults(true);
@@ -1503,21 +1813,34 @@ void CMainFrame::StartSearch(std::wstring title, std::vector<SourceFile> files, 
 
 	// a reader per thread, made here: the provider isn't thread safe
 	auto threads = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
-	std::vector<std::unique_ptr<IContentReader>> readers;
-	for (unsigned i = 0; i < threads; i++)
+	std::vector<std::unique_ptr<IContentReader>> readers, secondReaders;
+	for (unsigned i = 0; i < threads; i++) {
 		readers.push_back(m_Source->CreateReader());
+		if (second)
+			secondReaders.push_back(m_Source->CreateReader());
+	}
 
 	m_Searching = true;
 	SetStatusText(StatusMessage, L"Searching...");
-	m_SearchThread = std::jthread([hWnd = m_hWnd, generation, readers = std::move(readers), files = std::move(files), options](std::stop_token stop) mutable {
+	m_SearchThread = std::jthread([hWnd = m_hWnd, generation, readers = std::move(readers), files = std::move(files), options,
+		secondReaders = std::move(secondReaders), second = std::move(second)](std::stop_token stop) mutable {
 		::SetThreadDescription(::GetCurrentThread(), L"Search");
-		auto stats = TextSearch::Run(std::move(readers), files, options, stop,
-			[&](std::vector<SearchHit>&& hits) {
-				::PostMessage(hWnd, WM_SEARCH_HITS, generation, reinterpret_cast<LPARAM>(new std::vector<SearchHit>(std::move(hits))));
-			},
-			[&](size_t done, size_t total) {
-				::PostMessage(hWnd, WM_SEARCH_PROGRESS, generation, static_cast<LPARAM>(total ? done * 1000 / total : 1000));
-			});
+		auto onHits = [&](std::vector<SearchHit>&& hits) {
+			::PostMessage(hWnd, WM_SEARCH_HITS, generation, reinterpret_cast<LPARAM>(new std::vector<SearchHit>(std::move(hits))));
+		};
+		auto onProgress = [&](size_t done, size_t total) {
+			::PostMessage(hWnd, WM_SEARCH_PROGRESS, generation, static_cast<LPARAM>(total ? done * 1000 / total : 1000));
+		};
+		auto stats = TextSearch::Run(std::move(readers), files, options, stop, onHits, onProgress);
+		if (second && !stop.stop_requested() && stats.Error.empty()) {
+			// another pattern in other files (a CONFIG_ option's Kconfig uses), counted with the first
+			auto more = TextSearch::Run(std::move(secondReaders), second->first, second->second, stop, onHits, onProgress);
+			stats.Files += more.Files;
+			stats.Searched += more.Searched;
+			stats.Hits += more.Hits;
+			stats.Truncated = stats.Truncated || more.Truncated;
+			stats.Seconds += more.Seconds;
+		}
 		::PostMessage(hWnd, WM_SEARCH_DONE, generation, reinterpret_cast<LPARAM>(new SearchStats(std::move(stats))));
 		});
 }
@@ -1624,10 +1947,23 @@ LRESULT CMainFrame::OnFindReferences(WORD, WORD, HWND, BOOL&) {
 	options.MatchCase = true;
 	options.WholeWord = true;
 	options.CodeOnly = true;
+
+	// CONFIG_FOO: Kconfig files say FOO (depends on FOO, select FOO, if FOO, config FOO)
+	std::optional<std::pair<std::vector<SourceFile>, SearchOptions>> kconfig;
+	if (word.starts_with("CONFIG_") && word.size() > 7) {
+		std::vector<SourceFile> kconfigFiles;
+		for (auto const& file : AllFiles())
+			if (LanguageFromPath(file.Path) == SourceLanguage::Kconfig)
+				kconfigFiles.push_back(file);
+		auto kconfigOptions = options;
+		kconfigOptions.Pattern = word.substr(7);
+		kconfigOptions.CodeOnly = false;    // help texts mention options too
+		kconfig.emplace(std::move(kconfigFiles), std::move(kconfigOptions));
+	}
 	StartSearch(std::move(title), std::move(files), options, [kinds = std::move(kinds)](SearchHit const& hit) {
 		auto it = kinds.find(std::format("{}:{}", hit.Path, hit.Line));
 		return it == kinds.end() ? CResultsView::Class{} : it->second;
-		});
+		}, std::move(kconfig));
 	return 0;
 }
 
@@ -1714,6 +2050,13 @@ void CMainFrame::CreatePalette() {
 	p.pfnGetItem = GetFileSymbolItem;
 	p.flags = 0;
 	m_FileSymbolsProvider = palette.AddProvider(&p);
+
+	p.pszPrefix = L"~";
+	p.pszName = L"Compare with Version";
+	p.pszPlaceholder = L"Compare with Version needs a git repository (History menu)";
+	p.pfnGetItem = GetVersionItem;
+	p.flags = 0;
+	m_VersionsProvider = palette.AddProvider(&p);
 
 	p.pszPrefix = L":";
 	p.pszName = L"Go to Line";
@@ -1822,6 +2165,11 @@ LRESULT CMainFrame::OnPaletteExecute(int, LPNMHDR hdr, BOOL&) {
 	auto item = reinterpret_cast<NMCMDPITEM*>(hdr);
 	if (item->provider == 0)
 		return 0;   // a command: WM_COMMAND follows
+	if (item->provider == m_VersionsProvider) {
+		if (item->index < m_VersionItems.size() && m_Source)
+			OpenDiff(m_CompareFile, ToUtf8(m_VersionItems[item->index]), m_Source->Version());
+		return 1;
+	}
 	if (item->provider == m_FilesProvider) {
 		if (item->index < m_AllFiles.size()) {
 			PushHistory();

@@ -82,6 +82,18 @@ void CResultsView::Finish() {
 		m_List.EnsureVisible(0, FALSE);
 }
 
+std::string CResultsView::Text(bool selectedOnly) const {
+	std::string text;
+	auto selected = m_List.GetSelectedIndex();
+	for (int i = 0; i < static_cast<int>(m_Rows.size()); i++) {
+		if (selectedOnly && i != selected)
+			continue;
+		auto const& hit = m_Rows[i].Hit;
+		text += std::format("{}:{}: {}\r\n", hit.Path, hit.Line + 1, hit.Text);
+	}
+	return text;
+}
+
 bool CResultsView::Step(int direction) {
 	if (m_Rows.empty())
 		return false;

@@ -47,6 +47,11 @@ public:
 	virtual std::optional<std::string> ReadFile(std::string_view path) const = 0;
 	virtual std::vector<SourceFile> EnumerateFiles() const = 0;
 	virtual std::unique_ptr<IContentReader> CreateReader() const = 0;
+
+	// a file as it is in another version (a folder has only its own)
+	virtual std::optional<std::string> ReadFileAt(std::string_view version, std::string_view path) const {
+		return version == Version() ? ReadFile(path) : std::nullopt;
+	}
 };
 
 // A git repository (working tree or bare) if the path is one, otherwise a plain folder

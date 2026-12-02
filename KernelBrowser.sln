@@ -13,6 +13,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "WTLHelper", "wtlhelper\WTLH
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "CommandPalette", "wtlhelper\CommandPalette\CommandPalette.vcxproj", "{B7A67DC3-DA82-43A8-9898-976BC0C16C6C}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "DiffView", "wtlhelper\DiffView\DiffView.vcxproj", "{9D645DEA-7A1E-42D1-AA32-B91D01BB512E}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -39,6 +41,10 @@ Global
 		{B7A67DC3-DA82-43A8-9898-976BC0C16C6C}.Debug|x64.Build.0 = Debug|x64
 		{B7A67DC3-DA82-43A8-9898-976BC0C16C6C}.Release|x64.ActiveCfg = Release|x64
 		{B7A67DC3-DA82-43A8-9898-976BC0C16C6C}.Release|x64.Build.0 = Release|x64
+		{9D645DEA-7A1E-42D1-AA32-B91D01BB512E}.Debug|x64.ActiveCfg = Debug|x64
+		{9D645DEA-7A1E-42D1-AA32-B91D01BB512E}.Debug|x64.Build.0 = Debug|x64
+		{9D645DEA-7A1E-42D1-AA32-B91D01BB512E}.Release|x64.ActiveCfg = Release|x64
+		{9D645DEA-7A1E-42D1-AA32-B91D01BB512E}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

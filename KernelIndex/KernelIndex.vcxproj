@@ -78,6 +78,7 @@
     <ClCompile Include="CallHierarchy.cpp" />
     <ClCompile Include="CodeText.cpp" />
     <ClCompile Include="FolderSourceProvider.cpp" />
+    <ClCompile Include="GitHistory.cpp" />
     <ClCompile Include="GitSourceProvider.cpp" />
     <ClCompile Include="Indexer.cpp" />
     <ClCompile Include="Kconfig.cpp" />
@@ -100,6 +101,7 @@
     <ClInclude Include="CallHierarchy.h" />
     <ClInclude Include="CodeText.h" />
     <ClInclude Include="FolderSourceProvider.h" />
+    <ClInclude Include="GitHistory.h" />
     <ClInclude Include="GitSourceProvider.h" />
     <ClInclude Include="Indexer.h" />
     <ClInclude Include="Kconfig.h" />

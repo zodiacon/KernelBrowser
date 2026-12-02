@@ -41,6 +41,12 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "E&xit",                       ID_APP_EXIT
     END
+    POPUP "&Edit"
+    BEGIN
+        MENUITEM "&Copy\tCtrl+C",                ID_EDIT_COPY
+        MENUITEM "Copy &Path",                   ID_EDIT_COPY_PATH
+        MENUITEM "Copy &Location\tCtrl+Shift+C", ID_EDIT_COPY_LOCATION
+    END
     POPUP "&Go"
     BEGIN
         MENUITEM "&Back\tAlt+Left",             ID_GO_BACK
@@ -69,8 +75,15 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "&Next Result\tF8",            ID_SEARCH_NEXT_RESULT
         MENUITEM "&Previous Result\tShift+F8",  ID_SEARCH_PREV_RESULT
+        MENUITEM "&Export Results...",          ID_SEARCH_EXPORT
         MENUITEM SEPARATOR
         MENUITEM "&Stop Search",                ID_SEARCH_CANCEL
+    END
+    POPUP "Histor&y"
+    BEGIN
+        MENUITEM "&Compare with Version...\tCtrl+Shift+D", ID_HISTORY_COMPARE
+        MENUITEM "File &History\tCtrl+Shift+H",  ID_HISTORY_FILE
+        MENUITEM "&Blame\tCtrl+Shift+B",         ID_HISTORY_BLAME
     END
     POPUP "&Index"
     BEGIN
@@ -134,6 +147,10 @@ BEGIN
     "F",            ID_SEARCH_IN_FILES,     VIRTKEY, SHIFT, CONTROL, NOINVERT
     VK_F8,          ID_SEARCH_NEXT_RESULT,  VIRTKEY, NOINVERT
     "I",            ID_GO_QUICK_INFO,       VIRTKEY, CONTROL, NOINVERT
+    "D",            ID_HISTORY_COMPARE,     VIRTKEY, SHIFT, CONTROL, NOINVERT
+    "H",            ID_HISTORY_FILE,        VIRTKEY, SHIFT, CONTROL, NOINVERT
+    "B",            ID_HISTORY_BLAME,       VIRTKEY, SHIFT, CONTROL, NOINVERT
+    "C",            ID_EDIT_COPY_LOCATION,  VIRTKEY, SHIFT, CONTROL, NOINVERT
     "H",            ID_GO_CALL_HIERARCHY,   VIRTKEY, SHIFT, ALT, NOINVERT
     "F",            ID_SEARCH_FIND,           VIRTKEY, CONTROL, NOINVERT
     VK_F3,          ID_SEARCH_FIND_NEXT,      VIRTKEY, NOINVERT

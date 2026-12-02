@@ -67,13 +67,19 @@
 #define ID_OPTIONS_TAB_4                32805
 #define ID_OPTIONS_TAB_6                32806
 #define ID_OPTIONS_TAB_8                32807
+#define ID_HISTORY_COMPARE              32808
+#define ID_HISTORY_FILE                 32809
+#define ID_HISTORY_BLAME                32810
+#define ID_EDIT_COPY_PATH               32811
+#define ID_EDIT_COPY_LOCATION           32812
+#define ID_SEARCH_EXPORT                32813
 
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        216
-#define _APS_NEXT_COMMAND_VALUE         32808
+#define _APS_NEXT_COMMAND_VALUE         32814
 #define _APS_NEXT_CONTROL_VALUE         1010
 #define _APS_NEXT_SYMED_VALUE           101
 #endif

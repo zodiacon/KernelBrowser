@@ -11,9 +11,12 @@ namespace {
 	constexpr int IndicatorLink = 8;        // the underline
 	constexpr int IndicatorLinkText = 9;    // the link's text color
 
-	constexpr int MarginLineNumbers = 0;
-	constexpr int MarginSpacer = 1;
-	constexpr int MarginFold = 2;
+	constexpr int MarginBlame = 0;          // a text margin: who changed each line last (blame), hidden until asked for
+	constexpr int MarginLineNumbers = 1;
+	constexpr int MarginSpacer = 2;
+	constexpr int MarginFold = 3;
+	constexpr int StyleBlame = 120;         // the blame margin's text, two shades for neighboring commits
+	constexpr int StyleBlameAlternate = 121;
 
 	constexpr char const* Keywords =
 		"auto break case char const continue default do double else enum extern float for goto if inline int long "
@@ -213,7 +216,14 @@ LRESULT CSourceView::OnCreate(UINT, WPARAM, LPARAM, BOOL& bHandled) {
 	Sci(SCI_SETMOUSEDWELLTIME, 600);        // hover: the definition in a call tip
 	Sci(SCI_CALLTIPUSESTYLE, 32);
 
+	Sci(SCI_SETMARGINS, 4);
+	Sci(SCI_SETMARGINTYPEN, MarginBlame, SC_MARGIN_TEXT);
+	Sci(SCI_SETMARGINMASKN, MarginBlame, 0);
+	Sci(SCI_SETMARGINWIDTHN, MarginBlame, 0);
 	Sci(SCI_SETMARGINTYPEN, MarginLineNumbers, SC_MARGIN_NUMBER);
+	Sci(SCI_SETMARGINMASKN, MarginLineNumbers, 0);
+	Sci(SCI_SETMARGINTYPEN, MarginSpacer, SC_MARGIN_SYMBOL);
+	Sci(SCI_SETMARGINMASKN, MarginSpacer, 0);
 	Sci(SCI_SETMARGINWIDTHN, MarginSpacer, 4);
 	Sci(SCI_SETMARGINTYPEN, MarginFold, SC_MARGIN_SYMBOL);
 	Sci(SCI_SETMARGINMASKN, MarginFold, SC_MASK_FOLDERS);
@@ -328,6 +338,11 @@ void CSourceView::ApplyColors() {
 	Sci(SCI_STYLESETBACK, STYLE_CALLTIP, p.CallTipBack);
 	Sci(SCI_STYLESETSIZEFRACTIONAL, STYLE_CALLTIP, std::max(600, s_CodeFontSize * 10 - 100));
 	Sci(SCI_INDICSETFORE, IndicatorFind, p.FindMatch);
+	for (auto [id, back] : { std::pair{ StyleBlame, p.MarginBack }, std::pair{ StyleBlameAlternate, p.CaretLine } }) {
+		Sci(SCI_STYLESETFORE, id, p.LineNumber);
+		Sci(SCI_STYLESETBACK, id, back);
+		Sci(SCI_STYLESETSIZEFRACTIONAL, id, std::max(600, s_CodeFontSize * 10 - 100));
+	}
 	Sci(SCI_INDICSETFORE, IndicatorInactive, p.Inactive);
 
 	Sci(SCI_STYLESETFORE, STYLE_LINENUMBER, p.LineNumber);
@@ -348,6 +363,7 @@ void CSourceView::ApplyColors() {
 	Sci(SCI_INDICSETFORE, IndicatorLinkText, p.Link);
 
 	UpdateLineNumberMargin();
+	UpdateBlameMargin();
 }
 
 void CSourceView::SetCodeFont(std::string face, int tenths) {
@@ -365,6 +381,56 @@ void CSourceView::SetUIFont(HFONT font) {
 		m_FindBar.SetFont(font);
 		UpdateLayout();
 	}
+}
+
+void CSourceView::SetBlame(std::vector<BlameMark> marks) {
+	m_Blame = std::move(marks);
+	UpdateBlameMargin();
+}
+
+void CSourceView::UpdateBlameMargin() {
+	Sci(SCI_MARGINTEXTCLEARALL);
+	if (m_Blame.empty()) {
+		Sci(SCI_SETMARGINWIDTHN, MarginBlame, 0);
+		Sci(SCI_SETMARGINSENSITIVEN, MarginBlame, 0);
+		return;
+	}
+	// the label on a commit's first line, the shade on all its lines (alternating, so neighbors stand apart)
+	std::string const* widest = &m_Blame.front().Label;
+	auto lineCount = static_cast<uint32_t>(Sci(SCI_GETLINECOUNT));
+	for (size_t i = 0; i < m_Blame.size(); i++) {
+		auto const& mark = m_Blame[i];
+		auto style = i % 2 ? StyleBlameAlternate : StyleBlame;
+		for (auto line = mark.FirstLine; line < mark.FirstLine + mark.Lines && line < lineCount; line++) {
+			Sci(SCI_MARGINSETTEXT, line, reinterpret_cast<sptr_t>(line == mark.FirstLine ? mark.Label.c_str() : " "));
+			Sci(SCI_MARGINSETSTYLE, line, style);
+		}
+		if (mark.Label.size() > widest->size())
+			widest = &mark.Label;
+	}
+	auto width = Sci(SCI_TEXTWIDTH, StyleBlame, reinterpret_cast<sptr_t>((*widest + "  ").c_str()));
+	Sci(SCI_SETMARGINWIDTHN, MarginBlame, width);
+	Sci(SCI_SETMARGINSENSITIVEN, MarginBlame, 1);
+}
+
+LRESULT CSourceView::OnMarginClick(int, LPNMHDR hdr, BOOL& bHandled) {
+	auto scn = reinterpret_cast<SCNotification*>(hdr);
+	if (scn->margin != MarginBlame) {
+		bHandled = FALSE;
+		return 0;
+	}
+	auto line = static_cast<uint32_t>(Sci(SCI_LINEFROMPOSITION, scn->position));
+	for (auto const& mark : m_Blame) {
+		if (line >= mark.FirstLine && line < mark.FirstLine + mark.Lines) {
+			Frame()->ShowCommit(this, mark.Commit, static_cast<int>(line));
+			break;
+		}
+	}
+	return 0;
+}
+
+void CSourceView::ShowTipAtLine(int line, std::string const& text) {
+	Sci(SCI_CALLTIPSHOW, Sci(SCI_POSITIONFROMLINE, line), reinterpret_cast<sptr_t>(text.c_str()));
 }
 
 void CSourceView::UpdateLineNumberMargin() {
@@ -387,6 +453,8 @@ void CSourceView::SetText(std::string const& text) {
 	UpdateLineNumberMargin();
 	m_FindValid = false;
 	m_LastLine = -1;
+	m_Blame.clear();
+	UpdateBlameMargin();
 
 	// what the file defines, for the outline: parsed here, so it's there before (or without) the index
 	m_Definitions.clear();

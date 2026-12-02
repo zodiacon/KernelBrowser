@@ -1,0 +1,48 @@
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+//
+// A file's history in a kernel git repository, read through libgit2. Each call opens the repository itself (the path
+// GitSourceProvider::Location gives), so it can run on any thread.
+//
+
+// The file's blob in each version (as given, e.g. newest first); "" where the version doesn't have it
+std::vector<std::string> GitFileKeys(std::string const& repository, std::vector<std::string> const& versions,
+	std::string const& path);
+
+// The releases a file changed in, from its keys in the versions (newest first): each version whose blob differs from
+// the next older one's
+struct FileChange {
+	enum class Kind { Added, Changed, Removed };
+	std::string Version;
+	std::string Previous;       // the older version it's compared with ("" for the oldest)
+	Kind Type;
+};
+std::vector<FileChange> FileChanges(std::vector<std::string> const& versions, std::vector<std::string> const& keys);
+
+struct BlameHunk {
+	uint32_t FirstLine{ 0 };    // 0-based, in the blamed version
+	uint32_t Lines{ 0 };
+	std::string Commit;         // the full id
+	std::string Author;
+	int64_t Time{ 0 };          // seconds since 1970 (the author's)
+	std::string Summary;        // the message's first line
+	bool Boundary{ false };     // older than the oldest version looked at: the commit is that version's
+};
+
+struct BlameResult {
+	std::vector<BlameHunk> Hunks;
+	std::string Error;
+	double Seconds{ 0 };
+};
+
+// The commits the file's lines (as of version) come from, going back to oldestVersion ("" for the whole history)
+BlameResult GitBlame(std::string const& repository, std::string const& version, std::string const& path,
+	std::string const& oldestVersion);
+
+// A commit's whole message, with its author and date first
+std::optional<std::string> GitCommitText(std::string const& repository, std::string const& commit);

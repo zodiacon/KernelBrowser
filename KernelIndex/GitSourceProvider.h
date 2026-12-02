@@ -24,6 +24,7 @@ public:
 	std::optional<std::string> ReadFile(std::string_view path) const override;
 	std::vector<SourceFile> EnumerateFiles() const override;
 	std::unique_ptr<IContentReader> CreateReader() const override;
+	std::optional<std::string> ReadFileAt(std::string_view version, std::string_view path) const override;
 
 private:
 	GitSourceProvider(git_repository* repo, std::string location);

@@ -10,6 +10,7 @@
 #include <KernelConfig.h>
 #include <CTypes.h>
 #include <map>
+#include <unordered_set>
 #include <CommandPalette.h>
 #include "Interfaces.h"
 #include "FileTree.h"
@@ -17,6 +18,9 @@
 #include "OutlineView.h"
 #include "BottomPane.h"
 #include "CallTreeView.h"
+#include "DiffPage.h"
+#include "HistoryView.h"
+#include <GitHistory.h>
 #include "ToolPanel.h"
 #include "resource.h"
 
@@ -51,6 +55,7 @@ public:
 	void OpenInclude(CSourceView* view, std::string const& include, bool system) override;
 	void SetStatusText(int pane, PCWSTR text) override;
 	HFONT UIFont() const override { return m_UIFont.m_hFont; }
+	void ShowCommit(CSourceView* view, std::string const& commit, int line) override;
 	void OpenRelatedPath(CSourceView* view, std::string const& target) override;
 	std::string DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint) override;
 	void CaretLineChanged(CSourceView* view, int line) override;
@@ -73,6 +78,8 @@ public:
 		MESSAGE_HANDLER(WM_SEARCH_PROGRESS, OnSearchProgress)
 		MESSAGE_HANDLER(WM_SEARCH_DONE, OnSearchDone)
 		MESSAGE_HANDLER(WM_CALLERS_DONE, OnCallersDone)
+		MESSAGE_HANDLER(WM_BLAME_DONE, OnBlameDone)
+		MESSAGE_HANDLER(WM_HISTORY_DONE, OnHistoryDone)
 		MESSAGE_HANDLER(WM_TIMER, OnTimer)
 		NOTIFY_HANDLER(IDC_PALETTE, CMDPN_EXECUTE, OnPaletteExecute)
 		NOTIFY_HANDLER(IDC_PALETTE, CMDPN_QUERY, OnPaletteQuery)
@@ -102,6 +109,13 @@ public:
 		COMMAND_RANGE_HANDLER(ID_OPTIONS_TAB_2, ID_OPTIONS_TAB_8, OnTabWidth)
 		COMMAND_ID_HANDLER(ID_GO_QUICK_INFO, OnQuickInfo)
 		COMMAND_ID_HANDLER(ID_GO_CALL_HIERARCHY, OnCallHierarchy)
+		COMMAND_ID_HANDLER(ID_HISTORY_COMPARE, OnCompare)
+		COMMAND_ID_HANDLER(ID_HISTORY_FILE, OnFileHistory)
+		COMMAND_ID_HANDLER(ID_HISTORY_BLAME, OnBlame)
+		COMMAND_ID_HANDLER(ID_EDIT_COPY, OnCopy)
+		COMMAND_ID_HANDLER(ID_EDIT_COPY_PATH, OnCopyPath)
+		COMMAND_ID_HANDLER(ID_EDIT_COPY_LOCATION, OnCopyPath)
+		COMMAND_ID_HANDLER(ID_SEARCH_EXPORT, OnExportResults)
 		COMMAND_ID_HANDLER(ID_VIEW_LOAD_CONFIG, OnLoadConfig)
 		COMMAND_ID_HANDLER(ID_VIEW_CLEAR_CONFIG, OnClearConfig)
 		COMMAND_ID_HANDLER(ID_SEARCH_FIND, OnFind)
@@ -132,6 +146,13 @@ private:
 	static constexpr UINT WM_SEARCH_PROGRESS = WM_APP + 12;   // lParam: per mille done
 	static constexpr UINT WM_SEARCH_DONE = WM_APP + 13;       // lParam: SearchStats*
 	static constexpr UINT WM_CALLERS_DONE = WM_APP + 14;      // wParam: the request, lParam: std::vector<CallerInfo>*
+	static constexpr UINT WM_BLAME_DONE = WM_APP + 15;        // lParam: BlameJob* (the frame deletes it)
+	static constexpr UINT WM_HISTORY_DONE = WM_APP + 16;      // wParam: the generation, lParam: std::vector<FileChange>*
+
+	struct BlameJob {
+		std::string Path, Version;
+		BlameResult Result;
+	};
 	static constexpr UINT_PTR TimerSymbolSearch = 1;
 
 	static constexpr int ToolBarImageSize = 20;   // at 96 DPI
@@ -181,6 +202,23 @@ private:
 	void RefreshCodeFont();
 	LRESULT OnQuickInfo(WORD, WORD, HWND, BOOL&);
 	LRESULT OnCallHierarchy(WORD, WORD, HWND, BOOL&);
+	LRESULT OnCompare(WORD, WORD, HWND, BOOL&);
+	LRESULT OnFileHistory(WORD, WORD, HWND, BOOL&);
+	LRESULT OnBlame(WORD, WORD, HWND, BOOL&);
+	LRESULT OnBlameDone(UINT, WPARAM, LPARAM, BOOL&);
+	LRESULT OnHistoryDone(UINT, WPARAM, LPARAM, BOOL&);
+	LRESULT OnCopy(WORD, WORD, HWND, BOOL&);
+	LRESULT OnCopyPath(WORD, WORD, HWND, BOOL&);
+	LRESULT OnExportResults(WORD, WORD, HWND, BOOL&);
+	// history: a diff tab between two versions of a file, and what's needed for it
+	void OpenDiff(std::string const& path, std::string const& leftVersion, std::string const& rightVersion);
+	CSourceView* ViewAt(int page) const;          // null for a diff tab
+	CDiffPage* DiffAt(int page) const;
+	bool HasHistory() const;                      // a git repository: other versions to compare with
+	std::string BlameOldestVersion() const;       // 20 releases back: blame goes no further
+	void UpdateCodeFontHandle();
+	static void CALLBACK GetVersionItem(void* context, NMCMDPGETITEM* item);
+	static bool CopyToClipboard(HWND owner, std::wstring const& text);
 	LRESULT OnCallersDone(UINT, WPARAM, LPARAM, BOOL&);
 	void StopCallers();
 	LRESULT OnLoadConfig(WORD, WORD, HWND, BOOL&);
@@ -230,8 +268,9 @@ private:
 	void FillArchitectures();
 
 	// searches
+	// second: another pass, another pattern in other files (Find References' Kconfig uses of a CONFIG_ option)
 	void StartSearch(std::wstring title, std::vector<SourceFile> files, SearchOptions const& options,
-		CResultsView::Classifier classify = {});
+		CResultsView::Classifier classify = {}, std::optional<std::pair<std::vector<SourceFile>, SearchOptions>> second = {});
 	void StopSearch();
 	void ShowResults(bool show);
 	std::vector<SourceFile> const& AllFiles();     // the version's, by path (cached)
@@ -306,6 +345,15 @@ private:
 	CResultsView m_Results;
 	CCallTreeView m_CallTree;
 	std::map<UINT_PTR, std::jthread> m_CallerJobs;
+	CHistoryView m_History;
+	std::jthread m_HistoryJob;
+	UINT_PTR m_HistoryGeneration{ 0 };
+	std::unordered_set<void*> m_DiffPages;
+	std::unordered_set<std::string> m_BlamePending;      // version|path
+	CFont m_CodeFont;                                    // the code font, for the diff tabs
+	int m_VersionsProvider{ 0 };
+	std::vector<std::wstring> m_VersionItems;          // the palette's ~ list: the versions to compare with
+	std::string m_CompareFile;
 	CToolPanel m_ToolPanel;
 	CToolBarCtrl m_ToolBar;
 	std::vector<HBITMAP> m_MenuBitmaps;

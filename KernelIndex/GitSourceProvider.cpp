@@ -5,7 +5,6 @@
 namespace {
 	struct LibGit2 {
 		LibGit2() { git_libgit2_init(); }
-		~LibGit2() { git_libgit2_shutdown(); }
 	};
 
 	void EnsureLibGit2() {
@@ -162,6 +161,15 @@ std::vector<SourceFile> GitSourceProvider::EnumerateFiles() const {
 		return 0;
 		}, &files);
 	return files;
+}
+
+std::optional<std::string> GitSourceProvider::ReadFileAt(std::string_view version, std::string_view path) const {
+	// tag:path
+	ObjectPtr object;
+	auto spec = std::format("{}:{}", version, path);
+	if (git_revparse_single(&object, m_Repo, spec.c_str()) != 0 || git_object_type(object.get()) != GIT_OBJECT_BLOB)
+		return std::nullopt;
+	return ReadBlob(m_Repo, git_object_id(object.get()));
 }
 
 std::unique_ptr<IContentReader> GitSourceProvider::CreateReader() const {

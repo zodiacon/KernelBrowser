@@ -41,6 +41,17 @@ public:
 	// F12: follows the link at the caret (an #include, a Makefile target, a Kconfig symbol...); false if none
 	bool FollowLinkAtCaret();
 
+	// blame: who changed each line last, in the margin; empty: none (the margin goes)
+	struct BlameMark {
+		uint32_t FirstLine{ 0 }, Lines{ 0 };
+		std::string Label;      // shown on the first line: commit, author, date
+		std::string Commit;
+	};
+	void SetBlame(std::vector<BlameMark> marks);
+	bool HasBlame() const noexcept { return !m_Blame.empty(); }
+	// a call tip at the start of a line (a commit's message)
+	void ShowTipAtLine(int line, std::string const& text);
+
 	// the hover's tip for the word at the caret (Ctrl+I)
 	void ShowQuickInfo();
 
@@ -82,6 +93,7 @@ public:
 		NOTIFY_CODE_HANDLER(SCN_UPDATEUI, OnUpdateUI)
 		NOTIFY_CODE_HANDLER(SCN_DWELLSTART, OnDwellStart)
 		NOTIFY_CODE_HANDLER(SCN_DWELLEND, OnDwellEnd)
+		NOTIFY_CODE_HANDLER(SCN_MARGINCLICK, OnMarginClick)
 		CHAIN_MSG_MAP(BaseFrame)
 	ALT_MSG_MAP(1)  // Scintilla, subclassed
 		MESSAGE_HANDLER(WM_MOUSEMOVE, OnSciMouseMove)
@@ -100,6 +112,8 @@ private:
 	LRESULT OnUpdateUI(int, LPNMHDR, BOOL&);
 	LRESULT OnDwellStart(int, LPNMHDR, BOOL&);
 	LRESULT OnDwellEnd(int, LPNMHDR, BOOL&);
+	LRESULT OnMarginClick(int, LPNMHDR, BOOL&);
+	void UpdateBlameMargin();
 	LRESULT OnSciMouseMove(UINT, WPARAM, LPARAM, BOOL&);
 	LRESULT OnSciLButtonDown(UINT, WPARAM, LPARAM, BOOL&);
 	LRESULT OnSciSetCursor(UINT, WPARAM, LPARAM, BOOL&);
@@ -149,6 +163,8 @@ private:
 	inline static std::string s_CodeFontFace = DefaultCodeFont;
 	inline static int s_CodeFontSize = DefaultCodeFontSize;
 	inline static int s_TabWidth = DefaultTabWidth;
+
+	std::vector<BlameMark> m_Blame;
 
 	CFindBar m_FindBar;
 	Sci_Position m_FindStart{ 0 };
