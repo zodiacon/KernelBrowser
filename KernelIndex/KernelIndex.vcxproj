@@ -78,6 +78,7 @@
     <ClCompile Include="FolderSourceProvider.cpp" />
     <ClCompile Include="GitSourceProvider.cpp" />
     <ClCompile Include="Indexer.cpp" />
+    <ClCompile Include="Kconfig.cpp" />
     <ClCompile Include="KernelMacros.cpp" />
     <ClCompile Include="Resolver.cpp" />
     <ClCompile Include="SourceProvider.cpp" />
@@ -95,6 +96,7 @@
     <ClInclude Include="FolderSourceProvider.h" />
     <ClInclude Include="GitSourceProvider.h" />
     <ClInclude Include="Indexer.h" />
+    <ClInclude Include="Kconfig.h" />
     <ClInclude Include="KernelMacros.h" />
     <ClInclude Include="Resolver.h" />
     <ClInclude Include="SourceProvider.h" />

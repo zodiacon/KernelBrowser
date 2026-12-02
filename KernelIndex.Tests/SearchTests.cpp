@@ -1,5 +1,6 @@
 #include "pch.h"
 #include <CodeText.h>
+#include <Kconfig.h>
 #include <TextSearch.h>
 #include <SymbolDb.h>
 #include <set>
@@ -40,6 +41,37 @@ TEST(CodeText, CollectsIdentifiers) {
 	auto ids = CollectIdentifiers(blanked);
 	std::set<std::string_view> set(ids.begin(), ids.end());
 	EXPECT_EQ(set, (std::set<std::string_view>{ "foo", "bar", "baz", "foo2" }));   // no keywords, 'b', numbers, comments
+}
+
+TEST(Kconfig, Symbols) {
+	std::string_view text =
+		"# SPDX\n"
+		"menu \"Scheduler\"\n"
+		"\n"
+		"config SCHED_CORE\n"
+		"\tbool \"Core scheduling\"\n"
+		"\tdepends on SCHED_SMT\n"
+		"\thelp\n"
+		"\t  Text.\n"
+		"\n"
+		"menuconfig CGROUPS\n"
+		"\tbool\n"
+		"endmenu\n"
+		"source \"kernel/Kconfig.hz\"\n";
+	auto defs = ParseKconfig(text);
+	ASSERT_EQ(defs.size(), 2u);
+	EXPECT_EQ(defs[0].Name, "CONFIG_SCHED_CORE");
+	EXPECT_EQ(defs[0].Kind, SymbolKind::Config);
+	EXPECT_EQ(defs[0].Line, 3u);
+	EXPECT_EQ(defs[0].Column, 7u);
+	EXPECT_EQ(defs[0].EndLine, 7u);    // the help, not the blank line after it
+	EXPECT_EQ(defs[1].Name, "CONFIG_CGROUPS");
+	EXPECT_EQ(defs[1].EndLine, 10u);
+
+	auto make = BlankMakefileComments("obj-$(CONFIG_SCHED_CORE) += core.o # CONFIG_NOT\n");
+	auto ids = CollectIdentifiers(make);
+	EXPECT_NE(std::ranges::find(ids, "CONFIG_SCHED_CORE"), ids.end());
+	EXPECT_EQ(std::ranges::find(ids, "CONFIG_NOT"), ids.end());
 }
 
 TEST(Search, LiteralCaseAndWords) {

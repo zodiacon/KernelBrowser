@@ -13,6 +13,7 @@ std::string_view SymbolKindName(SymbolKind kind) noexcept {
 		case SymbolKind::Typedef: return "typedef";
 		case SymbolKind::Variable: return "variable";
 		case SymbolKind::Member: return "member";
+		case SymbolKind::Config: return "config";
 	}
 	return "?";
 }

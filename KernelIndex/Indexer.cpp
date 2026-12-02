@@ -2,6 +2,7 @@
 #include "Indexer.h"
 #include "CParser.h"
 #include "CodeText.h"
+#include "Kconfig.h"
 #include "SourceProvider.h"
 #include "SymbolDb.h"
 
@@ -33,7 +34,8 @@ IndexStats Indexer::IndexVersion(std::filesystem::path const& sourceLocation, st
 	db.SetVersionIndexed(versionId, false);
 	for (auto& blob : db.RegisterFiles(versionId, files)) {
 		auto language = LanguageFromPath(blob.File.Path);
-		if (language == SourceLanguage::C || language == SourceLanguage::Asm)
+		if (language == SourceLanguage::C || language == SourceLanguage::Asm || language == SourceLanguage::Kconfig ||
+			language == SourceLanguage::Makefile)
 			work.push_back(std::move(blob));
 		else
 			db.StoreDefinitions(blob.BlobId, {});
@@ -68,10 +70,19 @@ IndexStats Indexer::IndexVersion(std::filesystem::path const& sourceLocation, st
 					break;
 				Result result{ work[i].BlobId };
 				if (auto text = reader->Read(work[i].File)) {
-					if (LanguageFromPath(work[i].File.Path) == SourceLanguage::C)
+					// C: definitions and the identifiers used; assembly: identifiers; Kconfig: its symbols;
+					// Makefiles: identifiers (CONFIG_FOO in obj-$(CONFIG_FOO) += foo.o)
+					auto language = LanguageFromPath(work[i].File.Path);
+					std::string blanked;
+					if (language == SourceLanguage::C)
 						result.Definitions = parser.Parse(*text);
+					if (language == SourceLanguage::Kconfig)
+						result.Definitions = ParseKconfig(*text);
+					else if (language == SourceLanguage::Makefile)
+						blanked = BlankMakefileComments(*text);
+					else
+						blanked = BlankCommentsAndStrings(*text);
 					// the identifiers copied out of the text: a queued result shouldn't keep the whole file
-					auto blanked = BlankCommentsAndStrings(*text);
 					auto identifiers = CollectIdentifiers(blanked);
 					size_t size = 0;
 					for (auto name : identifiers)

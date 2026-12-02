@@ -18,6 +18,11 @@ struct IMainFrame {
 	virtual bool HasDefinition(std::string_view word) = 0;
 	virtual void GoToDefinition(CSourceView* view, std::string const& word, LookupHint hint) = 0;
 	virtual void OpenInclude(CSourceView* view, std::string const& include, bool system) = 0;
+	// a Makefile's foo.o or dir/, a Kconfig's source "path" ("./path" is relative to the view's file)
+	virtual void OpenRelatedPath(CSourceView* view, std::string const& target) = 0;
+	// the hover's text: where the best definition is and what it looks like; "" for none
+	virtual std::string DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint) = 0;
+	virtual void CaretLineChanged(CSourceView* view, int line) = 0;
 	virtual void SetStatusText(int pane, PCWSTR text) = 0;
 };
 

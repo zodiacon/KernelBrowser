@@ -25,6 +25,10 @@ IDI_GOTO                ICON                    "res\\goto.ico"
 IDI_REFERENCE           ICON                    "res\\reference.ico"
 IDI_COPY                ICON                    "res\\copy.ico"
 IDI_EXPORT              ICON                    "res\\export.ico"
+IDI_FILE_SCRIPT         ICON                    "res\\file_script.ico"
+IDI_FILE_XML            ICON                    "res\\file_xml.ico"
+IDI_FILE_BINARY         ICON                    "res\\file_binary.ico"
+IDI_OPEN                ICON                    "res\\Open.ico"
 
 /////////////////////////////////////////////////////////////////////////////
 // Menu
@@ -44,6 +48,7 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "Go to &Definition\tF12",      ID_GO_DEFINITION
         MENUITEM "Find All &References\tShift+F12", ID_GO_REFERENCES
+        MENUITEM "&Quick Info\tCtrl+I",          ID_GO_QUICK_INFO
         MENUITEM SEPARATOR
         MENUITEM "Go to &File...\tCtrl+P",      ID_GO_FILE
         MENUITEM "Go to &Symbol...\tCtrl+T",    ID_GO_SYMBOL
@@ -54,6 +59,10 @@ BEGIN
     END
     POPUP "&Search"
     BEGIN
+        MENUITEM "&Find...\tCtrl+F",            ID_SEARCH_FIND
+        MENUITEM "Find Ne&xt\tF3",              ID_SEARCH_FIND_NEXT
+        MENUITEM "Find Pre&vious\tShift+F3",    ID_SEARCH_FIND_PREV
+        MENUITEM SEPARATOR
         MENUITEM "Find in &Files...\tCtrl+Shift+F", ID_SEARCH_IN_FILES
         MENUITEM "Find All &References\tShift+F12", ID_GO_REFERENCES
         MENUITEM SEPARATOR
@@ -71,6 +80,10 @@ BEGIN
     BEGIN
         MENUITEM "&Command Palette...\tCtrl+Shift+P", ID_VIEW_COMMAND_PALETTE
         MENUITEM "&Results Pane",               ID_VIEW_RESULTS
+        MENUITEM "&Outline",                    ID_VIEW_OUTLINE
+        MENUITEM SEPARATOR
+        MENUITEM "&Load .config...",            ID_VIEW_LOAD_CONFIG
+        MENUITEM "Clear .confi&g",              ID_VIEW_CLEAR_CONFIG
         MENUITEM SEPARATOR
         MENUITEM "&Dark Mode",                  ID_VIEW_DARKMODE
         MENUITEM "&Status Bar",                 ID_VIEW_STATUS_BAR
@@ -103,6 +116,10 @@ BEGIN
     "P",            ID_VIEW_COMMAND_PALETTE, VIRTKEY, SHIFT, CONTROL, NOINVERT
     "F",            ID_SEARCH_IN_FILES,     VIRTKEY, SHIFT, CONTROL, NOINVERT
     VK_F8,          ID_SEARCH_NEXT_RESULT,  VIRTKEY, NOINVERT
+    "I",            ID_GO_QUICK_INFO,       VIRTKEY, CONTROL, NOINVERT
+    "F",            ID_SEARCH_FIND,           VIRTKEY, CONTROL, NOINVERT
+    VK_F3,          ID_SEARCH_FIND_NEXT,      VIRTKEY, NOINVERT
+    VK_F3,          ID_SEARCH_FIND_PREV,      VIRTKEY, SHIFT, NOINVERT
     VK_F8,          ID_SEARCH_PREV_RESULT,  VIRTKEY, SHIFT, NOINVERT
     "L",            ID_GO_LOCATE_IN_TREE,   VIRTKEY, ALT, NOINVERT
     VK_F5,          ID_INDEX_START,         VIRTKEY, NOINVERT
@@ -178,7 +195,9 @@ END
 STRINGTABLE
 BEGIN
     IDR_MAINFRAME           "Kernel Browser"
+    ID_FILE_OPEN_SOURCE     "Open a kernel git repository or source folder\nOpen (Ctrl+O)"
     ID_GO_BACK              "Go back to the previous location\nBack (Alt+Left)"
     ID_GO_FORWARD           "Go forward\nForward (Alt+Right)"
+    ID_SEARCH_FIND            "Find in this file\nFind (Ctrl+F)"
     ID_SEARCH_IN_FILES      "Search the files of this version\nFind in Files (Ctrl+Shift+F)"
 END

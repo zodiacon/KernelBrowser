@@ -1,6 +1,9 @@
 #include "pch.h"
 #include "SourceView.h"
 #include "Utf8.h"
+#include <CParser.h>
+#include <CodeText.h>
+#include <Kconfig.h>
 
 namespace {
 	constexpr int IndicatorLink = 8;        // the underline
@@ -35,9 +38,21 @@ namespace {
 		"__sched __lockfunc __acquires __releases __must_hold __attribute__ __noreturn __used "
 		"likely unlikely READ_ONCE WRITE_ONCE container_of EXPORT_SYMBOL EXPORT_SYMBOL_GPL";
 
+	constexpr int IndicatorFind = 10;       // the find bar's matches
+
+	constexpr char const* KconfigKeywords =
+		"config menuconfig menu endmenu choice endchoice if endif source rsource osource orsource comment mainmenu "
+		"depends on select imply default def_bool def_tristate bool tristate string hex int prompt help range visible "
+		"option modules transitional y n m";
+
+	constexpr char const* RustKeywords =
+		"as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move "
+		"mut pub ref return self Self static struct super trait true type unsafe use where while";
+
 	struct Palette {
 		COLORREF Back, Fore, Comment, Keyword, Type, Annotation, String, Number, Preprocessor, Operator;
 		COLORREF MarginBack, LineNumber, CaretLine, Selection, Link, Caret, FoldFore, FoldBack;
+		COLORREF Inactive, FindMatch, CallTipBack, CallTipFore;
 	};
 
 	constexpr Palette Light = {
@@ -45,6 +60,7 @@ namespace {
 		RGB(163, 21, 21), RGB(9, 134, 88), RGB(111, 0, 138), RGB(0, 0, 0),
 		RGB(245, 245, 245), RGB(43, 145, 175), RGB(240, 244, 252), RGB(173, 214, 255), RGB(0, 102, 204), RGB(0, 0, 0),
 		RGB(255, 255, 255), RGB(128, 128, 128),
+		RGB(170, 170, 170), RGB(255, 170, 0), RGB(246, 246, 246), RGB(30, 30, 30),
 	};
 
 	constexpr Palette Dark = {
@@ -52,11 +68,13 @@ namespace {
 		RGB(206, 145, 120), RGB(181, 206, 168), RGB(155, 155, 155), RGB(212, 212, 212),
 		RGB(30, 30, 30), RGB(110, 118, 129), RGB(40, 40, 46), RGB(38, 79, 120), RGB(55, 148, 255), RGB(220, 220, 220),
 		RGB(30, 30, 30), RGB(160, 160, 160),
+		RGB(96, 96, 96), RGB(255, 170, 0), RGB(45, 45, 48), RGB(220, 220, 220),
 	};
 
-	bool IsIdentChar(char c) noexcept {
-		return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+	bool SameOptions(SearchOptions const& a, SearchOptions const& b) noexcept {
+		return a.Pattern == b.Pattern && a.MatchCase == b.MatchCase && a.WholeWord == b.WholeWord && a.Regex == b.Regex;
 	}
+
 
 	bool IsLinkableStyle(int style) noexcept {
 		style &= 0x3f;  // without the inactive (preprocessor-disabled) bit
@@ -65,7 +83,57 @@ namespace {
 }
 
 CSourceView::CSourceView(IMainFrame* frame, std::string path)
-	: CFrameView(frame), m_Path(std::move(path)), m_Sci(this, 1) {
+	: CFrameView(frame), m_Path(std::move(path)), m_Language(LanguageFromPath(m_Path)), m_Sci(this, 1) {
+	// device trees go through the C preprocessor and read like C
+	if (m_Language == SourceLanguage::DeviceTree)
+		m_Language = SourceLanguage::C;
+}
+
+bool CSourceView::IsCLike() const noexcept {
+	return m_Language == SourceLanguage::C || m_Language == SourceLanguage::Asm;
+}
+
+void CSourceView::SetupLexer() {
+	// properties go to the lexer: each is set after SCI_SETILEXER
+	auto property = [&](char const* name, char const* value) {
+		Sci(SCI_SETPROPERTY, reinterpret_cast<uptr_t>(name), reinterpret_cast<sptr_t>(value));
+	};
+	auto folding = [&] {
+		property("fold", "1");
+		property("fold.comment", "1");
+		property("fold.compact", "0");
+	};
+	switch (m_Language) {
+		case SourceLanguage::C:
+		case SourceLanguage::Asm:
+			Sci(SCI_SETILEXER, 0, reinterpret_cast<sptr_t>(CreateLexer("cpp")));
+			folding();
+			property("styling.within.preprocessor", "1");
+			property("lexer.cpp.track.preprocessor", "0");
+			property("lexer.cpp.escape.sequence", "1");
+			property("fold.preprocessor", "1");
+			Sci(SCI_SETKEYWORDS, 0, reinterpret_cast<sptr_t>(Keywords));
+			Sci(SCI_SETKEYWORDS, 1, reinterpret_cast<sptr_t>(Types));
+			Sci(SCI_SETKEYWORDS, 3, reinterpret_cast<sptr_t>(Annotations));
+			break;
+		case SourceLanguage::Makefile:
+			Sci(SCI_SETILEXER, 0, reinterpret_cast<sptr_t>(CreateLexer("makefile")));
+			folding();
+			break;
+		case SourceLanguage::Kconfig:
+			// close enough: # comments, quoted strings, keywords
+			Sci(SCI_SETILEXER, 0, reinterpret_cast<sptr_t>(CreateLexer("bash")));
+			folding();
+			Sci(SCI_SETKEYWORDS, 0, reinterpret_cast<sptr_t>(KconfigKeywords));
+			break;
+		case SourceLanguage::Rust:
+			Sci(SCI_SETILEXER, 0, reinterpret_cast<sptr_t>(CreateLexer("rust")));
+			folding();
+			Sci(SCI_SETKEYWORDS, 0, reinterpret_cast<sptr_t>(RustKeywords));
+			break;
+		default:
+			break;      // plain text
+	}
 }
 
 sptr_t CSourceView::Sci(unsigned message, uptr_t wParam, sptr_t lParam) const {
@@ -91,17 +159,9 @@ LRESULT CSourceView::OnCreate(UINT, WPARAM, LPARAM, BOOL& bHandled) {
 	Sci(SCI_SETSCROLLWIDTHTRACKING, 1);
 	Sci(SCI_SETSCROLLWIDTH, 1);
 
-	Sci(SCI_SETILEXER, 0, reinterpret_cast<sptr_t>(CreateLexer("cpp")));
-	Sci(SCI_SETPROPERTY, reinterpret_cast<uptr_t>("styling.within.preprocessor"), reinterpret_cast<sptr_t>("1"));
-	Sci(SCI_SETPROPERTY, reinterpret_cast<uptr_t>("lexer.cpp.track.preprocessor"), reinterpret_cast<sptr_t>("0"));
-	Sci(SCI_SETPROPERTY, reinterpret_cast<uptr_t>("lexer.cpp.escape.sequence"), reinterpret_cast<sptr_t>("1"));
-	Sci(SCI_SETPROPERTY, reinterpret_cast<uptr_t>("fold"), reinterpret_cast<sptr_t>("1"));
-	Sci(SCI_SETPROPERTY, reinterpret_cast<uptr_t>("fold.comment"), reinterpret_cast<sptr_t>("1"));
-	Sci(SCI_SETPROPERTY, reinterpret_cast<uptr_t>("fold.preprocessor"), reinterpret_cast<sptr_t>("1"));
-	Sci(SCI_SETPROPERTY, reinterpret_cast<uptr_t>("fold.compact"), reinterpret_cast<sptr_t>("0"));
-	Sci(SCI_SETKEYWORDS, 0, reinterpret_cast<sptr_t>(Keywords));
-	Sci(SCI_SETKEYWORDS, 1, reinterpret_cast<sptr_t>(Types));
-	Sci(SCI_SETKEYWORDS, 3, reinterpret_cast<sptr_t>(Annotations));
+	SetupLexer();
+	Sci(SCI_SETMOUSEDWELLTIME, 600);        // hover: the definition in a call tip
+	Sci(SCI_CALLTIPUSESTYLE, 32);
 
 	Sci(SCI_SETMARGINTYPEN, MarginLineNumbers, SC_MARGIN_NUMBER);
 	Sci(SCI_SETMARGINWIDTHN, MarginSpacer, 4);
@@ -122,6 +182,10 @@ LRESULT CSourceView::OnCreate(UINT, WPARAM, LPARAM, BOOL& bHandled) {
 	Sci(SCI_INDICSETSTYLE, IndicatorLink, INDIC_PLAIN);
 	Sci(SCI_INDICSETUNDER, IndicatorLink, 1);
 	Sci(SCI_INDICSETSTYLE, IndicatorLinkText, INDIC_TEXTFORE);
+	Sci(SCI_INDICSETSTYLE, IndicatorFind, INDIC_ROUNDBOX);
+	Sci(SCI_INDICSETUNDER, IndicatorFind, 1);
+	Sci(SCI_INDICSETALPHA, IndicatorFind, 90);
+	Sci(SCI_INDICSETOUTLINEALPHA, IndicatorFind, 200);
 
 	ApplyColors();
 
@@ -143,25 +207,65 @@ void CSourceView::ApplyColors() {
 		Sci(SCI_STYLESETBOLD, id, bold);
 		Sci(SCI_STYLESETITALIC, id, italic);
 	};
-	style(SCE_C_COMMENT, p.Comment);
-	style(SCE_C_COMMENTLINE, p.Comment);
-	style(SCE_C_COMMENTDOC, p.Comment);
-	style(SCE_C_COMMENTLINEDOC, p.Comment);
-	style(SCE_C_COMMENTDOCKEYWORD, p.Comment, true);
-	style(SCE_C_COMMENTDOCKEYWORDERROR, p.Comment);
-	style(SCE_C_PREPROCESSORCOMMENT, p.Comment);
-	style(SCE_C_PREPROCESSORCOMMENTDOC, p.Comment);
-	style(SCE_C_TASKMARKER, p.Comment, true);
-	style(SCE_C_NUMBER, p.Number);
-	style(SCE_C_WORD, p.Keyword);
-	style(SCE_C_WORD2, p.Type);
-	style(SCE_C_GLOBALCLASS, p.Annotation);
-	style(SCE_C_STRING, p.String);
-	style(SCE_C_CHARACTER, p.String);
-	style(SCE_C_STRINGEOL, p.String);
-	style(SCE_C_ESCAPESEQUENCE, p.Number);
-	style(SCE_C_PREPROCESSOR, p.Preprocessor);
-	style(SCE_C_OPERATOR, p.Operator);
+	switch (m_Language) {
+		case SourceLanguage::C:
+		case SourceLanguage::Asm:
+			style(SCE_C_COMMENT, p.Comment);
+			style(SCE_C_COMMENTLINE, p.Comment);
+			style(SCE_C_COMMENTDOC, p.Comment);
+			style(SCE_C_COMMENTLINEDOC, p.Comment);
+			style(SCE_C_COMMENTDOCKEYWORD, p.Comment, true);
+			style(SCE_C_COMMENTDOCKEYWORDERROR, p.Comment);
+			style(SCE_C_PREPROCESSORCOMMENT, p.Comment);
+			style(SCE_C_PREPROCESSORCOMMENTDOC, p.Comment);
+			style(SCE_C_TASKMARKER, p.Comment, true);
+			style(SCE_C_NUMBER, p.Number);
+			style(SCE_C_WORD, p.Keyword);
+			style(SCE_C_WORD2, p.Type);
+			style(SCE_C_GLOBALCLASS, p.Annotation);
+			style(SCE_C_STRING, p.String);
+			style(SCE_C_CHARACTER, p.String);
+			style(SCE_C_STRINGEOL, p.String);
+			style(SCE_C_ESCAPESEQUENCE, p.Number);
+			style(SCE_C_PREPROCESSOR, p.Preprocessor);
+			style(SCE_C_OPERATOR, p.Operator);
+			// what the loaded .config's #if's leave out (the lexer adds 64 to the style)
+			for (int id = 64; id < 128; id++)
+				Sci(SCI_STYLESETFORE, id, p.Inactive);
+			break;
+		case SourceLanguage::Makefile:
+			style(SCE_MAKE_COMMENT, p.Comment);
+			style(SCE_MAKE_PREPROCESSOR, p.Preprocessor);
+			style(SCE_MAKE_IDENTIFIER, p.Type);
+			style(SCE_MAKE_OPERATOR, p.Operator);
+			style(SCE_MAKE_TARGET, p.Keyword);
+			break;
+		case SourceLanguage::Kconfig:
+			style(SCE_SH_COMMENTLINE, p.Comment);
+			style(SCE_SH_WORD, p.Keyword);
+			style(SCE_SH_STRING, p.String);
+			style(SCE_SH_CHARACTER, p.String);
+			style(SCE_SH_NUMBER, p.Number);
+			style(SCE_SH_OPERATOR, p.Operator);
+			style(SCE_SH_SCALAR, p.Type);
+			break;
+		case SourceLanguage::Rust:
+			for (auto id : { SCE_RUST_COMMENTBLOCK, SCE_RUST_COMMENTLINE, SCE_RUST_COMMENTBLOCKDOC, SCE_RUST_COMMENTLINEDOC })
+				style(id, p.Comment);
+			style(SCE_RUST_WORD, p.Keyword);
+			style(SCE_RUST_NUMBER, p.Number);
+			for (auto id : { SCE_RUST_STRING, SCE_RUST_STRINGR, SCE_RUST_CHARACTER, SCE_RUST_BYTESTRING, SCE_RUST_BYTECHARACTER })
+				style(id, p.String);
+			style(SCE_RUST_MACRO, p.Preprocessor);
+			style(SCE_RUST_LIFETIME, p.Annotation);
+			break;
+		default:
+			break;
+	}
+	Sci(SCI_STYLESETFORE, STYLE_CALLTIP, p.CallTipFore);
+	Sci(SCI_STYLESETBACK, STYLE_CALLTIP, p.CallTipBack);
+	Sci(SCI_STYLESETSIZEFRACTIONAL, STYLE_CALLTIP, 950);
+	Sci(SCI_INDICSETFORE, IndicatorFind, p.FindMatch);
 
 	Sci(SCI_STYLESETFORE, STYLE_LINENUMBER, p.LineNumber);
 	Sci(SCI_STYLESETBACK, STYLE_LINENUMBER, p.MarginBack);
@@ -201,6 +305,21 @@ void CSourceView::SetText(std::string const& text) {
 	Sci(SCI_SETREADONLY, 1);
 	Sci(SCI_GOTOPOS, 0);
 	UpdateLineNumberMargin();
+	m_FindValid = false;
+	m_LastLine = -1;
+
+	// what the file defines, for the outline: parsed here, so it's there before (or without) the index
+	m_Definitions.clear();
+	if (m_Language == SourceLanguage::C && LanguageFromPath(m_Path) == SourceLanguage::C) {
+		CParser parser;
+		m_Definitions = parser.Parse(text);
+	}
+	else if (m_Language == SourceLanguage::Kconfig) {
+		m_Definitions = ParseKconfig(text);
+	}
+	std::ranges::stable_sort(m_Definitions, [](auto const& a, auto const& b) {
+		return std::tie(a.Line, a.Column) < std::tie(b.Line, b.Column);
+		});
 }
 
 void CSourceView::GoTo(int line, int column, int length) {
@@ -282,15 +401,26 @@ int CSourceView::LineCount() const {
 	return static_cast<int>(Sci(SCI_GETLINECOUNT));
 }
 
-bool CSourceView::OpenIncludeAtCaret() {
-	auto link = FindLinkAt(Sci(SCI_GETCURRENTPOS));
-	if (link.Kind != LinkKind::Include)
+bool CSourceView::FollowLinkAtCaret() {
+	auto pos = Sci(SCI_GETCURRENTPOS);
+	auto link = FindLinkAt(pos);
+	// the caret just after a word (where a double click leaves it) counts too
+	if (link.Kind == LinkKind::None && pos > 0)
+		link = FindLinkAt(pos - 1);
+	if (link.Kind == LinkKind::None)
 		return false;
-	Frame()->OpenInclude(this, TextRange(link.Start, link.End), link.SystemInclude);
+	FollowLink(std::move(link));
 	return true;
 }
 
 CSourceView::Link CSourceView::FindLinkAt(Sci_Position pos) const {
+	if (m_Language == SourceLanguage::Makefile)
+		return FindMakefileLink(pos);
+	if (m_Language == SourceLanguage::Kconfig)
+		return FindKconfigLink(pos);
+	if (!IsCLike())
+		return {};
+
 	Link link;
 	auto line = Sci(SCI_LINEFROMPOSITION, pos);
 	auto lineStart = Sci(SCI_POSITIONFROMLINE, line);
@@ -325,7 +455,81 @@ CSourceView::Link CSourceView::FindLinkAt(Sci_Position pos) const {
 	auto word = TextRange(start, end);
 	if (word.empty() || (word[0] >= '0' && word[0] <= '9') || !Frame()->HasDefinition(word))
 		return link;
-	return { LinkKind::Identifier, start, end };
+	return { LinkKind::Identifier, start, end, false, {} };
+}
+
+CSourceView::Link CSourceView::FindMakefileLink(Sci_Position pos) const {
+	// the token under the mouse: letters, digits and _ . - / +
+	auto line = Sci(SCI_LINEFROMPOSITION, pos);
+	auto lineStart = Sci(SCI_POSITIONFROMLINE, line);
+	auto text = TextRange(lineStart, Sci(SCI_GETLINEENDPOSITION, line));
+	auto at = static_cast<size_t>(pos - lineStart);
+	auto isToken = [](char c) { return IsIdentChar(c) || c == '.' || c == '-' || c == '/' || c == '+'; };
+	if (at >= text.size() || !isToken(text[at]))
+		return {};
+	auto comment = text.find('#');
+	if (comment != std::string::npos && at > comment)
+		return {};
+	auto begin = at, end = at;
+	while (begin > 0 && isToken(text[begin - 1]))
+		begin--;
+	while (end < text.size() && isToken(text[end]))
+		end++;
+	auto token = text.substr(begin, end - begin);
+
+	// CONFIG_FOO: its Kconfig entry (only the identifier part of the token)
+	auto word = at;
+	auto wordBegin = word, wordEnd = word;
+	while (wordBegin > 0 && IsIdentChar(text[wordBegin - 1]))
+		wordBegin--;
+	while (wordEnd < text.size() && IsIdentChar(text[wordEnd]))
+		wordEnd++;
+	auto identifier = text.substr(wordBegin, wordEnd - wordBegin);
+	if (identifier.starts_with("CONFIG_") && Frame()->HasDefinition(identifier))
+		return { LinkKind::Identifier, lineStart + static_cast<Sci_Position>(wordBegin), lineStart + static_cast<Sci_Position>(wordEnd), false, {} };
+
+	// foo.o (foo.c, foo.S...) or dir/ (its Makefile)
+	if ((token.size() > 2 && token.ends_with(".o")) || (token.size() > 1 && token.ends_with('/')))
+		return { LinkKind::Path, lineStart + static_cast<Sci_Position>(begin), lineStart + static_cast<Sci_Position>(end), false, token };
+	return {};
+}
+
+CSourceView::Link CSourceView::FindKconfigLink(Sci_Position pos) const {
+	auto line = Sci(SCI_LINEFROMPOSITION, pos);
+	auto lineStart = Sci(SCI_POSITIONFROMLINE, line);
+	auto text = TextRange(lineStart, Sci(SCI_GETLINEENDPOSITION, line));
+	auto at = static_cast<size_t>(pos - lineStart);
+
+	// source "path" (and rsource, osource...): the file
+	auto first = text.find_first_not_of(" \t");
+	if (first != std::string::npos) {
+		auto keywordEnd = text.find_first_of(" \t\"", first);
+		auto keyword = text.substr(first, keywordEnd == std::string::npos ? std::string::npos : keywordEnd - first);
+		if (keyword == "source" || keyword == "rsource" || keyword == "osource" || keyword == "orsource") {
+			auto open = text.find('"', first);
+			auto close = open == std::string::npos ? std::string::npos : text.find('"', open + 1);
+			if (close != std::string::npos && at > open && at < close) {
+				auto target = text.substr(open + 1, close - open - 1);
+				if (keyword[0] == 'r' || keyword.starts_with("or"))
+					target = "./" + target;    // relative to this file
+				return { LinkKind::Path, lineStart + static_cast<Sci_Position>(open + 1), lineStart + static_cast<Sci_Position>(close), false, target };
+			}
+			return {};
+		}
+	}
+
+	// a symbol: FOO is CONFIG_FOO
+	auto style = static_cast<int>(Sci(SCI_GETSTYLEAT, pos));
+	if (style == SCE_SH_COMMENTLINE || style == SCE_SH_STRING || style == SCE_SH_CHARACTER)
+		return {};
+	auto start = Sci(SCI_WORDSTARTPOSITION, pos, 1);
+	auto end = Sci(SCI_WORDENDPOSITION, pos, 1);
+	if (start == end)
+		return {};
+	auto symbol = "CONFIG_" + TextRange(start, end);
+	if (!Frame()->HasDefinition(symbol))
+		return {};
+	return { LinkKind::Identifier, start, end, false, symbol };
 }
 
 void CSourceView::UpdateLink(POINT pt) {
@@ -358,16 +562,25 @@ void CSourceView::ClearLink() {
 	m_Link = {};
 }
 
-void CSourceView::FollowLink() {
-	auto link = m_Link;
+void CSourceView::FollowLink(Link link) {
 	ClearLink();
 	auto text = TextRange(link.Start, link.End);
 	// the caret where the click was: that's where Back returns to
 	Sci(SCI_SETEMPTYSELECTION, link.Start);
-	if (link.Kind == LinkKind::Include)
-		Frame()->OpenInclude(this, text, link.SystemInclude);
-	else
-		Frame()->GoToDefinition(this, text, HintBefore(link.Start));
+	switch (link.Kind) {
+		case LinkKind::Include:
+			Frame()->OpenInclude(this, text, link.SystemInclude);
+			break;
+		case LinkKind::Path:
+			Frame()->OpenRelatedPath(this, link.Target);
+			break;
+		case LinkKind::Identifier:
+			Frame()->GoToDefinition(this, link.Target.empty() ? text : link.Target,
+				IsCLike() ? HintBefore(link.Start) : LookupHint::None);
+			break;
+		default:
+			break;
+	}
 }
 
 LRESULT CSourceView::OnSciMouseMove(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL&) {
@@ -389,7 +602,7 @@ LRESULT CSourceView::OnSciLButtonDown(UINT, WPARAM wParam, LPARAM lParam, BOOL& 
 		auto pos = Sci(SCI_POSITIONFROMPOINTCLOSE, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
 		if (pos >= m_Link.Start && pos <= m_Link.End) {
 			m_Sci.SetFocus();
-			FollowLink();
+			FollowLink(m_Link);
 			return 0;
 		}
 	}
@@ -408,6 +621,12 @@ LRESULT CSourceView::OnSciSetCursor(UINT, WPARAM, LPARAM lParam, BOOL& bHandled)
 
 LRESULT CSourceView::OnSciKey(UINT uMsg, WPARAM wParam, LPARAM, BOOL& bHandled) {
 	bHandled = FALSE;
+	if (uMsg == WM_KEYDOWN && wParam == VK_ESCAPE) {
+		Sci(SCI_CALLTIPCANCEL);
+		if (IsFindVisible())
+			OnFindClose();
+		return 0;
+	}
 	if (wParam != VK_CONTROL)
 		return 0;
 	if (uMsg == WM_KEYUP) {
@@ -450,6 +669,214 @@ LRESULT CSourceView::OnUpdateUI(int, LPNMHDR hdr, BOOL&) {
 		auto line = Sci(SCI_LINEFROMPOSITION, pos);
 		auto column = Sci(SCI_GETCOLUMN, pos);
 		Frame()->SetStatusText(StatusPosition, std::format(L"Ln {}, Col {}", line + 1, column + 1).c_str());
+		if (line != m_LastLine) {
+			m_LastLine = static_cast<int>(line);
+			Frame()->CaretLineChanged(this, m_LastLine);
+		}
 	}
 	return 0;
+}
+
+//
+// Hover: the definition of the identifier under the mouse, in a call tip
+//
+
+LRESULT CSourceView::OnDwellStart(int, LPNMHDR hdr, BOOL&) {
+	auto scn = reinterpret_cast<SCNotification*>(hdr);
+	// not while Ctrl shows links, nor for a window in the background
+	if (scn->position >= 0 && ::GetKeyState(VK_CONTROL) >= 0 && ::GetForegroundWindow() == GetTopLevelWindow())
+		ShowSymbolTip(scn->position);
+	return 0;
+}
+
+void CSourceView::ShowQuickInfo() {
+	auto pos = Sci(SCI_GETCURRENTPOS);
+	if (!ShowSymbolTip(pos) && pos > 0 && !ShowSymbolTip(pos - 1))
+		::MessageBeep(MB_OK);
+}
+
+bool CSourceView::ShowSymbolTip(Sci_Position pos) {
+	auto start = Sci(SCI_WORDSTARTPOSITION, pos, 1);
+	auto end = Sci(SCI_WORDENDPOSITION, pos, 1);
+	if (start == end)
+		return false;
+	auto word = TextRange(start, end);
+	if (word.empty() || !IsIdentStart(word[0]))
+		return false;
+
+	std::string query;
+	auto hint = LookupHint::None;
+	if (IsCLike()) {
+		if (!IsLinkableStyle(static_cast<int>(Sci(SCI_GETSTYLEAT, pos))))
+			return false;
+		query = word;
+		hint = HintBefore(start);
+	}
+	else if (m_Language == SourceLanguage::Kconfig) {
+		auto link = FindKconfigLink(pos);
+		if (link.Kind != LinkKind::Identifier)
+			return false;
+		query = link.Target;
+	}
+	else if (m_Language == SourceLanguage::Makefile && word.starts_with("CONFIG_")) {
+		query = word;
+	}
+	else {
+		return false;
+	}
+	auto text = Frame()->DescribeSymbol(this, query, hint);
+	if (text.empty())
+		return false;
+	Sci(SCI_CALLTIPSHOW, start, reinterpret_cast<sptr_t>(text.c_str()));
+	return true;
+}
+
+LRESULT CSourceView::OnDwellEnd(int, LPNMHDR, BOOL&) {
+	Sci(SCI_CALLTIPCANCEL);
+	return 0;
+}
+
+//
+// Find in the file
+//
+
+bool CSourceView::IsFindVisible() const {
+	return m_FindBar.IsWindow() && m_FindBar.IsWindowVisible();
+}
+
+void CSourceView::ShowFind() {
+	if (!m_FindBar.IsWindow()) {
+		m_FindBar.Create(m_hWnd, this);
+		m_hWndToolBar = m_FindBar;
+		WTLHelper::ApplyMode(m_FindBar);   // its buttons in the current mode's colors
+	}
+	// the selection (within a line) or the word at the caret, which is then the first match; else the last text
+	m_FindStart = Sci(SCI_GETSELECTIONSTART);
+	auto text = SelectedText();
+	if (text.empty()) {
+		text = WordAtCaret().first;
+		if (!text.empty())
+			m_FindStart = Sci(SCI_WORDSTARTPOSITION, Sci(SCI_GETCURRENTPOS), 1);
+	}
+	if (!text.empty())
+		m_FindBar.SetText(ToWide(text));
+	if (!m_FindBar.IsWindowVisible()) {
+		m_FindBar.ShowWindow(SW_SHOWNOACTIVATE);
+		UpdateLayout();
+	}
+	m_FindBar.FocusText();
+	m_FindValid = false;
+	RunFind(0);
+}
+
+void CSourceView::FindNext(int direction) {
+	if (!m_FindBar.IsWindow() || m_FindBar.Options().Pattern.empty()) {
+		ShowFind();
+		return;
+	}
+	RunFind(direction);
+}
+
+void CSourceView::OnFind(int direction) {
+	if (direction == 0)
+		m_FindStart = Sci(SCI_GETSELECTIONSTART);   // incremental: from where the search started
+	RunFind(direction);
+}
+
+void CSourceView::OnFindClose() {
+	ClearFindHighlights();
+	m_FindValid = false;
+	if (m_FindBar.IsWindow()) {
+		m_FindBar.ShowWindow(SW_HIDE);
+		UpdateLayout();
+	}
+	m_Sci.SetFocus();
+}
+
+void CSourceView::ClearFindHighlights() {
+	Sci(SCI_SETINDICATORCURRENT, IndicatorFind);
+	Sci(SCI_INDICATORCLEARRANGE, 0, Sci(SCI_GETLENGTH));
+}
+
+void CSourceView::RunFind(int direction) {
+	auto options = m_FindBar.Options();
+	if (!m_FindValid || !SameOptions(options, m_FindOptions)) {
+		// all the matches again, highlighted
+		ClearFindHighlights();
+		m_FindMatches.clear();
+		m_FindOptions = options;
+		m_FindValid = true;
+		if (options.Pattern.empty()) {
+			m_FindBar.SetStatus(L"");
+			return;
+		}
+		TextMatcher matcher;
+		std::string error;
+		if (!matcher.Compile(options, error)) {
+			m_FindBar.SetStatus(ToWide(error));
+			m_FindValid = false;
+			return;
+		}
+		auto length = static_cast<size_t>(Sci(SCI_GETLENGTH));
+		auto text = reinterpret_cast<char const*>(Sci(SCI_GETCHARACTERPOINTER));
+		matcher.FindAll({ text, length }, [&](size_t offset, size_t size) {
+			m_FindMatches.emplace_back(static_cast<Sci_Position>(offset), static_cast<Sci_Position>(size));
+			return m_FindMatches.size() < 100'000;
+			});
+		Sci(SCI_SETINDICATORCURRENT, IndicatorFind);
+		for (auto [start, size] : m_FindMatches)
+			Sci(SCI_INDICATORFILLRANGE, start, size);
+	}
+	if (m_FindMatches.empty()) {
+		m_FindBar.SetStatus(L"No results");
+		if (direction != 0)
+			::MessageBeep(MB_OK);
+		return;
+	}
+
+	// which one: from where the search started, or after / before the selection (wrapping around)
+	auto count = m_FindMatches.size();
+	size_t index = 0;
+	auto selStart = Sci(SCI_GETSELECTIONSTART);
+	auto first = [&](auto pred) {
+		auto it = std::ranges::find_if(m_FindMatches, pred);
+		return it == m_FindMatches.end() ? count : static_cast<size_t>(it - m_FindMatches.begin());
+	};
+	if (direction == 0) {
+		index = first([&](auto const& m) { return m.first >= m_FindStart; });
+		if (index == count)
+			index = 0;
+	}
+	else if (direction > 0) {
+		index = first([&](auto const& m) { return m.first > selStart; });
+		if (index == count)
+			index = 0;
+	}
+	else {
+		index = count;
+		for (size_t i = count; i-- > 0;) {
+			if (m_FindMatches[i].first < selStart) {
+				index = i;
+				break;
+			}
+		}
+		if (index == count)
+			index = count - 1;
+	}
+	auto [start, size] = m_FindMatches[index];
+	auto line = Sci(SCI_LINEFROMPOSITION, start);
+	Sci(SCI_ENSUREVISIBLEENFORCEPOLICY, line);
+	Sci(SCI_SETSEL, start, start + size);
+	Sci(SCI_SCROLLRANGE, start + size, start);
+	m_FindBar.SetStatus(std::format(L"{} of {}{}", index + 1, count, count >= 100'000 ? L"+" : L""));
+}
+
+void CSourceView::SetPreprocessorDefinitions(std::string const& definitions) {
+	if (!IsCLike())
+		return;
+	auto on = definitions.empty() ? "0" : "1";
+	Sci(SCI_SETPROPERTY, reinterpret_cast<uptr_t>("lexer.cpp.track.preprocessor"), reinterpret_cast<sptr_t>(on));
+	Sci(SCI_SETPROPERTY, reinterpret_cast<uptr_t>("lexer.cpp.update.preprocessor"), reinterpret_cast<sptr_t>(on));
+	Sci(SCI_SETKEYWORDS, 4, reinterpret_cast<sptr_t>(definitions.c_str()));
+	Sci(SCI_COLOURISE, 0, -1);
 }

@@ -6,6 +6,7 @@ namespace {
 		switch (kind) {
 			case SymbolKind::Function: return 100;
 			case SymbolKind::Macro: return 90;
+			case SymbolKind::Config: return 95;
 			case SymbolKind::Struct:
 			case SymbolKind::Union:
 			case SymbolKind::Enum: return 85;

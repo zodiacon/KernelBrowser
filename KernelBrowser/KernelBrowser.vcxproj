@@ -90,6 +90,7 @@
     <ClCompile Include="FileTree.cpp" />
     <ClCompile Include="KernelBrowser.cpp" />
     <ClCompile Include="MainFrm.cpp" />
+    <ClCompile Include="OutlineView.cpp" />
     <ClCompile Include="ResultsView.cpp" />
     <ClCompile Include="SourceView.cpp" />
     <ClCompile Include="pch.cpp">
@@ -100,9 +101,11 @@
   <ItemGroup>
     <ClInclude Include="AboutDlg.h" />
     <ClInclude Include="FileTree.h" />
+    <ClInclude Include="FindBar.h" />
     <ClInclude Include="FindInFilesDlg.h" />
     <ClInclude Include="Interfaces.h" />
     <ClInclude Include="MainFrm.h" />
+    <ClInclude Include="OutlineView.h" />
     <ClInclude Include="ResultsView.h" />
     <ClInclude Include="SourceView.h" />
     <ClInclude Include="ToolPanel.h" />
@@ -118,12 +121,16 @@
     <Image Include="res\Find.ico" />
     <Image Include="res\Forward.ico" />
     <Image Include="res\KernelBrowser.ico" />
+    <Image Include="res\Open.ico" />
     <Image Include="res\copy.ico" />
     <Image Include="res\export.ico" />
+    <Image Include="res\file_binary.ico" />
     <Image Include="res\file_c.ico" />
     <Image Include="res\file_cpp.ico" />
     <Image Include="res\file_h.ico" />
+    <Image Include="res\file_script.ico" />
     <Image Include="res\file_text.ico" />
+    <Image Include="res\file_xml.ico" />
     <Image Include="res\goto.ico" />
     <Image Include="res\reference.ico" />
     <Manifest Include="res\KernelBrowser.manifest" />

@@ -2,19 +2,28 @@
 
 #include <FrameView.h>
 #include <WTLHelper.h>
+#include <Symbols.h>
 #include "Interfaces.h"
+#include "FindBar.h"
 
 //
-// A read-only source file in Scintilla with the C lexer.
-// Ctrl+hover underlines identifiers that have a definition in the index (and #include paths);
-// Ctrl+click goes there through the frame.
+// A read-only source file in Scintilla, with the lexer for its language (C, Makefile, Kconfig, Rust; plain text
+// otherwise).
+// - Ctrl+hover underlines what can be followed (identifiers with a definition in the index, #include paths, a
+//   Makefile's foo.o and dir/, a Kconfig's symbols and source "path"); Ctrl+click or F12 follows it through the frame.
+// - Hovering an identifier shows its definition in a call tip.
+// - Ctrl+F shows the find bar (the view's "tool bar").
+// - With a .config loaded, code its #if's leave out is dimmed (the C lexer's preprocessor tracking).
 //
-class CSourceView : public CFrameView<CSourceView, IMainFrame> {
+class CSourceView : public CFrameView<CSourceView, IMainFrame>, public CFindBar::IHost {
 public:
 	CSourceView(IMainFrame* frame, std::string path);
 
 	std::string const& Path() const noexcept { return m_Path; }
+	SourceLanguage Language() const noexcept { return m_Language; }
 	void SetText(std::string const& text);
+	// what the file defines, by line (parsed when the text is set: no index needed)
+	std::vector<SymbolDef> const& Definitions() const noexcept { return m_Definitions; }
 
 	// 0-based line and byte column; selects length bytes there (the definition's name)
 	void GoTo(int line, int column, int length = 0);
@@ -27,14 +36,31 @@ public:
 	// the selection if it's within a line, else ""
 	std::string SelectedText() const;
 	int LineCount() const;
-	// F12 on an #include line opens the header; false if the caret isn't on one
-	bool OpenIncludeAtCaret();
+	// F12: follows the link at the caret (an #include, a Makefile target, a Kconfig symbol...); false if none
+	bool FollowLinkAtCaret();
+
+	// the hover's tip for the word at the caret (Ctrl+I)
+	void ShowQuickInfo();
+
+	// find in the file
+	void ShowFind();
+	void FindNext(int direction);       // F3 / Shift+F3: with the last text, or the bar if there's none
+	bool IsFindVisible() const;
+
+	// "CONFIG_A=1 CONFIG_B_MODULE=1 ..." for the C lexer's #if tracking; "" turns it off
+	void SetPreprocessorDefinitions(std::string const& definitions);
+
+	// CFindBar::IHost
+	void OnFind(int direction) override;
+	void OnFindClose() override;
 
 	BEGIN_MSG_MAP(CSourceView)
 		MESSAGE_HANDLER(WM_CREATE, OnCreate)
 		MESSAGE_HANDLER(WM_SETFOCUS, OnSetFocus)
 		MESSAGE_HANDLER(WTLHelper::ThemeChangedMessage, OnThemeChanged)
 		NOTIFY_CODE_HANDLER(SCN_UPDATEUI, OnUpdateUI)
+		NOTIFY_CODE_HANDLER(SCN_DWELLSTART, OnDwellStart)
+		NOTIFY_CODE_HANDLER(SCN_DWELLEND, OnDwellEnd)
 		CHAIN_MSG_MAP(BaseFrame)
 	ALT_MSG_MAP(1)  // Scintilla, subclassed
 		MESSAGE_HANDLER(WM_MOUSEMOVE, OnSciMouseMove)
@@ -51,6 +77,8 @@ private:
 	LRESULT OnSetFocus(UINT, WPARAM, LPARAM, BOOL&);
 	LRESULT OnThemeChanged(UINT, WPARAM, LPARAM, BOOL&);
 	LRESULT OnUpdateUI(int, LPNMHDR, BOOL&);
+	LRESULT OnDwellStart(int, LPNMHDR, BOOL&);
+	LRESULT OnDwellEnd(int, LPNMHDR, BOOL&);
 	LRESULT OnSciMouseMove(UINT, WPARAM, LPARAM, BOOL&);
 	LRESULT OnSciLButtonDown(UINT, WPARAM, LPARAM, BOOL&);
 	LRESULT OnSciSetCursor(UINT, WPARAM, LPARAM, BOOL&);
@@ -60,24 +88,42 @@ private:
 	sptr_t Sci(unsigned message, uptr_t wParam = 0, sptr_t lParam = 0) const;
 	std::string TextRange(Sci_Position start, Sci_Position end) const;
 	LookupHint HintBefore(Sci_Position start) const;
+	bool IsCLike() const noexcept;
+	void SetupLexer();
 	void ApplyColors();
 	void UpdateLineNumberMargin();
 
-	enum class LinkKind { None, Identifier, Include };
+	enum class LinkKind { None, Identifier, Include, Path };
 	struct Link {
 		LinkKind Kind{ LinkKind::None };
 		Sci_Position Start{ -1 }, End{ -1 };
 		bool SystemInclude{ false };
+		std::string Target;     // what to look up or open, when it isn't the text itself (CONFIG_ + a Kconfig symbol)
 	};
 	Link FindLinkAt(Sci_Position pos) const;
+	Link FindMakefileLink(Sci_Position pos) const;
+	Link FindKconfigLink(Sci_Position pos) const;
 	void UpdateLink(POINT pt);
 	void ClearLink();
-	void FollowLink();
+	void FollowLink(Link link);
+
+	bool ShowSymbolTip(Sci_Position pos);
+	void RunFind(int direction);
+	void ClearFindHighlights();
 
 	std::string m_Path;
+	SourceLanguage m_Language;
+	std::vector<SymbolDef> m_Definitions;
 	CContainedWindow m_Sci;
 	SciFnDirect m_SciFn{ nullptr };
 	sptr_t m_SciPtr{ 0 };
 	Link m_Link;
 	bool m_TrackingMouse{ false };
+	int m_LastLine{ -1 };
+
+	CFindBar m_FindBar;
+	Sci_Position m_FindStart{ 0 };
+	std::vector<std::pair<Sci_Position, Sci_Position>> m_FindMatches;   // start, length
+	SearchOptions m_FindOptions;    // what m_FindMatches are for
+	bool m_FindValid{ false };
 };

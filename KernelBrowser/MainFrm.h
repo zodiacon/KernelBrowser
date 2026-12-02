@@ -11,6 +11,7 @@
 #include "Interfaces.h"
 #include "FileTree.h"
 #include "ResultsView.h"
+#include "OutlineView.h"
 #include "ToolPanel.h"
 #include "resource.h"
 
@@ -43,6 +44,9 @@ public:
 	void GoToDefinition(CSourceView* view, std::string const& word, LookupHint hint) override;
 	void OpenInclude(CSourceView* view, std::string const& include, bool system) override;
 	void SetStatusText(int pane, PCWSTR text) override;
+	void OpenRelatedPath(CSourceView* view, std::string const& target) override;
+	std::string DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint) override;
+	void CaretLineChanged(CSourceView* view, int line) override;
 
 	BEGIN_MSG_MAP(CMainFrame)
 		MESSAGE_HANDLER(WM_CREATE, OnCreate)
@@ -76,6 +80,13 @@ public:
 		COMMAND_ID_HANDLER(ID_SEARCH_PREV_RESULT, OnNextResult)
 		COMMAND_ID_HANDLER(ID_SEARCH_CANCEL, OnSearchCancel)
 		COMMAND_ID_HANDLER(ID_VIEW_RESULTS, OnViewResults)
+		COMMAND_ID_HANDLER(ID_VIEW_OUTLINE, OnViewOutline)
+		COMMAND_ID_HANDLER(ID_GO_QUICK_INFO, OnQuickInfo)
+		COMMAND_ID_HANDLER(ID_VIEW_LOAD_CONFIG, OnLoadConfig)
+		COMMAND_ID_HANDLER(ID_VIEW_CLEAR_CONFIG, OnClearConfig)
+		COMMAND_ID_HANDLER(ID_SEARCH_FIND, OnFind)
+		COMMAND_ID_HANDLER(ID_SEARCH_FIND_NEXT, OnFind)
+		COMMAND_ID_HANDLER(ID_SEARCH_FIND_PREV, OnFind)
 		COMMAND_ID_HANDLER(ID_GO_FILE, OnShowPalette)
 		COMMAND_ID_HANDLER(ID_GO_SYMBOL, OnShowPalette)
 		COMMAND_ID_HANDLER(ID_GO_FILE_SYMBOL, OnShowPalette)
@@ -104,6 +115,8 @@ private:
 
 	static constexpr int ToolBarImageSize = 20;   // at 96 DPI
 	static constexpr ToolBarButtonInfo ToolBarButtons[] = {
+		{ ID_FILE_OPEN_SOURCE, IDI_OPEN },
+		{ 0 },
 		{ ID_GO_BACK, IDI_BACK },
 		{ ID_GO_FORWARD, IDI_FORWARD },
 		{ 0 },
@@ -135,6 +148,17 @@ private:
 	LRESULT OnSearchCancel(WORD, WORD, HWND, BOOL&);
 	LRESULT OnViewResults(WORD, WORD, HWND, BOOL&);
 	LRESULT OnShowPalette(WORD, WORD, HWND, BOOL&);
+	LRESULT OnViewOutline(WORD, WORD, HWND, BOOL&);
+	LRESULT OnQuickInfo(WORD, WORD, HWND, BOOL&);
+	LRESULT OnLoadConfig(WORD, WORD, HWND, BOOL&);
+	LRESULT OnClearConfig(WORD, WORD, HWND, BOOL&);
+	LRESULT OnFind(WORD, WORD, HWND, BOOL&);
+
+	// the outline of the active view
+	void UpdateOutline();
+	// a .config: CONFIG_* definitions for the views' #if tracking; false if it can't be read
+	bool LoadConfig(std::wstring const& path);
+	void ApplyConfig(CSourceView* view) const;
 	LRESULT OnTreeItemExpanding(int, LPNMHDR, BOOL&);
 	LRESULT OnTreeOpen(int, LPNMHDR, BOOL&);
 	LRESULT OnPageActivated(int, LPNMHDR, BOOL&);
@@ -225,6 +249,12 @@ private:
 
 	CCustomSplitterWindow m_Splitter;
 	CFileTree m_FileTree;
+	CCustomHorSplitterWindow m_LeftSplitter;    // the file tree over the outline
+	COutlineView m_Outline;
+	bool m_OutlinePlaced{ false };
+	std::wstring m_ConfigPath;
+	std::string m_ConfigDefinitions;
+	std::string m_DescribeKey, m_DescribeText;   // the last file the hover read (version|path), and its text
 	CCustomHorSplitterWindow m_EditorSplitter;
 	CNativeCustomTabView m_Tabs;
 	CResultsView m_Results;

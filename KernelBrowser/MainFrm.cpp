@@ -4,6 +4,7 @@
 #include "AboutDlg.h"
 #include "FindInFilesDlg.h"
 #include <CodeText.h>
+#include <fstream>
 #include "Utf8.h"
 #include <WTLHelper.h>
 #include <ToolbarHelper.h>
@@ -48,20 +49,30 @@ namespace {
 	}
 
 	// the tabs' icons, in the order CreateTabImages adds them
-	enum TabImage { TabImageC, TabImageH, TabImageCpp, TabImageText };
+	enum TabImage { TabImageC, TabImageH, TabImageCpp, TabImageText, TabImageScript, TabImageXml, TabImageBinary };
+	constexpr int TabImageIcons[] = { IDI_FILE_C, IDI_FILE_H, IDI_FILE_CPP, IDI_FILE_TEXT, IDI_FILE_SCRIPT, IDI_FILE_XML, IDI_FILE_BINARY };
 
 	int TabImageFor(std::string_view path) {
 		auto slash = path.find_last_of('/');
 		auto name = slash == std::string_view::npos ? path : path.substr(slash + 1);
 		auto dot = name.find_last_of('.');
 		auto ext = dot == std::string_view::npos ? std::string_view{} : name.substr(dot + 1);
+		auto any = [&](std::initializer_list<std::string_view> list) { return std::ranges::find(list, ext) != list.end(); };
 		if (ext == "c")
 			return TabImageC;
 		if (ext == "h")
 			return TabImageH;
-		if (ext == "cpp" || ext == "cc" || ext == "cxx" || ext == "hpp" || ext == "hh" || ext == "hxx")
+		if (any({ "cpp", "cc", "cxx", "hpp", "hh", "hxx" }))
 			return TabImageCpp;
-		return TabImageText;   // everything else opened is text: Makefiles, Kconfig, .S, .rst...
+		if (any({ "sh", "bash", "py", "pl", "pm", "awk", "sed", "tc", "bpf", "rb", "lua" }))
+			return TabImageScript;
+		// markup and structured data: device trees, bindings, XML, JSON
+		if (any({ "dts", "dtsi", "dtso", "xml", "yaml", "yml", "json", "html", "htm", "svg", "xsl" }))
+			return TabImageXml;
+		if (any({ "bin", "fw", "o", "ko", "a", "so", "gz", "xz", "bz2", "zst", "lz4", "tar", "zip", "png", "jpg",
+			"jpeg", "gif", "bmp", "ico", "pdf", "ttf", "der", "cer", "wav", "ogg" }))
+			return TabImageBinary;
+		return TabImageText;   // Makefiles, Kconfig, .S, .rst, .txt...
 	}
 
 	std::wstring FormatCount(size_t n) {
@@ -104,6 +115,12 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_WINDOW_CLOSE_ALL_TABS, view != nullptr);
 	UISetCheck(ID_VIEW_DARKMODE, WTLHelper::IsDarkMode());
 	UISetCheck(ID_VIEW_STATUS_BAR, ::IsWindowVisible(m_hWndStatusBar));
+	UIEnable(ID_SEARCH_FIND, view != nullptr);
+	UIEnable(ID_GO_QUICK_INFO, view != nullptr);
+	UIEnable(ID_SEARCH_FIND_NEXT, view != nullptr);
+	UIEnable(ID_SEARCH_FIND_PREV, view != nullptr);
+	UIEnable(ID_VIEW_CLEAR_CONFIG, !m_ConfigDefinitions.empty());
+	UISetCheck(ID_VIEW_OUTLINE, m_LeftSplitter.GetSinglePaneMode() == SPLIT_PANE_NONE);
 	UIUpdateToolBar();
 	return FALSE;
 }
@@ -141,7 +158,22 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 
 	m_hWndClient = m_Splitter.Create(m_hWnd, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
 	m_Splitter.SetSplitterExtendedStyle(SPLIT_FIXEDBARSIZE);   // the tree keeps its width
-	m_FileTree.Create(m_Splitter, IDC_FILE_TREE);
+	// the file tree over the outline, on the left
+	m_LeftSplitter.Create(m_Splitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
+	m_LeftSplitter.SetSplitterExtendedStyle(SPLIT_BOTTOMALIGNED);   // the outline keeps its height
+	m_FileTree.Create(m_LeftSplitter, IDC_FILE_TREE);
+	m_Outline.Create(m_LeftSplitter, m_UIFont, [this](SymbolDef const& def, bool focusEditor) {
+		if (auto view = ActiveView()) {
+			auto length = def.Kind == SymbolKind::Config && def.Name.starts_with("CONFIG_") ? def.Name.size() - 7 : def.Name.size();
+			if (focusEditor)
+				PushHistory();
+			view->GoTo(static_cast<int>(def.Line), static_cast<int>(def.Column), static_cast<int>(length));
+			if (focusEditor)
+				view->SetFocus();
+		}
+		});
+	m_Outline.Clear();
+	m_LeftSplitter.SetSplitterPanes(m_FileTree.Tree(), m_Outline);
 	// the editors over the search results (hidden until a search)
 	m_EditorSplitter.Create(m_Splitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
 	m_EditorSplitter.SetSplitterExtendedStyle(SPLIT_BOTTOMALIGNED);   // the results keep their height
@@ -152,11 +184,13 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 		});
 	m_EditorSplitter.SetSplitterPanes(m_Tabs, m_Results);
 	m_EditorSplitter.SetSinglePaneMode(SPLIT_PANE_TOP);
-	m_Splitter.SetSplitterPanes(m_FileTree.Tree(), m_EditorSplitter);
+	m_Splitter.SetSplitterPanes(m_LeftSplitter, m_EditorSplitter);
 	UpdateLayout();
 	CReBarCtrl(m_hWndToolBar).MinimizeBand(0);   // the spare width goes to the pickers' band, not the tool bar's
 	m_Splitter.SetSplitterPos(scale(300));
 	CreatePalette();
+	if (auto config = m_ConfigPath; !config.empty() && !LoadConfig(config))
+		m_ConfigPath.clear();
 
 	auto loop = _Module.GetMessageLoop();
 	loop->AddMessageFilter(this);
@@ -192,6 +226,16 @@ LRESULT CMainFrame::OnDestroy(UINT, WPARAM, LPARAM, BOOL& bHandled) {
 
 LRESULT CMainFrame::OnSize(UINT, WPARAM, LPARAM, BOOL& bHandled) {
 	UpdateStatusParts();
+	if (!m_OutlinePlaced && m_LeftSplitter.IsWindow()) {
+		// the first real size: the outline gets the lower 45% of the left pane (then keeps its height)
+		UpdateLayout();
+		CRect rc;
+		m_LeftSplitter.GetClientRect(&rc);
+		if (rc.Height() > 100) {
+			m_LeftSplitter.SetSplitterPos(rc.Height() * 55 / 100);
+			m_OutlinePlaced = true;
+		}
+	}
 	bHandled = FALSE;
 	return 0;
 }
@@ -322,6 +366,7 @@ bool CMainFrame::SwitchVersion(std::string const& version) {
 			m_Tabs.RemovePage(i);
 		}
 	}
+	UpdateOutline();
 	// history entries may point to files this version doesn't have: they're skipped when reached
 
 	UpdateTitle();
@@ -430,8 +475,8 @@ void CMainFrame::SetMenuIcons() {
 	// a 32-bit bitmap with alpha for each item with an icon (hbmpItem): drawn by the menu itself, in light and
 	// dark mode, no owner drawing
 	static constexpr std::pair<UINT, int> icons[] = {
-		{ ID_GO_BACK, IDI_BACK }, { ID_GO_FORWARD, IDI_FORWARD }, { ID_GO_DEFINITION, IDI_GOTO },
-		{ ID_GO_REFERENCES, IDI_REFERENCE }, { ID_SEARCH_IN_FILES, IDI_FIND },
+		{ ID_FILE_OPEN_SOURCE, IDI_OPEN }, { ID_GO_BACK, IDI_BACK }, { ID_GO_FORWARD, IDI_FORWARD }, { ID_GO_DEFINITION, IDI_GOTO },
+		{ ID_GO_REFERENCES, IDI_REFERENCE }, { ID_SEARCH_IN_FILES, IDI_FIND }, { ID_SEARCH_FIND, IDI_FIND },
 	};
 	for (auto bitmap : m_MenuBitmaps)
 		::DeleteObject(bitmap);
@@ -482,8 +527,8 @@ void CMainFrame::CreateTabImages() {
 	auto dpi = ::GetDpiForWindow(m_Tabs);
 	int size = ::GetSystemMetricsForDpi(SM_CXSMICON, dpi);
 	CImageList images;
-	images.Create(size, size, ILC_COLOR32 | ILC_MASK, 4, 0);
-	for (auto id : { IDI_FILE_C, IDI_FILE_H, IDI_FILE_CPP, IDI_FILE_TEXT }) {
+	images.Create(size, size, ILC_COLOR32 | ILC_MASK, _countof(TabImageIcons), 0);
+	for (auto id : TabImageIcons) {
 		HICON icon = nullptr;
 		::LoadIconWithScaleDown(_Module.GetResourceInstance(), MAKEINTRESOURCE(id), size, size, &icon);
 		images.AddIcon(icon);
@@ -521,7 +566,9 @@ CSourceView* CMainFrame::OpenFile(std::string const& path) {
 	auto view = new CSourceView(this, path);
 	view->Create(m_Tabs, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN);
 	view->SetText(*text);
+	ApplyConfig(view);
 	m_Tabs.AddPage(view->m_hWnd, FileName(path).c_str(), TabImageFor(path), view);
+	UpdateOutline();
 	return view;
 }
 
@@ -651,7 +698,8 @@ void CMainFrame::OpenInclude(CSourceView* view, std::string const& include, bool
 
 LRESULT CMainFrame::OnGoToDefinition(WORD, WORD, HWND, BOOL&) {
 	if (auto view = ActiveView()) {
-		if (view->OpenIncludeAtCaret())
+		// a link at the caret: an #include, a Makefile target, a Kconfig symbol...
+		if (view->FollowLinkAtCaret())
 			return 0;
 		auto [word, hint] = view->WordAtCaret();
 		GoToDefinition(view, word, hint);
@@ -691,6 +739,7 @@ LRESULT CMainFrame::OnPageActivated(int, LPNMHDR, BOOL&) {
 	else {
 		SetStatusText(StatusPosition, L"");
 	}
+	UpdateOutline();
 	return 0;
 }
 
@@ -698,11 +747,268 @@ LRESULT CMainFrame::OnCloseTab(WORD, WORD, HWND, BOOL&) {
 	auto page = m_Tabs.GetActivePage();
 	if (page >= 0)
 		m_Tabs.RemovePage(page);
+	UpdateOutline();
 	return 0;
 }
 
 LRESULT CMainFrame::OnCloseAllTabs(WORD, WORD, HWND, BOOL&) {
 	m_Tabs.RemoveAllPages();
+	UpdateOutline();
+	return 0;
+}
+
+//
+// The outline, hover, Makefile and Kconfig links, find in the file, .config
+//
+
+void CMainFrame::UpdateOutline() {
+	auto view = ActiveView();
+	if (!view) {
+		m_Outline.Clear();
+		return;
+	}
+	m_Outline.Show(FileName(view->Path()), view->Definitions(), view->Path().ends_with(".h"));
+	m_Outline.SyncToLine(view->CurrentLine());
+}
+
+void CMainFrame::CaretLineChanged(CSourceView* view, int line) {
+	if (view == ActiveView())
+		m_Outline.SyncToLine(line);
+}
+
+LRESULT CMainFrame::OnViewOutline(WORD, WORD, HWND, BOOL&) {
+	bool shown = m_LeftSplitter.GetSinglePaneMode() == SPLIT_PANE_NONE;
+	m_LeftSplitter.SetSinglePaneMode(shown ? SPLIT_PANE_TOP : SPLIT_PANE_NONE);
+	return 0;
+}
+
+LRESULT CMainFrame::OnQuickInfo(WORD, WORD, HWND, BOOL&) {
+	if (auto view = ActiveView())
+		view->ShowQuickInfo();
+	return 0;
+}
+
+LRESULT CMainFrame::OnFind(WORD, WORD id, HWND, BOOL&) {
+	auto view = ActiveView();
+	if (!view)
+		return 0;
+	if (id == ID_SEARCH_FIND)
+		view->ShowFind();
+	else
+		view->FindNext(id == ID_SEARCH_FIND_NEXT ? 1 : -1);
+	return 0;
+}
+
+void CMainFrame::OpenRelatedPath(CSourceView* view, std::string const& target) {
+	if (!m_Source || !view)
+		return;
+	std::string dir(Directory(view->Path()));
+	std::vector<std::string> candidates;
+	if (view->Language() == SourceLanguage::Makefile) {
+		auto join = [&](std::string const& name) { return NormalizePath(dir.empty() ? name : dir + "/" + name); };
+		if (target.ends_with('/')) {
+			// a subdirectory: its Makefile (or Kbuild)
+			candidates.push_back(join(target + "Makefile"));
+			candidates.push_back(join(target + "Kbuild"));
+		}
+		else {
+			// foo.o: what it's built from
+			auto stem = target.substr(0, target.size() - 2);
+			for (auto ext : { ".c", ".S", ".rs", ".s" })
+				candidates.push_back(join(stem + ext));
+			// a composite object: foo-y += a.o b.o, defined in this Makefile; its parts are the links there
+		}
+	}
+	else {
+		// Kconfig: source "path" from the top (with the architecture filled in), rsource from this file's directory
+		auto path = target;
+		for (auto var : { "$(SRCARCH)", "$SRCARCH", "$(ARCH)", "$(HEADER_ARCH)" }) {
+			for (size_t at; (at = path.find(var)) != std::string::npos;)
+				path.replace(at, strlen(var), m_PreferredArch);
+		}
+		if (path.starts_with("./"))
+			path = NormalizePath(dir + "/" + path.substr(2));
+		candidates.push_back(NormalizePath(path));
+	}
+	for (auto const& path : candidates) {
+		if (m_Source->ReadFile(path)) {
+			NavigateTo(path, 0, 0, 0);
+			return;
+		}
+	}
+	::MessageBeep(MB_ICONWARNING);
+	SetStatusText(StatusMessage, std::format(L"Nothing found for {} (tried {})", ToWide(target),
+		ToWide(candidates.empty() ? std::string() : candidates.front())).c_str());
+}
+
+std::string CMainFrame::DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint) {
+	if (!m_Source || !m_Db.IsOpen() || word.empty())
+		return {};
+	LookupContext context{ word, view ? view->Path() : std::string(), hint, m_PreferredArch };
+	auto ranked = RankDefinitions(m_Db.FindDefinitions(m_Source->Version(), word), context);
+	if (ranked.empty())
+		return {};
+	auto const& d = ranked.front().Location;
+
+	// the file's lines (the last one read is kept: hovering around one place reads it once)
+	auto key = m_Source->Version() + "|" + d.Path;
+	if (key != m_DescribeKey) {
+		auto text = m_Source->ReadFile(d.Path);
+		if (!text)
+			return {};
+		m_DescribeKey = key;
+		m_DescribeText = std::move(*text);
+	}
+	std::vector<std::string_view> lines;
+	std::string_view all = m_DescribeText;
+	for (size_t start = 0; start <= all.size();) {
+		auto end = all.find('\n', start);
+		lines.push_back(all.substr(start, end == std::string_view::npos ? std::string_view::npos : end - start));
+		if (end == std::string_view::npos)
+			break;
+		start = end + 1;
+	}
+	if (d.Line >= lines.size())
+		return {};
+	auto trim = [](std::string_view s) {
+		while (!s.empty() && (s.back() == '\r' || s.back() == ' ' || s.back() == '\t'))
+			s.remove_suffix(1);
+		return std::string(s.substr(0, 160));
+	};
+
+	std::string out = std::format("{} {}:{}", SymbolKindName(d.Kind), d.Path, d.Line + 1);
+	if (!d.Scope.empty())
+		out += std::format(" (in {})", d.Scope);
+	if (ranked.size() > 1)
+		out += std::format("  +{} more", ranked.size() - 1);
+	out += "\n\n";
+
+	// the kernel-doc comment above it (/** ... */), up to 14 lines
+	auto line = static_cast<size_t>(d.Line);
+	if (line > 0 && trim(lines[line - 1]).ends_with("*/")) {
+		size_t first = line - 1;
+		while (first > 0 && line - first < 40 && lines[first].find("/*") == std::string_view::npos)
+			first--;
+		if (lines[first].find("/**") != std::string_view::npos) {
+			auto last = std::min(line - 1, first + 13);
+			for (auto i = first; i <= last; i++)
+				out += trim(lines[i]) + "\n";
+			if (last < line - 1)
+				out += " * ...\n";
+		}
+	}
+
+	// the definition: a signature to its '{', a macro with its continuations, a type's first lines, a Kconfig entry
+	size_t last = line;
+	switch (d.Kind) {
+		case SymbolKind::Function:
+		case SymbolKind::Declaration:
+			while (last < lines.size() && last < line + 8 && lines[last].find_first_of("{;") == std::string_view::npos)
+				last++;
+			break;
+		case SymbolKind::Macro:
+			while (last + 1 < lines.size() && last < line + 12 && trim(lines[last]).ends_with('\\'))
+				last++;
+			break;
+		case SymbolKind::Struct:
+		case SymbolKind::Union:
+		case SymbolKind::Enum:
+		case SymbolKind::Typedef:
+		case SymbolKind::Config:
+			last = std::min<size_t>(std::max(d.EndLine, d.Line), line + 18);
+			break;
+		default:
+			break;
+	}
+	last = std::min(last, lines.size() - 1);
+	for (auto i = line; i <= last; i++) {
+		auto text = trim(lines[i]);
+		if (i == last && (d.Kind == SymbolKind::Function) && text.ends_with('{'))
+			text.pop_back();
+		out += text + "\n";
+	}
+	if ((d.Kind == SymbolKind::Struct || d.Kind == SymbolKind::Union || d.Kind == SymbolKind::Enum ||
+		d.Kind == SymbolKind::Typedef || d.Kind == SymbolKind::Config) && last < d.EndLine)
+		out += "\t...\n";
+	while (!out.empty() && out.back() == '\n')
+		out.pop_back();
+	return out;
+}
+
+bool CMainFrame::LoadConfig(std::wstring const& path) {
+	std::ifstream file(std::filesystem::path(path), std::ios::binary);
+	if (!file)
+		return false;
+	// CONFIG_FOO=y: defined; =m: CONFIG_FOO_MODULE (as autoconf.h has it); a number or string: its value or 1
+	std::string definitions = "__KERNEL__=1 IS_ENABLED(x)=x IS_BUILTIN(x)=x IS_REACHABLE(x)=x IS_MODULE(x)=0";
+	size_t count = 0;
+	std::string line;
+	while (std::getline(file, line)) {
+		if (!line.starts_with("CONFIG_"))
+			continue;
+		auto eq = line.find('=');
+		if (eq == std::string::npos)
+			continue;
+		auto name = line.substr(0, eq);
+		auto value = line.substr(eq + 1);
+		while (!value.empty() && (value.back() == '\r' || value.back() == ' '))
+			value.pop_back();
+		if (value == "y")
+			definitions += " " + name + "=1";
+		else if (value == "m")
+			definitions += " " + name + "_MODULE=1";
+		else if (!value.empty() && value.find_first_not_of("0123456789xabcdefABCDEF-") == std::string::npos)
+			definitions += " " + name + "=" + value;
+		else if (!value.empty())
+			definitions += " " + name + "=1";
+		else
+			continue;
+		count++;
+	}
+	if (count == 0)
+		return false;
+	m_ConfigPath = path;
+	m_ConfigDefinitions = std::move(definitions);
+	for (int i = 0; i < m_Tabs.GetPageCount(); i++)
+		ApplyConfig(static_cast<CSourceView*>(m_Tabs.GetPageData(i)));
+	SetStatusText(StatusMessage, std::format(L"{}: {} options; code it leaves out is dimmed", path, count).c_str());
+	return true;
+}
+
+void CMainFrame::ApplyConfig(CSourceView* view) const {
+	view->SetPreprocessorDefinitions(m_ConfigDefinitions);
+}
+
+LRESULT CMainFrame::OnLoadConfig(WORD, WORD, HWND, BOOL&) {
+	CShellFileOpenDialog dlg(nullptr, FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
+	dlg.GetPtr()->SetTitle(L"Load a kernel .config (a configured build's, or a full defconfig)");
+	COMDLG_FILTERSPEC filters[] = { { L"Kernel configuration", L".config;*config*" }, { L"All files", L"*.*" } };
+	dlg.GetPtr()->SetFileTypes(_countof(filters), filters);
+	if (m_Source && !m_Source->IsVersioned()) {
+		CComPtr<IShellItem> folder;
+		if (SUCCEEDED(::SHCreateItemFromParsingName(ToWide(m_Source->Location()).c_str(), nullptr, IID_PPV_ARGS(&folder))))
+			dlg.GetPtr()->SetFolder(folder);
+	}
+	WTLHelper::SuspendHook();
+	auto ok = dlg.DoModal(m_hWnd) == IDOK;
+	WTLHelper::ResumeHook();
+	if (!ok)
+		return 0;
+	CString path;
+	dlg.GetFilePath(path);
+	if (!LoadConfig(path.GetString()))
+		AtlMessageBox(m_hWnd, L"No CONFIG_ options in that file.", IDR_MAINFRAME, MB_ICONWARNING);
+	else
+		SaveSettings();
+	return 0;
+}
+
+LRESULT CMainFrame::OnClearConfig(WORD, WORD, HWND, BOOL&) {
+	m_ConfigPath.clear();
+	m_ConfigDefinitions.clear();
+	for (int i = 0; i < m_Tabs.GetPageCount(); i++)
+		ApplyConfig(static_cast<CSourceView*>(m_Tabs.GetPageData(i)));
+	SaveSettings();
 	return 0;
 }
 
@@ -1165,6 +1471,7 @@ void CMainFrame::LoadSettings() {
 	if (auto arch = read(L"Architecture"); !arch.empty())
 		m_PreferredArch = ToUtf8(arch);
 	m_PaletteRecent = read(L"PaletteRecent");
+	m_ConfigPath = read(L"ConfigFile");
 	m_FindFiles = read(L"FindFiles");
 	DWORD options = 0;
 	if (key.QueryDWORDValue(L"FindOptions", options) == ERROR_SUCCESS) {
@@ -1198,6 +1505,7 @@ void CMainFrame::SaveSettings() const {
 	key.SetStringValue(L"Architecture", ToWide(m_PreferredArch).c_str());
 	key.SetDWORDValue(L"DarkMode", WTLHelper::IsDarkMode() ? 1 : 0);
 	key.SetStringValue(L"PaletteRecent", m_PaletteRecent.c_str());
+	key.SetStringValue(L"ConfigFile", m_ConfigPath.c_str());
 	key.SetStringValue(L"FindFiles", m_FindFiles.c_str());
 	key.SetDWORDValue(L"FindOptions", (m_FindOptions.MatchCase ? 1 : 0) | (m_FindOptions.WholeWord ? 2 : 0) |
 		(m_FindOptions.Regex ? 4 : 0) | (m_FindOptions.CodeOnly ? 8 : 0));

@@ -158,7 +158,7 @@ TEST(FolderSource, VersionListingAndIndexing) {
 	auto stats = Indexer::IndexVersion(tree.Root, "v6.12.3", dbPath, {}, {}, 2);
 	EXPECT_TRUE(stats.Error.empty()) << stats.Error;
 	EXPECT_EQ(stats.Files, 4u);
-	EXPECT_EQ(stats.Parsed, 2u);
+	EXPECT_EQ(stats.Parsed, 3u);   // the two C files and the Makefile
 
 	{
 		SymbolDb db;

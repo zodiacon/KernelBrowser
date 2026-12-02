@@ -15,6 +15,7 @@ enum class SymbolKind : uint8_t {
 	Typedef,
 	Variable,           // a file-scope variable definition (including DEFINE_MUTEX(x) and friends)
 	Member,             // a struct/union field; Scope is the struct's name
+	Config,             // a Kconfig symbol (config FOO / menuconfig FOO), named CONFIG_FOO as the C code sees it
 };
 
 std::string_view SymbolKindName(SymbolKind kind) noexcept;

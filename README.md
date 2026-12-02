@@ -11,6 +11,11 @@ A native Windows (C++/WTL) browser for the Linux kernel sources: syntax highligh
 - **Shift+F12** finds all references to the identifier at the caret: the index knows which files use it, and those are searched for its whole-word uses in code (not comments or strings). The definitions are listed first. Results go to the pane under the editors; **F8 / Shift+F8** step through them.
 - **Ctrl+Shift+F** searches files: text or a regular expression (PCRE2), match case, whole word, code only, and a file filter such as `*.c;*.h`, `drivers/net`, `arch/*/mm/*.c` or `!tools`. The whole tree takes about a second.
 - **Ctrl+P** goes to a file, **Ctrl+T** to a symbol (functions, structs, macros... by the start of their name, then containing the text), **Ctrl+Shift+O** to a symbol in the current file, **Ctrl+G** to a line, and **Ctrl+Shift+P** opens the command palette with every menu command. It's one palette: `/` files, `#` symbols, `@` this file's symbols, `:` a line, `?` the list.
+- **Ctrl+F** finds in the current file (match case, whole word, regular expression), highlighting every match; **F3 / Shift+F3** (or Enter / Shift+Enter in the box) go to the next and previous one, Escape closes the bar.
+- **Hovering** an identifier (or **Ctrl+I** at the caret) shows its definition: the kernel-doc comment, the signature, a macro's body, a struct's first lines or a Kconfig entry.
+- The **outline** under the file tree lists the current file's functions, macros, types and variables, members under their struct; it follows the caret, and selecting an item shows it.
+- **View → Load .config** (a configured build's, or a full defconfig) dims the code its `#if`s leave out. `IS_ENABLED()` counts only built-in (`=y`) options.
+- **Kconfig and Makefiles**: `CONFIG_FOO` (in C, Makefiles and Kconfig files) goes to its `config FOO` entry; in a Makefile `foo.o` opens `foo.c` (or `.S`, `.rs`) and `dir/` its Makefile; in Kconfig `source "path"` opens the file.
 - **Alt+Left / Alt+Right** go back and forward. **Alt+L** shows the current file in the tree.
 - Command line: `KernelBrowser.exe [repository-or-folder] [path/in/tree.c[:line]]`
 

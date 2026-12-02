@@ -4,7 +4,7 @@
 #include <cstdlib>
 
 namespace {
-	constexpr char const* SchemaVersion = "2";
+	constexpr char const* SchemaVersion = "3";
 
 	constexpr char const* Schema = R"(
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);

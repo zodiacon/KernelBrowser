@@ -15,6 +15,10 @@
 #define IDI_REFERENCE                   209
 #define IDI_COPY                        210
 #define IDI_EXPORT                      211
+#define IDI_FILE_SCRIPT                 212
+#define IDI_FILE_XML                    213
+#define IDI_FILE_BINARY                 214
+#define IDI_OPEN                        215
 
 #define IDC_VERSION_COMBO               1001
 #define IDC_ARCH_COMBO                  1002
@@ -47,13 +51,20 @@
 #define ID_SEARCH_PREV_RESULT           32789
 #define ID_VIEW_RESULTS                 32790
 #define ID_SEARCH_CANCEL                32791
+#define ID_SEARCH_FIND                  32792
+#define ID_SEARCH_FIND_NEXT             32793
+#define ID_SEARCH_FIND_PREV             32794
+#define ID_VIEW_OUTLINE                 32795
+#define ID_VIEW_LOAD_CONFIG             32796
+#define ID_VIEW_CLEAR_CONFIG            32797
+#define ID_GO_QUICK_INFO                32798
 
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        212
-#define _APS_NEXT_COMMAND_VALUE         32792
+#define _APS_NEXT_RESOURCE_VALUE        216
+#define _APS_NEXT_COMMAND_VALUE         32799
 #define _APS_NEXT_CONTROL_VALUE         1010
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
