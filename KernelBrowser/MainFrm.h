@@ -2,6 +2,7 @@
 
 #include <NativeCustomTabView.h>
 #include <CustomSplitterWindow.h>
+#include <ToolbarHelper.h>
 #include <SourceProvider.h>
 #include <SymbolDb.h>
 #include <Indexer.h>
@@ -101,6 +102,14 @@ private:
 	static constexpr UINT WM_SEARCH_DONE = WM_APP + 13;       // lParam: SearchStats*
 	static constexpr UINT_PTR TimerSymbolSearch = 1;
 
+	static constexpr int ToolBarImageSize = 20;   // at 96 DPI
+	static constexpr ToolBarButtonInfo ToolBarButtons[] = {
+		{ ID_GO_BACK, IDI_BACK },
+		{ ID_GO_FORWARD, IDI_FORWARD },
+		{ 0 },
+		{ ID_SEARCH_IN_FILES, IDI_FIND },
+	};
+
 	struct Location {
 		std::string Path;
 		int Line;
@@ -170,6 +179,7 @@ private:
 	static void CALLBACK GetLineItem(void* context, NMCMDPGETITEM* item);
 
 	void CreateTabImages();
+	void SetMenuIcons();
 	CSourceView* ActiveView() const;
 	int FindTab(std::string_view path) const;
 	CSourceView* OpenFile(std::string const& path);
@@ -219,5 +229,7 @@ private:
 	CNativeCustomTabView m_Tabs;
 	CResultsView m_Results;
 	CToolPanel m_ToolPanel;
+	CToolBarCtrl m_ToolBar;
+	std::vector<HBITMAP> m_MenuBitmaps;
 	CFont m_UIFont;
 };

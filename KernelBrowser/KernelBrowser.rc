@@ -18,6 +18,13 @@ IDI_FILE_C              ICON                    "res\\file_c.ico"
 IDI_FILE_H              ICON                    "res\\file_h.ico"
 IDI_FILE_CPP            ICON                    "res\\file_cpp.ico"
 IDI_FILE_TEXT           ICON                    "res\\file_text.ico"
+IDI_BACK                ICON                    "res\\Back.ico"
+IDI_FORWARD             ICON                    "res\\Forward.ico"
+IDI_FIND                ICON                    "res\\Find.ico"
+IDI_GOTO                ICON                    "res\\goto.ico"
+IDI_REFERENCE           ICON                    "res\\reference.ico"
+IDI_COPY                ICON                    "res\\copy.ico"
+IDI_EXPORT              ICON                    "res\\export.ico"
 
 /////////////////////////////////////////////////////////////////////////////
 // Menu
@@ -171,4 +178,7 @@ END
 STRINGTABLE
 BEGIN
     IDR_MAINFRAME           "Kernel Browser"
+    ID_GO_BACK              "Go back to the previous location\nBack (Alt+Left)"
+    ID_GO_FORWARD           "Go forward\nForward (Alt+Right)"
+    ID_SEARCH_IN_FILES      "Search the files of this version\nFind in Files (Ctrl+Shift+F)"
 END

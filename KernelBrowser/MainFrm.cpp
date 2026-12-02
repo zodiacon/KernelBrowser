@@ -6,6 +6,7 @@
 #include <CodeText.h>
 #include "Utf8.h"
 #include <WTLHelper.h>
+#include <ToolbarHelper.h>
 
 namespace {
 	constexpr wchar_t SettingsKey[] = L"Software\\KernelBrowser";
@@ -103,6 +104,7 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_WINDOW_CLOSE_ALL_TABS, view != nullptr);
 	UISetCheck(ID_VIEW_DARKMODE, WTLHelper::IsDarkMode());
 	UISetCheck(ID_VIEW_STATUS_BAR, ::IsWindowVisible(m_hWndStatusBar));
+	UIUpdateToolBar();
 	return FALSE;
 }
 
@@ -114,8 +116,22 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 	m_UIFont.CreateFontIndirect(&metrics.lfMessageFont);
 	auto scale = [&](int value) { return ::MulDiv(value, ::GetDpiForWindow(m_hWnd), 96); };
 
-	// the version and architecture pickers in a rebar
+	// the tool bar, then the version and architecture pickers, in a rebar
 	CreateSimpleReBar(ATL_SIMPLE_REBAR_NOBORDER_STYLE);
+	m_ToolBar = ToolbarHelper::CreateAndInitToolBar(m_hWndToolBar, ToolBarButtons, _countof(ToolBarButtons), ToolBarImageSize);
+	AddSimpleReBarBand(m_ToolBar, nullptr, FALSE, 0, FALSE);
+	{
+		// exactly as wide as its buttons (no chevron), the pickers right after it
+		SIZE size{};
+		m_ToolBar.GetMaxSize(&size);
+		REBARBANDINFOW band{ sizeof(band) };
+		band.fMask = RBBIM_CHILDSIZE | RBBIM_SIZE | RBBIM_IDEALSIZE;
+		CReBarCtrl rebar(m_hWndToolBar);
+		rebar.GetBandInfo(0, &band);
+		band.cxMinChild = band.cx = band.cxIdeal = size.cx;
+		rebar.SetBandInfo(0, &band);
+	}
+	UIAddToolBar(m_ToolBar);
 	m_ToolPanel.Create(m_hWndToolBar, m_hWnd, m_UIFont, IDC_VERSION_COMBO, IDC_ARCH_COMBO);
 	AddSimpleReBarBand(m_ToolPanel, nullptr, FALSE, 0, TRUE);
 	CReBarCtrl(m_hWndToolBar).LockBands(true);
@@ -138,6 +154,7 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 	m_EditorSplitter.SetSinglePaneMode(SPLIT_PANE_TOP);
 	m_Splitter.SetSplitterPanes(m_FileTree.Tree(), m_EditorSplitter);
 	UpdateLayout();
+	CReBarCtrl(m_hWndToolBar).MinimizeBand(0);   // the spare width goes to the pickers' band, not the tool bar's
 	m_Splitter.SetSplitterPos(scale(300));
 	CreatePalette();
 
@@ -145,6 +162,7 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 	loop->AddMessageFilter(this);
 	loop->AddIdleHandler(this);
 	UIAddMenu(GetMenu());
+	SetMenuIcons();
 
 	UpdateTitle();
 	if (!m_StartLocation.empty())
@@ -159,6 +177,9 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 LRESULT CMainFrame::OnDestroy(UINT, WPARAM, LPARAM, BOOL& bHandled) {
 	StopIndexing();
 	StopSearch();
+	for (auto bitmap : m_MenuBitmaps)
+		::DeleteObject(bitmap);
+	m_MenuBitmaps.clear();
 	if (m_Palette.IsWindow())
 		m_PaletteRecent = m_Palette.Palette().GetRecent().GetString();
 	SaveSettings();
@@ -404,6 +425,57 @@ LRESULT CMainFrame::OnIndexCancel(WORD, WORD, HWND, BOOL&) {
 //
 // Files and navigation
 //
+
+void CMainFrame::SetMenuIcons() {
+	// a 32-bit bitmap with alpha for each item with an icon (hbmpItem): drawn by the menu itself, in light and
+	// dark mode, no owner drawing
+	static constexpr std::pair<UINT, int> icons[] = {
+		{ ID_GO_BACK, IDI_BACK }, { ID_GO_FORWARD, IDI_FORWARD }, { ID_GO_DEFINITION, IDI_GOTO },
+		{ ID_GO_REFERENCES, IDI_REFERENCE }, { ID_SEARCH_IN_FILES, IDI_FIND },
+	};
+	for (auto bitmap : m_MenuBitmaps)
+		::DeleteObject(bitmap);
+	m_MenuBitmaps.clear();
+
+	int size = ::GetSystemMetricsForDpi(SM_CXSMICON, ::GetDpiForWindow(m_hWnd));
+	std::unordered_map<UINT, HBITMAP> bitmaps;
+	for (auto [id, iconId] : icons) {
+		HICON icon = nullptr;
+		if (FAILED(::LoadIconWithScaleDown(_Module.GetResourceInstance(), MAKEINTRESOURCE(iconId), size, size, &icon)))
+			continue;
+		BITMAPINFO bmi{};
+		bmi.bmiHeader = { sizeof(BITMAPINFOHEADER), size, -size, 1, 32, BI_RGB };
+		void* bits = nullptr;
+		auto bitmap = ::CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+		if (bitmap) {
+			CDC dc;
+			dc.CreateCompatibleDC();
+			auto old = dc.SelectBitmap(bitmap);
+			::DrawIconEx(dc, 0, 0, icon, size, size, 0, nullptr, DI_NORMAL);   // keeps the icon's alpha
+			dc.SelectBitmap(old);
+			bitmaps[id] = bitmap;
+			m_MenuBitmaps.push_back(bitmap);
+		}
+		::DestroyIcon(icon);
+	}
+
+	// every item with the command, in every submenu (Find All References is in two)
+	std::function<void(HMENU)> apply = [&](HMENU menu) {
+		for (int i = 0, count = ::GetMenuItemCount(menu); i < count; i++) {
+			if (auto sub = ::GetSubMenu(menu, i)) {
+				apply(sub);
+				continue;
+			}
+			if (auto it = bitmaps.find(::GetMenuItemID(menu, i)); it != bitmaps.end()) {
+				MENUITEMINFOW info{ sizeof(info) };
+				info.fMask = MIIM_BITMAP;
+				info.hbmpItem = it->second;
+				::SetMenuItemInfoW(menu, i, TRUE, &info);
+			}
+		}
+	};
+	apply(GetMenu());
+}
 
 void CMainFrame::CreateTabImages() {
 	// small icons at the tabs' DPI, scaled down from the icons' large images (crisp); the tab view destroys the list

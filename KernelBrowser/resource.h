@@ -8,6 +8,13 @@
 #define IDI_FILE_H                      202
 #define IDI_FILE_CPP                    203
 #define IDI_FILE_TEXT                   204
+#define IDI_BACK                        205
+#define IDI_FORWARD                     206
+#define IDI_FIND                        207
+#define IDI_GOTO                        208
+#define IDI_REFERENCE                   209
+#define IDI_COPY                        210
+#define IDI_EXPORT                      211
 
 #define IDC_VERSION_COMBO               1001
 #define IDC_ARCH_COMBO                  1002
@@ -45,7 +52,7 @@
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        205
+#define _APS_NEXT_RESOURCE_VALUE        212
 #define _APS_NEXT_COMMAND_VALUE         32792
 #define _APS_NEXT_CONTROL_VALUE         1010
 #define _APS_NEXT_SYMED_VALUE           101
