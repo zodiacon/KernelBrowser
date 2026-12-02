@@ -25,6 +25,11 @@ public:
 		// the call through it); Path and Line are where
 		bool Pointer{ false };
 		std::string Struct, Member, Object;
+		// the member's definition (which struct's member it is); empty when its type wasn't known
+		std::string MemberPath;
+		uint32_t MemberLine{ 0 };
+		// found through a member whose struct wasn't known: maybe another struct's
+		bool Uncertain{ false };
 	};
 
 	struct IHost {

@@ -2,6 +2,7 @@
 #include <CTypes.h>
 #include <CallHierarchy.h>
 #include <CParser.h>
+#include <MemberUses.h>
 
 TEST(Types, FromDeclaration) {
 	EXPECT_EQ(TypeFromDeclaration("\tstruct task_struct __rcu\t*"), (TypeName{ "task_struct", true }));
@@ -62,22 +63,49 @@ TEST(Calls, ThroughPointers) {
 		"{\n"                                                   // 7
 		"\treturn f->f_op->open(f) + f->f_op.read (f);\n"      // 8
 		"}\n";
-	auto all = FindAssignmentsInText(text, "d.c", {}, {}, {});
-	ASSERT_EQ(all.size(), 3u);   // owner (THIS_MODULE reads like a name too), open, read
-	auto open = FindAssignmentsInText(text, "d.c", "demo_open", {}, {});
+	CParser parser;
+	auto definitions = parser.Parse(text);
+	auto open = FindFunctionStoresInText(text, "d.c", "demo_open", definitions);
 	ASSERT_EQ(open.size(), 1u);
+	EXPECT_EQ(open[0].Kind, MemberUseKind::Initializer);
 	EXPECT_EQ(open[0].Struct, "file_operations");
 	EXPECT_EQ(open[0].Member, "open");
 	EXPECT_EQ(open[0].Object, "demo_fops");
 	EXPECT_EQ(open[0].Line, 2u);
-	EXPECT_EQ(FindAssignmentsInText(text, "d.c", {}, "file_operations", "read").size(), 1u);
-	EXPECT_TRUE(FindAssignmentsInText(text, "d.c", {}, "inode_operations", "open").empty());
+	EXPECT_EQ(FindFunctionStoresInText(text, "d.c", "demo_read", definitions).size(), 1u);   // &demo_read
+	EXPECT_TRUE(FindFunctionStoresInText(text, "d.c", "no_llseek", definitions).empty());   // an expression
 
-	CParser parser;
-	auto callers = FindMemberCallersInText(text, "d.c", "open", parser.Parse(text));
-	ASSERT_EQ(callers.size(), 1u);
-	EXPECT_EQ(callers[0].Name, "user");
-	EXPECT_EQ(callers[0].SiteLine, 8u);
+	auto uses = FindMemberUsesInText(text, "d.c", "open", definitions);
+	ASSERT_EQ(uses.size(), 2u);
+	EXPECT_EQ(uses[0].Kind, MemberUseKind::Initializer);
+	EXPECT_EQ(uses[1].Kind, MemberUseKind::Call);
+	EXPECT_EQ(uses[1].Function, "user");
+	EXPECT_EQ(uses[1].Line, 8u);
+	EXPECT_EQ(uses[1].Chain, (std::vector<std::string>{ "f", "f_op", "open" }));
+	EXPECT_EQ(uses[1].Object, "f->f_op->open");
+	EXPECT_EQ(uses[1].RootType, (TypeName{ "file", true }));
+
+	std::string_view stores =
+		"static void setup(struct inode_operations *iop, struct foo *f)\n"
+		"{\n"
+		"\tiop->lookup = my_lookup;\n"
+		"\tf->ops.lookup = &my_lookup;\n"
+		"\tif (iop->lookup == my_lookup)\n"
+		"\t\treturn;\n"
+		"}\n";
+	auto storeDefinitions = parser.Parse(stores);
+	auto stored = FindFunctionStoresInText(stores, "s.c", "my_lookup", storeDefinitions);
+	ASSERT_EQ(stored.size(), 2u);   // not the comparison
+	EXPECT_EQ(stored[0].Kind, MemberUseKind::Store);
+	EXPECT_EQ(stored[0].Chain, (std::vector<std::string>{ "iop", "lookup" }));
+	EXPECT_EQ(stored[0].RootType, (TypeName{ "inode_operations", true }));
+	EXPECT_EQ(stored[0].Function, "setup");
+	EXPECT_EQ(stored[1].Chain, (std::vector<std::string>{ "f", "ops", "lookup" }));
+	auto lookups = FindMemberUsesInText(stores, "s.c", "lookup", storeDefinitions);
+	ASSERT_EQ(lookups.size(), 3u);
+	EXPECT_EQ(lookups[0].Kind, MemberUseKind::Store);
+	EXPECT_EQ(lookups[0].Value, "my_lookup");
+	EXPECT_EQ(lookups[2].Kind, MemberUseKind::Access);
 
 	auto memberCalls = FindMemberCalls("{ f->f_op->open(f); ops[i].release (x); get()->run(); }");
 	ASSERT_EQ(memberCalls.size(), 2u);   // not get()->run(): a call's result

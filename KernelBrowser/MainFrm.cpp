@@ -137,6 +137,11 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_EDIT_COPY_LOCATION, view != nullptr);
 	UIEnable(ID_SEARCH_EXPORT, m_Results.Count() > 0);
 	UIEnable(ID_FILE_CLONE, m_Clone == nullptr);
+	UIEnable(ID_BOOKMARK_TOGGLE, view != nullptr);
+	UIEnable(ID_BOOKMARK_NEXT, !m_Bookmarks.empty());
+	UIEnable(ID_BOOKMARK_PREV, !m_Bookmarks.empty());
+	UIEnable(ID_BOOKMARK_LIST, !m_Bookmarks.empty());
+	UIEnable(ID_BOOKMARK_CLEAR, !m_Bookmarks.empty());
 	UIEnable(ID_FILE_CANCEL_CLONE, m_Clone != nullptr);
 	UIEnable(ID_SEARCH_FIND_NEXT, view != nullptr);
 	UIEnable(ID_SEARCH_FIND_PREV, view != nullptr);
@@ -210,6 +215,7 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 	UpdateLayout();
 	CReBarCtrl(m_hWndToolBar).MinimizeBand(0);   // the spare width goes to the pickers' band, not the tool bar's
 	m_Splitter.SetSplitterPos(scale(300));
+	UpdateRecentMenu();
 	CreatePalette();
 	ApplyUIFont();
 	UpdateCodeFontHandle();      // the file tree, tabs and status bar too, which have the system's fonts until now
@@ -351,6 +357,8 @@ bool CMainFrame::OpenSourceLocation(std::wstring const& path, std::string const&
 	m_FileTree.Clear();
 	m_Source = std::move(source);
 	m_LastLocation = path;
+	AddRecent(path);
+	LoadBookmarks();
 
 	// a .config belongs to its tree: the one chosen for this tree again, else one at its root (a configured build)
 	if (m_ConfigLocation != path) {
@@ -562,6 +570,7 @@ void CMainFrame::SetPaletteIcons() {
 	}
 	// the menus' commands, added as the app's own: a command read from a menu (AddFromMenu) can't have an image
 	// set afterwards; their states are set as the palette opens (UpdatePaletteStates)
+	palette.SetSelectedRow(-1);     // ClearCommands reads the selected result, which indexes the items it just cleared
 	palette.ClearCommands();
 	std::function<void(HMENU, std::wstring const&)> add = [&](HMENU menu, std::wstring const& category) {
 		for (int i = 0, count = ::GetMenuItemCount(menu); i < count; i++) {
@@ -858,6 +867,7 @@ CSourceView* CMainFrame::OpenFile(std::string const& path) {
 	view->Create(m_Tabs, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN);
 	view->SetText(*text);
 	ApplyConfig(view);
+	ApplyBookmarks(view);
 	m_Tabs.AddPage(view->m_hWnd, FileName(path).c_str(), TabImageFor(path), view);
 	UpdateOutline();
 	return view;
@@ -1937,55 +1947,59 @@ LRESULT CMainFrame::OnCallHierarchy(WORD, WORD, HWND, BOOL&) {
 	return 0;
 }
 
+CMainFrame::MemberUseResolve CMainFrame::MemberUseResolver() {
+	// which struct's member each use is: resolved on a job's thread, with its own connection to the index
+	return [dbPath = m_DbPath, version = m_Source->Version(), all = AllFiles(), reader = m_Source->CreateReader(),
+		arch = m_PreferredArch](std::vector<MemberUse>& uses, std::stop_token stop) mutable {
+		SymbolDb db;
+		if (uses.empty() || dbPath.empty() || !db.Open(dbPath))
+			return;
+		MemberResolver resolver(db, version, all, std::move(reader), arch);
+		for (auto& use : uses) {
+			if (stop.stop_requested())
+				return;
+			use.Target = resolver.Resolve(use);
+		}
+	};
+}
+
 void CMainFrame::RequestChildren(UINT_PTR request, CCallTreeView::Node const& node) {
 	if (!m_Source)
 		return;
-	// the files to look in: those the index says use the name (a function), the member and the struct (calls through a
-	// pointer), or the struct (the functions stored in its member)
+	// the files to look in: those the index says use the function's name, or the member's
 	auto const& version = m_Source->Version();
-	bool indexed = m_Db.IsOpen() && m_Db.IsVersionIndexed(version);
-	auto filesUsing = [&](std::string const& name) {
-		std::vector<SourceFile> files;
-		if (indexed)
-			files = m_Db.FindReferenceFiles(version, name);
-		else
-			for (auto const& file : AllFiles())
-				if (LanguageFromPath(file.Path) == SourceLanguage::C)
-					files.push_back(file);
-		return files;
-	};
+	std::vector<SourceFile> files;
+	auto const& name = node.Pointer ? node.Member : node.Name;
+	if (m_Db.IsOpen() && m_Db.IsVersionIndexed(version))
+		files = m_Db.FindReferenceFiles(version, name);
+	else
+		for (auto const& file : AllFiles())
+			if (LanguageFromPath(file.Path) == SourceLanguage::C)
+				files.push_back(file);
 	auto job = std::make_shared<CallerJob>();
 	job->Node = node;
-	std::vector<SourceFile> files;
-	if (!node.Pointer) {
-		files = filesUsing(node.Name);
-	}
-	else if (node.Callers) {
-		// ->member( in the files that also use the struct: the calls through it (as near as the text tells)
-		files = filesUsing(node.Member);
-		if (indexed) {
-			std::unordered_set<std::string> withStruct;
-			for (auto const& f : m_Db.FindReferenceFiles(version, node.Struct))
-				withStruct.insert(f.Path);
-			std::erase_if(files, [&](SourceFile const& f) { return !withStruct.contains(f.Path); });
-		}
-	}
-	else {
-		files = filesUsing(node.Struct);
-	}
 	auto threads = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
 	std::vector<std::unique_ptr<IContentReader>> readers;
 	for (unsigned i = 0; i < threads; i++)
 		readers.push_back(m_Source->CreateReader());
-	m_CallerJobs[request] = std::jthread([hWnd = m_hWnd, request, job, readers = std::move(readers), files = std::move(files)](std::stop_token stop) mutable {
+	auto resolve = MemberUseResolver();
+	m_CallerJobs[request] = std::jthread([hWnd = m_hWnd, request, job, readers = std::move(readers), files = std::move(files),
+		resolve = std::move(resolve)](std::stop_token stop) mutable {
 		::SetThreadDescription(::GetCurrentThread(), L"Call hierarchy");
 		auto const& node = job->Node;
-		if (!node.Pointer)
-			job->Result = FindCallersAndAssignments(std::move(readers), files, node.Name, stop);
-		else if (node.Callers)
-			job->Result.Callers = FindMemberCallers(std::move(readers), files, node.Member, stop);
-		else
-			job->Result.Assignments = FindAssignments(std::move(readers), files, node.Struct, node.Member, stop);
+		if (!node.Pointer) {
+			auto result = FindCallersAndStores(std::move(readers), files, node.Name, stop);
+			job->Callers = std::move(result.Callers);
+			job->Uses = std::move(result.Stores);
+		}
+		else {
+			// calls through the member, or what's stored in it
+			job->Uses = FindMemberUses(std::move(readers), files, node.Member, stop);
+			std::erase_if(job->Uses, [&](MemberUse const& use) {
+				return node.Callers ? use.Kind != MemberUseKind::Call : use.Value.empty();
+				});
+		}
+		resolve(job->Uses, stop);
 		if (!stop.stop_requested())
 			::PostMessage(hWnd, WM_CALLERS_DONE, request, reinterpret_cast<LPARAM>(new std::shared_ptr<CallerJob>(job)));
 		});
@@ -2007,45 +2021,78 @@ LRESULT CMainFrame::OnCallersDone(UINT, WPARAM request, LPARAM lParam, BOOL&) {
 			return path.starts_with(archPrefix) ? 1 : 2;
 		return 0;
 	};
-	auto& callers = job.Result.Callers;
-	auto& assignments = job.Result.Assignments;
-	std::ranges::stable_sort(callers, {}, [&](CallerInfo const& c) { return group(c.Path); });
-	std::ranges::stable_sort(assignments, {}, [&](PointerAssignment const& a) { return group(a.Path); });
+	auto const& node = job.Node;
+	auto& uses = job.Uses;
+	// through a member: the uses of this struct's member, then those whose struct isn't known (uncertain); not other structs'
+	if (node.Pointer) {
+		std::erase_if(uses, [&](MemberUse const& use) {
+			return use.Target && !node.MemberPath.empty() && (use.Target->Path != node.MemberPath || use.Target->Line != node.MemberLine);
+			});
+	}
+	auto uncertain = [&](MemberUse const& use) {
+		return node.Pointer && (node.MemberPath.empty() || !use.Target);
+	};
+	std::ranges::stable_sort(job.Callers, {}, [&](CallerInfo const& c) { return group(c.Path); });
+	std::ranges::stable_sort(uses, {}, [&](MemberUse const& u) { return std::pair(uncertain(u), group(u.Path)); });
 
 	std::vector<CCallTreeView::Node> children;
-	for (auto const& c : callers)
+	for (auto const& c : job.Callers)
 		children.push_back({ c.Name, c.Kind, c.Path, c.Line, c.Column, true, c.SiteLine, c.SiteColumn, c.Calls, true, false });
-	if (job.Node.Pointer && !job.Node.Callers) {
+	if (!node.Pointer) {
+		// a function: where it's stored in a struct's member, through which it's called too
+		for (auto const& use : uses) {
+			CCallTreeView::Node pointer{ use.Member, SymbolKind::Variable, use.Path, use.Line, use.Column };
+			pointer.Pointer = true;
+			pointer.Callers = true;
+			pointer.Struct = use.Target && !use.Target->Scope.empty() ? use.Target->Scope : use.Struct;
+			pointer.Member = use.Member;
+			pointer.Object = use.Object;
+			if (use.Target) {
+				pointer.MemberPath = use.Target->Path;
+				pointer.MemberLine = use.Target->Line;
+			}
+			children.push_back(std::move(pointer));
+		}
+	}
+	else if (node.Callers) {
+		// the calls through the member, by the function they're in
+		std::map<std::pair<std::string, uint32_t>, size_t> callers;
+		for (auto const& use : uses) {
+			if (use.Function.empty())
+				continue;
+			auto [it, added] = callers.try_emplace({ use.Path, use.FunctionLine }, children.size());
+			if (!added) {
+				children[it->second].Calls++;
+				continue;
+			}
+			CCallTreeView::Node caller{ use.Function, use.FunctionKind, use.Path, use.FunctionLine, use.FunctionColumn, true,
+				use.Line, use.Column, 1, true, false };
+			caller.Uncertain = uncertain(use);
+			children.push_back(std::move(caller));
+		}
+	}
+	else {
 		// the functions stored in the member: each at its definition, once
 		std::unordered_set<std::string> seen;
-		for (auto const& a : assignments) {
-			if (!seen.insert(a.Function).second)
+		for (auto const& use : uses) {
+			if (!seen.insert(use.Value).second)
 				continue;
-			LookupContext context{ a.Function, a.Path, LookupHint::None, m_PreferredArch };
-			for (auto const& ranked : RankDefinitions(m_Db.FindDefinitions(m_Source->Version(), a.Function), context)) {
+			LookupContext context{ use.Value, use.Path, LookupHint::None, m_PreferredArch };
+			for (auto const& ranked : RankDefinitions(m_Db.FindDefinitions(m_Source->Version(), use.Value), context)) {
 				auto const& d = ranked.Location;
 				if (d.Kind == SymbolKind::Function) {
-					children.push_back({ d.Name, d.Kind, d.Path, d.Line, d.Column, false, 0, 0, 0, false, false });
+					CCallTreeView::Node function{ d.Name, d.Kind, d.Path, d.Line, d.Column, false, 0, 0, 0, false, false };
+					function.Uncertain = uncertain(use);
+					children.push_back(std::move(function));
 					break;
 				}
 			}
 		}
 	}
-	else {
-		// a function: where it's stored in a struct's member, through which it's called too
-		for (auto const& a : assignments) {
-			CCallTreeView::Node pointer{ a.Function, SymbolKind::Variable, a.Path, a.Line, a.Column };
-			pointer.Pointer = true;
-			pointer.Callers = true;
-			pointer.Struct = a.Struct;
-			pointer.Member = a.Member;
-			pointer.Object = a.Object;
-			children.push_back(std::move(pointer));
-		}
-	}
 	m_CallTree.AddChildren(request, std::move(children));
 	return 0;
 }
+
 void CMainFrame::StopCallers() {
 	for (auto& [request, job] : m_CallerJobs)
 		job.request_stop();
@@ -2143,6 +2190,8 @@ std::vector<CCallTreeView::Node> CMainFrame::FindCallees(CCallTreeView::Node con
 		pointer.Pointer = true;
 		pointer.Struct = structName;
 		pointer.Member = call.Chain.back();
+		pointer.MemberPath = member->Path;
+		pointer.MemberLine = member->Line;
 		callees.push_back(std::move(pointer));
 	}
 	return callees;
@@ -2400,6 +2449,82 @@ LRESULT CMainFrame::OnSearchCancel(WORD, WORD, HWND, BOOL&) {
 	return 0;
 }
 
+std::optional<DefinitionLocation> CMainFrame::MemberAtCaret(CSourceView* view, std::string const& word, LookupHint hint) {
+	if (!m_Db.IsOpen() || !m_Db.IsVersionIndexed(m_Source->Version()) || view->Language() != SourceLanguage::C)
+		return std::nullopt;
+	if (hint == LookupHint::Member) {
+		if (auto access = view->MemberAccessAtCaret())
+			return ResolveMember(view, *access);
+		return std::nullopt;
+	}
+	// the member's declaration in its struct
+	auto line = static_cast<uint32_t>(view->CurrentLine());
+	for (auto const& d : view->Definitions()) {
+		if (d.Kind == SymbolKind::Member && d.Name == word && d.Line == line)
+			return DefinitionLocation{ view->Path(), d.Name, d.Kind, d.Line, d.Column, d.EndLine, d.Scope };
+	}
+	return std::nullopt;
+}
+
+void CMainFrame::FindMemberReferences(DefinitionLocation const& target) {
+	StopSearch();
+	auto generation = ++m_SearchGeneration;
+	ShowResults(true);
+	m_BottomPane.ShowPage(0);
+	auto const& member = target.Name;
+	auto owner = target.Scope.empty() ? std::wstring() : ToWide(target.Scope) + L".";
+	// the hits' kinds, filled by the search before it sends them
+	auto classes = std::make_shared<std::unordered_map<std::string, CResultsView::Class>>();
+	m_Results.Begin(std::format(L"References to {}{}", owner, ToWide(member)), [classes](SearchHit const& hit) {
+		auto it = classes->find(std::format("{}:{}:{}", hit.Path, hit.Line, hit.Column));
+		return it == classes->end() ? CResultsView::Class{} : it->second;
+		});
+
+	std::vector<SourceFile> files;
+	for (auto const& file : m_Db.FindReferenceFiles(m_Source->Version(), member))
+		if (LanguageFromPath(file.Path) == SourceLanguage::C)
+			files.push_back(file);
+	SearchHit definition{ target.Path, target.Line, target.Column, static_cast<uint32_t>(member.size()) };
+	if (auto lines = FileLines(target.Path); target.Line < lines.size())
+		definition.Text = std::string(lines[target.Line].substr(0, 512));
+
+	auto threads = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
+	std::vector<std::unique_ptr<IContentReader>> readers;
+	for (unsigned i = 0; i < threads; i++)
+		readers.push_back(m_Source->CreateReader());
+	m_Searching = true;
+	SetStatusText(StatusMessage, L"Searching...");
+	m_SearchThread = std::jthread([hWnd = m_hWnd, generation, readers = std::move(readers), files = std::move(files), target,
+		definition = std::move(definition), classes, resolve = MemberUseResolver()](std::stop_token stop) mutable {
+		::SetThreadDescription(::GetCurrentThread(), L"Member references");
+		auto start = std::chrono::steady_clock::now();
+		auto uses = FindMemberUses(std::move(readers), files, target.Name, stop);
+		std::erase_if(uses, [&](MemberUse const& use) { return use.Path == target.Path && use.Line == target.Line; });
+		resolve(uses, stop);
+		if (stop.stop_requested())
+			return;
+		std::vector<SearchHit> hits;
+		auto add = [&](SearchHit hit, CResultsView::Class info) {
+			(*classes)[std::format("{}:{}:{}", hit.Path, hit.Line, hit.Column)] = std::move(info);
+			hits.push_back(std::move(hit));
+		};
+		add(definition, { L"member", 0 });
+		for (auto const& use : uses) {
+			if (use.Target && (use.Target->Path != target.Path || use.Target->Line != target.Line))
+				continue;   // another struct's member of that name
+			static constexpr PCWSTR kinds[] = { L"", L"call", L"store", L"initializer" };
+			auto info = use.Target ? CResultsView::Class{ kinds[static_cast<int>(use.Kind)], 1 } : CResultsView::Class{ L"type not known", 2 };
+			add({ use.Path, use.Line, use.Column, static_cast<uint32_t>(target.Name.size()), use.Text }, std::move(info));
+		}
+		SearchStats stats;
+		stats.Files = stats.Searched = files.size();
+		stats.Hits = hits.size();
+		stats.Seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+		::PostMessage(hWnd, WM_SEARCH_HITS, generation, reinterpret_cast<LPARAM>(new std::vector<SearchHit>(std::move(hits))));
+		::PostMessage(hWnd, WM_SEARCH_DONE, generation, reinterpret_cast<LPARAM>(new SearchStats(std::move(stats))));
+		});
+}
+
 LRESULT CMainFrame::OnFindReferences(WORD, WORD, HWND, BOOL&) {
 	auto view = ActiveView();
 	if (!view || !m_Source)
@@ -2407,6 +2532,12 @@ LRESULT CMainFrame::OnFindReferences(WORD, WORD, HWND, BOOL&) {
 	auto [word, hint] = view->WordAtCaret();
 	if (word.empty() || !IsIdentStart(word[0])) {
 		::MessageBeep(MB_ICONWARNING);
+		return 0;
+	}
+
+	// a struct's member (p->member, or its declaration): the uses of that struct's member only
+	if (auto member = MemberAtCaret(view, word, hint)) {
+		FindMemberReferences(*member);
 		return 0;
 	}
 
@@ -2798,6 +2929,7 @@ void CMainFrame::LoadSettings() {
 	};
 	m_FindTextHistory = readList(L"FindTextHistory");
 	m_FindFilesHistory = readList(L"FindFilesHistory");
+	m_Recent = readList(L"RecentLocations");
 }
 
 void CMainFrame::SaveSettings() const {
@@ -2832,4 +2964,215 @@ void CMainFrame::SaveSettings() const {
 	};
 	writeList(L"FindTextHistory", m_FindTextHistory);
 	writeList(L"FindFilesHistory", m_FindFilesHistory);
+	writeList(L"RecentLocations", m_Recent);
+}
+
+//
+// Recent repositories
+//
+
+void CMainFrame::AddRecent(std::wstring const& location) {
+	std::erase_if(m_Recent, [&](std::wstring const& r) { return _wcsicmp(r.c_str(), location.c_str()) == 0; });
+	m_Recent.insert(m_Recent.begin(), location);
+	if (m_Recent.size() > ID_FILE_RECENT_LAST - ID_FILE_RECENT_FIRST + 1)
+		m_Recent.resize(ID_FILE_RECENT_LAST - ID_FILE_RECENT_FIRST + 1);
+	UpdateRecentMenu();
+	SetPaletteIcons();      // the palette lists them too
+	SaveSettings();
+}
+
+void CMainFrame::UpdateRecentMenu() {
+	// the File menu's submenu that holds the recent items
+	CMenuHandle file = CMenuHandle(GetMenu()).GetSubMenu(0);
+	CMenuHandle recent;
+	for (int i = 0; i < file.GetMenuItemCount() && !recent; i++) {
+		CMenuHandle sub = file.GetSubMenu(i);
+		for (int j = 0; sub && j < sub.GetMenuItemCount(); j++) {
+			auto id = sub.GetMenuItemID(j);
+			if (id >= ID_FILE_RECENT_FIRST && id <= ID_FILE_RECENT_CLEAR) {
+				recent = sub;
+				break;
+			}
+		}
+	}
+	if (!recent)
+		return;
+	while (recent.GetMenuItemCount() > 0)
+		recent.DeleteMenu(0, MF_BYPOSITION);
+	if (m_Recent.empty()) {
+		recent.AppendMenu(MF_STRING | MF_GRAYED, ID_FILE_RECENT_FIRST, L"(none)");
+		return;
+	}
+	for (size_t i = 0; i < m_Recent.size(); i++) {
+		std::wstring text;
+		for (auto c : m_Recent[i])
+			text += c == L'&' ? std::wstring(L"&&") : std::wstring(1, c);
+		recent.AppendMenu(MF_STRING, ID_FILE_RECENT_FIRST + static_cast<UINT>(i),
+			std::format(L"{}{}  {}", i < 9 ? L"&" : L"", (i + 1) % 10, text).c_str());
+	}
+	recent.AppendMenu(MF_SEPARATOR);
+	recent.AppendMenu(MF_STRING, ID_FILE_RECENT_CLEAR, L"&Clear List");
+}
+
+LRESULT CMainFrame::OnOpenRecent(WORD, WORD id, HWND, BOOL&) {
+	auto index = static_cast<size_t>(id - ID_FILE_RECENT_FIRST);
+	if (index >= m_Recent.size())
+		return 0;
+	auto location = m_Recent[index];
+	std::error_code ec;
+	if (!std::filesystem::exists(location, ec)) {
+		if (AtlMessageBox(m_hWnd, std::format(L"{} doesn't exist any more. Remove it from the list?", location).c_str(),
+			IDR_MAINFRAME, MB_ICONQUESTION | MB_YESNO) == IDYES) {
+			m_Recent.erase(m_Recent.begin() + index);
+			UpdateRecentMenu();
+			SetPaletteIcons();
+			SaveSettings();
+		}
+		return 0;
+	}
+	if (_wcsicmp(location.c_str(), m_LastLocation.c_str()) == 0 && m_Source)
+		return 0;   // already open
+	SaveSession();
+	if (OpenSourceLocation(location, {}))
+		RestoreSession();
+	return 0;
+}
+
+LRESULT CMainFrame::OnClearRecent(WORD, WORD, HWND, BOOL&) {
+	m_Recent.clear();
+	if (!m_LastLocation.empty() && m_Source)
+		m_Recent.push_back(m_LastLocation);    // the one open stays
+	UpdateRecentMenu();
+	SetPaletteIcons();
+	SaveSettings();
+	return 0;
+}
+
+//
+// Bookmarks
+//
+
+namespace {
+	constexpr wchar_t BookmarksKey[] = L"Software\\KernelBrowser\\Bookmarks";
+}
+
+void CMainFrame::LoadBookmarks() {
+	// a value per tree: "path\tline" strings
+	m_Bookmarks.clear();
+	CRegKey key;
+	if (m_LastLocation.empty() || key.Open(HKEY_CURRENT_USER, BookmarksKey, KEY_READ) != ERROR_SUCCESS)
+		return;
+	ULONG chars = 0;
+	if (key.QueryMultiStringValue(m_LastLocation.c_str(), nullptr, &chars) != ERROR_SUCCESS || chars == 0)
+		return;
+	std::wstring buffer(chars, L'\0');
+	if (key.QueryMultiStringValue(m_LastLocation.c_str(), buffer.data(), &chars) != ERROR_SUCCESS)
+		return;
+	for (auto p = buffer.c_str(); *p; p += wcslen(p) + 1) {
+		std::wstring_view entry(p);
+		auto tab = entry.rfind(L'\t');
+		if (tab == std::wstring_view::npos)
+			continue;
+		m_Bookmarks[ToUtf8(entry.substr(0, tab))].insert(static_cast<uint32_t>(_wtoi(p + tab + 1)));
+	}
+}
+
+void CMainFrame::SaveBookmarks() const {
+	CRegKey key;
+	if (m_LastLocation.empty() || key.Create(HKEY_CURRENT_USER, BookmarksKey) != ERROR_SUCCESS)
+		return;
+	if (m_Bookmarks.empty()) {
+		key.DeleteValue(m_LastLocation.c_str());
+		return;
+	}
+	std::wstring buffer;
+	for (auto const& [path, lines] : m_Bookmarks)
+		for (auto line : lines)
+			buffer += std::format(L"{}\t{}", ToWide(path), line) + L'\0';
+	buffer += L'\0';
+	key.SetMultiStringValue(m_LastLocation.c_str(), buffer.c_str());
+}
+
+void CMainFrame::ApplyBookmarks(CSourceView* view) const {
+	std::vector<uint32_t> lines;
+	if (auto it = m_Bookmarks.find(view->Path()); it != m_Bookmarks.end())
+		lines.assign(it->second.begin(), it->second.end());
+	view->SetBookmarks(lines);
+}
+
+LRESULT CMainFrame::OnToggleBookmark(WORD, WORD, HWND, BOOL&) {
+	auto view = ActiveView();
+	if (!view)
+		return 0;
+	auto line = static_cast<uint32_t>(view->CurrentLine());
+	auto& lines = m_Bookmarks[view->Path()];
+	bool added = lines.insert(line).second;
+	if (!added)
+		lines.erase(line);
+	if (lines.empty())
+		m_Bookmarks.erase(view->Path());
+	ApplyBookmarks(view);
+	SaveBookmarks();
+	SetStatusText(StatusMessage, std::format(L"Bookmark {} {}:{}", added ? L"set at" : L"removed from", ToWide(view->Path()), line + 1).c_str());
+	return 0;
+}
+
+LRESULT CMainFrame::OnNextBookmark(WORD, WORD id, HWND, BOOL&) {
+	// every bookmark by path and line; the next (or previous) after the caret's, round to the first (or last)
+	std::vector<std::pair<std::string, uint32_t>> all;
+	for (auto const& [path, lines] : m_Bookmarks)
+		for (auto line : lines)
+			all.emplace_back(path, line);
+	if (all.empty())
+		return 0;
+	auto view = ActiveView();
+	std::pair<std::string, uint32_t> here{ view ? view->Path() : std::string(), view ? static_cast<uint32_t>(view->CurrentLine()) : 0 };
+	auto it = all.end();
+	if (id == ID_BOOKMARK_NEXT) {
+		it = std::ranges::upper_bound(all, here);
+		if (it == all.end())
+			it = all.begin();
+	}
+	else {
+		it = std::ranges::lower_bound(all, here);
+		if (it == all.begin())
+			it = all.end();
+		--it;
+	}
+	NavigateTo(it->first, static_cast<int>(it->second), 0, 0);
+	SetStatusText(StatusMessage, std::format(L"Bookmark {} of {}: {}:{}", it - all.begin() + 1, all.size(), ToWide(it->first), it->second + 1).c_str());
+	return 0;
+}
+
+LRESULT CMainFrame::OnListBookmarks(WORD, WORD, HWND, BOOL&) {
+	StopSearch();
+	ShowResults(true);
+	m_BottomPane.ShowPage(0);
+	m_Results.Begin(L"Bookmarks");
+	std::vector<SearchHit> hits;
+	for (auto const& [path, lines] : m_Bookmarks) {
+		auto text = FileLines(path);
+		for (auto line : lines) {
+			SearchHit hit{ path, line, 0, 0 };
+			if (line < text.size())
+				hit.Text = std::string(text[line].substr(0, 512));
+			hits.push_back(std::move(hit));
+		}
+	}
+	auto count = hits.size();
+	m_Results.Add(std::move(hits));
+	m_Results.Finish();
+	m_Results.SetStatus(std::format(L"{} bookmark{}", count, count == 1 ? L"" : L"s"));
+	return 0;
+}
+
+LRESULT CMainFrame::OnClearBookmarks(WORD, WORD, HWND, BOOL&) {
+	if (m_Bookmarks.empty() || AtlMessageBox(m_hWnd, L"Remove every bookmark in this tree?", IDR_MAINFRAME, MB_ICONQUESTION | MB_YESNO) != IDYES)
+		return 0;
+	m_Bookmarks.clear();
+	for (int i = 0; i < m_Tabs.GetPageCount(); i++)
+		if (auto view = ViewAt(i))
+			ApplyBookmarks(view);
+	SaveBookmarks();
+	return 0;
 }

@@ -1,0 +1,84 @@
+#pragma once
+
+#include "CTypes.h"
+#include "SourceProvider.h"
+#include "SymbolDb.h"
+#include "Symbols.h"
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+//
+// Uses of a struct's member in code, and which struct's member each one is: x->member, x.member(...),
+// x->member = function; and designated initializers, struct foo obj = { .member = function }.
+//
+enum class MemberUseKind {
+	Access,         // read, or anything else
+	Call,           // x->member(...)
+	Store,          // x->member = value;
+	Initializer,    // .member = value in a struct's initializer
+};
+
+struct MemberUse {
+	MemberUseKind Kind{ MemberUseKind::Access };
+	std::string Member;
+	std::string Path;
+	uint32_t Line{ 0 }, Column{ 0 };        // the member's name, 0-based
+	std::vector<std::string> Chain;         // the root, the members, this one last (x->a->member); empty for an initializer
+	std::optional<TypeName> RootType;       // the root's type, when the function it's in declares it (a parameter or local)
+	std::string Struct;                     // an initializer's struct (its tag)
+	std::string Object;                     // an initializer's object, or the access as written ("x->a->member")
+	std::string Value;                      // what's stored (Store, Initializer) when it's a name: a function, usually
+	std::string Function;                   // the function or macro the use is in ("" at file scope)
+	SymbolKind FunctionKind{ SymbolKind::Function };
+	uint32_t FunctionLine{ 0 }, FunctionColumn{ 0 };
+	std::string Text;                       // the line
+	std::optional<DefinitionLocation> Target;   // the member's definition, once resolved (MemberResolver)
+};
+
+// The member's uses in a file; definitions are the file's (for the functions they're in)
+std::vector<MemberUse> FindMemberUsesInText(std::string_view text, std::string const& path, std::string_view member,
+	std::vector<SymbolDef> const& definitions);
+
+// Where a function is stored in a member: x->member = function; or .member = function in an initializer
+std::vector<MemberUse> FindFunctionStoresInText(std::string_view text, std::string const& path, std::string_view function,
+	std::vector<SymbolDef> const& definitions);
+
+//
+// Which struct's member a use is: the root's type (declared in the function, else a global's), then each member's type
+// along the chain, through the index. One thread; it reads the files it needs through its own reader.
+//
+class MemberResolver {
+public:
+	MemberResolver(SymbolDb& db, std::string version, std::vector<SourceFile> const& files,
+		std::unique_ptr<IContentReader> reader, std::string arch);
+
+	// the member's definition, nullopt when a type along the way isn't known
+	std::optional<DefinitionLocation> Resolve(MemberUse const& use);
+	std::optional<DefinitionLocation> ResolveChain(std::vector<std::string> const& chain, std::optional<TypeName> rootType);
+	std::optional<DefinitionLocation> MemberOf(TypeName const& type, std::string const& member);
+
+private:
+	struct FileText {
+		std::string Text;
+		std::vector<std::string_view> Lines;
+	};
+	std::vector<DefinitionLocation> const& Definitions(std::string const& name);
+	FileText const* File(std::string const& path);
+	std::vector<DefinitionLocation> const& Containers(TypeName const& type, int depth = 0);
+	std::optional<TypeName> GlobalType(std::string const& name);
+	std::string TextBeforeName(DefinitionLocation const& d);
+
+	SymbolDb& m_Db;
+	std::string m_Version, m_Arch;
+	std::unordered_map<std::string, SourceFile> m_Files;
+	std::unique_ptr<IContentReader> m_Reader;
+	std::unordered_map<std::string, std::vector<DefinitionLocation>> m_Definitions;
+	std::unordered_map<std::string, std::unique_ptr<FileText>> m_Texts;
+	std::unordered_map<std::string, std::vector<DefinitionLocation>> m_Containers;
+	std::unordered_map<std::string, std::optional<DefinitionLocation>> m_Members;
+	std::unordered_map<std::string, std::optional<TypeName>> m_Globals;
+};

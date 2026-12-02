@@ -58,5 +58,15 @@ struct MemberCall {
 };
 std::vector<MemberCall> FindMemberCalls(std::string_view body);
 
+// In blanked text, the access chain ending in the name at start: f->f_op->open is { f, f_op, open }, from f; nullopt when
+// no . or -> comes before the name, or what's before it isn't names (a call's result, a cast, an initializer's .member)
+struct AccessChain {
+	std::vector<std::string> Names;
+	size_t Start{ 0 };   // the root's offset
+};
+std::optional<AccessChain> AccessChainAt(std::string_view text, size_t start, size_t length);
+// whether . or -> comes before the name at start (blanked text)
+bool IsMemberAccess(std::string_view text, size_t start);
+
 // The functions (and function-like macros) a body calls, each once, in order of their first call
 std::vector<std::string> FindCallees(std::string_view body);

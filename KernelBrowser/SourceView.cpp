@@ -16,6 +16,7 @@ namespace {
 	constexpr int MarginLineNumbers = 1;
 	constexpr int MarginSpacer = 2;
 	constexpr int MarginFold = 3;
+	constexpr int MarkerBookmark = 1;       // in the spacer margin
 	constexpr int StyleBlame = 120;         // the blame margin's text, two shades for neighboring commits
 	constexpr int StyleBlameAlternate = 121;
 
@@ -177,7 +178,8 @@ LRESULT CSourceView::OnCreate(UINT, WPARAM, LPARAM, BOOL& bHandled) {
 	Sci(SCI_SETMARGINTYPEN, MarginLineNumbers, SC_MARGIN_NUMBER);
 	Sci(SCI_SETMARGINMASKN, MarginLineNumbers, 0);
 	Sci(SCI_SETMARGINTYPEN, MarginSpacer, SC_MARGIN_SYMBOL);
-	Sci(SCI_SETMARGINMASKN, MarginSpacer, 0);
+	Sci(SCI_SETMARGINMASKN, MarginSpacer, 1 << MarkerBookmark);
+	Sci(SCI_MARKERDEFINE, MarkerBookmark, SC_MARK_BOOKMARK);
 	Sci(SCI_SETMARGINWIDTHN, MarginSpacer, 4);
 	Sci(SCI_SETMARGINTYPEN, MarginFold, SC_MARGIN_SYMBOL);
 	Sci(SCI_SETMARGINMASKN, MarginFold, SC_MASK_FOLDERS);
@@ -302,6 +304,8 @@ void CSourceView::ApplyColors() {
 	Sci(SCI_STYLESETFORE, STYLE_LINENUMBER, p.LineNumber);
 	Sci(SCI_STYLESETBACK, STYLE_LINENUMBER, p.MarginBack);
 	Sci(SCI_SETMARGINBACKN, MarginSpacer, p.Back);
+	Sci(SCI_MARKERSETFORE, MarkerBookmark, RGB(0x3B, 0x8E, 0xEA));
+	Sci(SCI_MARKERSETBACK, MarkerBookmark, RGB(0x3B, 0x8E, 0xEA));
 	Sci(SCI_SETFOLDMARGINCOLOUR, 1, p.MarginBack);
 	Sci(SCI_SETFOLDMARGINHICOLOUR, 1, p.MarginBack);
 	for (int marker = SC_MARKNUM_FOLDEREND; marker <= SC_MARKNUM_FOLDEROPEN; marker++) {
@@ -639,6 +643,23 @@ std::optional<std::string> CSourceView::LocalDeclarationPrefix(Sci_Position word
 	auto from = std::max<Sci_Position>(0, *declaration - 400);
 	auto text = TextRange(from, *declaration);
 	return DeclarationPrefix(text, text.size());
+}
+
+void CSourceView::SetBookmarks(std::vector<uint32_t> const& lines) {
+	Sci(SCI_MARKERDELETEALL, MarkerBookmark);
+	for (auto line : lines)
+		Sci(SCI_MARKERADD, line, MarkerBookmark);
+	// the spacer widens to show them
+	auto dpi = static_cast<int>(::GetDpiForWindow(m_hWnd));
+	Sci(SCI_SETMARGINWIDTHN, MarginSpacer, lines.empty() ? 4 : ::MulDiv(14, dpi, 96));
+}
+
+std::optional<MemberAccess> CSourceView::MemberAccessAtCaret() const {
+	auto pos = Sci(SCI_GETCURRENTPOS);
+	auto start = Sci(SCI_WORDSTARTPOSITION, pos, 1);
+	if (start == Sci(SCI_WORDENDPOSITION, pos, 1) || HintBefore(start) != LookupHint::Member)
+		return std::nullopt;
+	return MemberAccessAt(start);
 }
 
 std::optional<MemberAccess> CSourceView::MemberAccessAt(Sci_Position memberStart) const {

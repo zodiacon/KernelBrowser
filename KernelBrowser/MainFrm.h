@@ -66,6 +66,22 @@ public:
 
 	// CCallTreeView::IHost (NavigateTo is IMainFrame's)
 	void RequestChildren(UINT_PTR request, CCallTreeView::Node const& node) override;
+	// File > Recent Repositories
+	LRESULT OnOpenRecent(WORD, WORD id, HWND, BOOL&);
+	LRESULT OnClearRecent(WORD, WORD, HWND, BOOL&);
+	void AddRecent(std::wstring const& location);
+	void UpdateRecentMenu();
+	// bookmarks, per tree: path -> lines
+	LRESULT OnToggleBookmark(WORD, WORD, HWND, BOOL&);
+	LRESULT OnNextBookmark(WORD, WORD id, HWND, BOOL&);
+	LRESULT OnListBookmarks(WORD, WORD, HWND, BOOL&);
+	LRESULT OnClearBookmarks(WORD, WORD, HWND, BOOL&);
+	void ApplyBookmarks(CSourceView* view) const;
+	void LoadBookmarks();
+	void SaveBookmarks() const;
+	std::move_only_function<void(std::vector<MemberUse>& uses, std::stop_token stop)> MemberUseResolver();
+	std::optional<DefinitionLocation> MemberAtCaret(CSourceView* view, std::string const& word, LookupHint hint);
+	void FindMemberReferences(DefinitionLocation const& target);
 	std::vector<CCallTreeView::Node> FindCallees(CCallTreeView::Node const& node) override;
 
 	BEGIN_MSG_MAP(CMainFrame)
@@ -97,6 +113,13 @@ public:
 		COMMAND_ID_HANDLER(ID_FILE_OPEN_SOURCE, OnOpenSource)
 		COMMAND_ID_HANDLER(ID_FILE_CLONE, OnClone)
 		COMMAND_ID_HANDLER(ID_FILE_CANCEL_CLONE, OnCancelClone)
+		COMMAND_RANGE_HANDLER(ID_FILE_RECENT_FIRST, ID_FILE_RECENT_LAST, OnOpenRecent)
+		COMMAND_ID_HANDLER(ID_FILE_RECENT_CLEAR, OnClearRecent)
+		COMMAND_ID_HANDLER(ID_BOOKMARK_TOGGLE, OnToggleBookmark)
+		COMMAND_ID_HANDLER(ID_BOOKMARK_NEXT, OnNextBookmark)
+		COMMAND_ID_HANDLER(ID_BOOKMARK_PREV, OnNextBookmark)
+		COMMAND_ID_HANDLER(ID_BOOKMARK_LIST, OnListBookmarks)
+		COMMAND_ID_HANDLER(ID_BOOKMARK_CLEAR, OnClearBookmarks)
 		COMMAND_ID_HANDLER(ID_APP_EXIT, OnExit)
 		COMMAND_ID_HANDLER(ID_GO_BACK, OnGoBack)
 		COMMAND_ID_HANDLER(ID_GO_FORWARD, OnGoForward)
@@ -153,9 +176,12 @@ private:
 	static constexpr UINT WM_SEARCH_DONE = WM_APP + 13;       // lParam: SearchStats*
 	static constexpr UINT WM_CALLERS_DONE = WM_APP + 14;      // wParam: the request, lParam: std::shared_ptr<CallerJob>*
 
+	// resolves member uses (which struct's member each is) on a job's thread
+	using MemberUseResolve = std::move_only_function<void(std::vector<MemberUse>& uses, std::stop_token stop)>;
 	struct CallerJob {
 		CCallTreeView::Node Node;     // whose children
-		CallersResult Result;
+		std::vector<CallerInfo> Callers;
+		std::vector<MemberUse> Uses;  // resolved: stores of the function, or the member's calls or stores
 	};
 	static constexpr UINT WM_BLAME_DONE = WM_APP + 15;        // lParam: BlameJob* (the frame deletes it)
 	static constexpr UINT WM_HISTORY_DONE = WM_APP + 16;      // wParam: the generation, lParam: std::vector<FileChange>*
@@ -389,6 +415,8 @@ private:
 	std::shared_ptr<CloneState> m_Clone;               // while a clone runs
 	std::jthread m_CloneThread;
 	CImageList m_PaletteImages;
+	std::vector<std::wstring> m_Recent;                         // repositories and folders opened, the last first
+	std::map<std::string, std::set<uint32_t>> m_Bookmarks;     // this tree's: path -> 0-based lines
 	CToolPanel m_ToolPanel;
 	CToolBarCtrl m_ToolBar;
 	std::vector<HBITMAP> m_MenuBitmaps;

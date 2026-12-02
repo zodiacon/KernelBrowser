@@ -44,6 +44,11 @@ BEGIN
         MENUITEM "&Clone Kernel Repository...",   ID_FILE_CLONE
         MENUITEM "Cancel Clo&ne",                  ID_FILE_CANCEL_CLONE
         MENUITEM SEPARATOR
+        POPUP "&Recent Repositories"
+        BEGIN
+            MENUITEM "(none)",                      ID_FILE_RECENT_FIRST, GRAYED
+        END
+        MENUITEM SEPARATOR
         MENUITEM "E&xit",                       ID_APP_EXIT
     END
     POPUP "&Edit"
@@ -68,6 +73,16 @@ BEGIN
         MENUITEM "Go to &Line...\tCtrl+G",      ID_GO_LINE
         MENUITEM SEPARATOR
         MENUITEM "&Locate in File Tree\tAlt+L", ID_GO_LOCATE_IN_TREE
+        MENUITEM SEPARATOR
+        POPUP "Boo&kmarks"
+        BEGIN
+            MENUITEM "&Toggle Bookmark\tCtrl+F2",    ID_BOOKMARK_TOGGLE
+            MENUITEM "&Next Bookmark\tF2",           ID_BOOKMARK_NEXT
+            MENUITEM "&Previous Bookmark\tShift+F2", ID_BOOKMARK_PREV
+            MENUITEM SEPARATOR
+            MENUITEM "&List Bookmarks",              ID_BOOKMARK_LIST
+            MENUITEM "&Clear Bookmarks...",          ID_BOOKMARK_CLEAR
+        END
     END
     POPUP "&Search"
     BEGIN
@@ -163,6 +178,9 @@ BEGIN
     VK_F8,          ID_SEARCH_PREV_RESULT,  VIRTKEY, SHIFT, NOINVERT
     "L",            ID_GO_LOCATE_IN_TREE,   VIRTKEY, ALT, NOINVERT
     VK_F5,          ID_INDEX_START,         VIRTKEY, NOINVERT
+    VK_F2,          ID_BOOKMARK_TOGGLE,     VIRTKEY, CONTROL, NOINVERT
+    VK_F2,          ID_BOOKMARK_NEXT,       VIRTKEY, NOINVERT
+    VK_F2,          ID_BOOKMARK_PREV,       VIRTKEY, SHIFT, NOINVERT
     "W",            ID_WINDOW_CLOSE_TAB,    VIRTKEY, CONTROL, NOINVERT
     VK_F4,          ID_WINDOW_CLOSE_TAB,    VIRTKEY, CONTROL, NOINVERT
 END

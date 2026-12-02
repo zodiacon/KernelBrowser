@@ -240,23 +240,73 @@ std::vector<CallSite> FindCallSites(std::string_view source, std::string_view na
 	return sites;
 }
 
-std::vector<MemberCall> FindMemberCalls(std::string_view source) {
-	std::vector<MemberCall> calls;
-	auto blanked = BlankCommentsAndStrings(source);
-	std::string_view text = blanked;
-	auto skipBack = [&](size_t p) {   // the index after the last non-space before p
+namespace {
+	size_t SkipSpaceBack(std::string_view text, size_t p) {   // the index after the last non-space before p
 		while (p > 0 && (text[p - 1] == ' ' || text[p - 1] == '\t' || text[p - 1] == '\r' || text[p - 1] == '\n'))
 			p--;
 		return p;
-	};
+	}
+
 	// the operator ending at p (exclusive): . or ->; 0 for none
-	auto operatorBefore = [&](size_t p) -> size_t {
+	size_t OperatorBefore(std::string_view text, size_t p) {
 		if (p > 0 && text[p - 1] == '.')
 			return 1;
 		if (p > 1 && text[p - 1] == '>' && text[p - 2] == '-')
 			return 2;
 		return 0;
-	};
+	}
+}
+
+bool IsMemberAccess(std::string_view text, size_t start) {
+	return OperatorBefore(text, SkipSpaceBack(text, start)) != 0;
+}
+
+std::optional<AccessChain> AccessChainAt(std::string_view text, size_t start, size_t length) {
+	auto p = SkipSpaceBack(text, start);
+	auto op = OperatorBefore(text, p);
+	if (!op)
+		return std::nullopt;
+	// back through the chain: names joined by . and ->, an index ([...]) skipped
+	AccessChain result{ { std::string(text.substr(start, length)) }, start };
+	p -= op;
+	while (true) {
+		p = SkipSpaceBack(text, p);
+		while (p > 0 && text[p - 1] == ']') {
+			int depth = 0;
+			size_t q = p;
+			while (q > 0) {
+				q--;
+				if (text[q] == ']')
+					depth++;
+				else if (text[q] == '[' && --depth == 0)
+					break;
+			}
+			p = SkipSpaceBack(text, q);
+		}
+		auto end = p;
+		while (p > 0 && IsIdentChar(text[p - 1]))
+			p--;
+		if (p == end || !IsIdentStart(text[p]))
+			return std::nullopt;   // a call's result, a cast, a parenthesized expression, an initializer's .member
+		result.Names.emplace_back(text.substr(p, end - p));
+		auto before = SkipSpaceBack(text, p);
+		auto nextOp = OperatorBefore(text, before);
+		if (!nextOp) {
+			if (IsCKeyword(result.Names.back()))
+				return std::nullopt;
+			result.Start = p;
+			break;
+		}
+		p = before - nextOp;
+	}
+	std::ranges::reverse(result.Names);
+	return result;
+}
+
+std::vector<MemberCall> FindMemberCalls(std::string_view source) {
+	std::vector<MemberCall> calls;
+	auto blanked = BlankCommentsAndStrings(source);
+	std::string_view text = blanked;
 	for (size_t i = 0; i < text.size();) {
 		if (!IsIdentStart(text[i]) || (i > 0 && IsIdentChar(text[i - 1]))) {
 			i++;
@@ -268,50 +318,11 @@ std::vector<MemberCall> FindMemberCalls(std::string_view source) {
 		auto next = text.find_first_not_of(" \t\r\n", i);
 		if (next == std::string_view::npos || text[next] != '(')
 			continue;
-		auto p = skipBack(start);
-		auto op = operatorBefore(p);
-		if (!op)
-			continue;
-		// back through the chain: names joined by . and ->, an index ([...]) skipped
-		std::vector<std::string> chain{ std::string(text.substr(start, i - start)) };
-		bool complete = false;
-		p -= op;
-		while (true) {
-			p = skipBack(p);
-			while (p > 0 && text[p - 1] == ']') {
-				int depth = 0;
-				size_t q = p;
-				while (q > 0) {
-					q--;
-					if (text[q] == ']')
-						depth++;
-					else if (text[q] == '[' && --depth == 0)
-						break;
-				}
-				p = skipBack(q);
-			}
-			auto end = p;
-			while (p > 0 && IsIdentChar(text[p - 1]))
-				p--;
-			if (p == end || !IsIdentStart(text[p]))
-				break;   // a call's result, a cast, a parenthesized expression
-			chain.emplace_back(text.substr(p, end - p));
-			auto before = skipBack(p);
-			auto nextOp = operatorBefore(before);
-			if (!nextOp) {
-				complete = !IsCKeyword(chain.back());
-				break;
-			}
-			p = before - nextOp;
-		}
-		if (!complete || chain.size() < 2)
-			continue;
-		std::ranges::reverse(chain);
-		calls.push_back({ start, std::move(chain) });
+		if (auto chain = AccessChainAt(text, start, i - start))
+			calls.push_back({ start, std::move(chain->Names) });
 	}
 	return calls;
 }
-
 std::vector<std::string> FindCallees(std::string_view body) {
 	auto blanked = BlankCommentsAndStrings(body);
 	std::string_view text = blanked;

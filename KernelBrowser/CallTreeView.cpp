@@ -13,17 +13,19 @@ HWND CCallTreeView::Create(HWND parent, HFONT font, IHost* host) {
 }
 
 std::wstring CCallTreeView::NodeText(Node const& node) {
+	auto uncertain = node.Uncertain ? L"  (type not known)" : L"";
 	if (node.Pointer) {
 		auto where = std::format(L"{}:{}", ToWide(node.Path), (node.HasSite ? node.SiteLine : node.Line) + 1);
+		auto structName = node.Struct.empty() ? std::wstring(L"?") : ToWide(node.Struct);
 		if (node.Callers)
-			return std::format(L"through .{} of struct {} ({})    {}", ToWide(node.Member), ToWide(node.Struct), ToWide(node.Object), where);
-		return std::format(L"->{}()  through struct {}    {}", ToWide(node.Member), ToWide(node.Struct), where);
+			return std::format(L"through .{} of struct {} ({})    {}{}", ToWide(node.Member), structName, ToWide(node.Object), where, uncertain);
+		return std::format(L"->{}()  through struct {}    {}{}", ToWide(node.Member), structName, where, uncertain);
 	}
 	auto name = ToWide(node.Name) + (node.Kind == SymbolKind::Function || node.Kind == SymbolKind::Declaration ? L"()" : L"");
 	auto where = node.HasSite ? std::format(L"{}:{}", ToWide(node.Path), node.SiteLine + 1) : std::format(L"{}:{}", ToWide(node.Path), node.Line + 1);
 	auto calls = node.Calls > 1 ? std::format(L"  ({} calls)", node.Calls) : std::wstring();
 	auto kind = node.Kind == SymbolKind::Macro ? L"  macro" : L"";
-	return std::format(L"{}    {}{}{}", name, where, calls, kind);
+	return std::format(L"{}    {}{}{}{}", name, where, calls, kind, uncertain);
 }
 
 void CCallTreeView::Clear() {

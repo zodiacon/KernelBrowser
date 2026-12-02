@@ -85,13 +85,21 @@
 #define ID_SEARCH_EXPORT                32813
 #define ID_FILE_CLONE                   32814
 #define ID_FILE_CANCEL_CLONE            32815
+#define ID_BOOKMARK_TOGGLE              32816
+#define ID_BOOKMARK_NEXT                32817
+#define ID_BOOKMARK_PREV                32818
+#define ID_BOOKMARK_LIST                32819
+#define ID_BOOKMARK_CLEAR               32820
+#define ID_FILE_RECENT_FIRST            32821
+#define ID_FILE_RECENT_LAST             32830
+#define ID_FILE_RECENT_CLEAR            32831
 
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        219
-#define _APS_NEXT_COMMAND_VALUE         32816
+#define _APS_NEXT_COMMAND_VALUE         32832
 #define _APS_NEXT_CONTROL_VALUE         1016
 #define _APS_NEXT_SYMED_VALUE           101
 #endif

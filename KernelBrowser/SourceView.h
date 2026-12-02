@@ -49,6 +49,8 @@ public:
 	};
 	void SetBlame(std::vector<BlameMark> marks);
 	bool HasBlame() const noexcept { return !m_Blame.empty(); }
+	// bookmarks: a mark in the margin on each of these (0-based) lines
+	void SetBookmarks(std::vector<uint32_t> const& lines);
 	// a call tip at the start of a line (a commit's message)
 	void ShowTipAtLine(int line, std::string const& text);
 
@@ -57,6 +59,8 @@ public:
 
 	// p->a.b with b at memberStart; nullopt if what's before the members isn't a name or a call
 	std::optional<MemberAccess> MemberAccessAt(Sci_Position memberStart) const;
+	// the same for the word at the caret, when it follows -> or .
+	std::optional<MemberAccess> MemberAccessAtCaret() const;
 	// a parameter's or local's declaration up to its name ("struct task_struct *"), if word at wordStart is one
 	std::optional<std::string> LocalDeclarationPrefix(Sci_Position wordStart, std::string const& word) const;
 

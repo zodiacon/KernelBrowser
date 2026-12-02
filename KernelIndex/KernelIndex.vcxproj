@@ -84,6 +84,7 @@
     <ClCompile Include="Kconfig.cpp" />
     <ClCompile Include="KernelConfig.cpp" />
     <ClCompile Include="KernelMacros.cpp" />
+    <ClCompile Include="MemberUses.cpp" />
     <ClCompile Include="Resolver.cpp" />
     <ClCompile Include="Rst.cpp" />
     <ClCompile Include="SourceProvider.cpp" />
@@ -107,6 +108,7 @@
     <ClInclude Include="Kconfig.h" />
     <ClInclude Include="KernelConfig.h" />
     <ClInclude Include="KernelMacros.h" />
+    <ClInclude Include="MemberUses.h" />
     <ClInclude Include="Resolver.h" />
     <ClInclude Include="Rst.h" />
     <ClInclude Include="SourceProvider.h" />
