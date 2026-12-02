@@ -16,6 +16,7 @@ enum class SymbolKind : uint8_t {
 	Variable,           // a file-scope variable definition (including DEFINE_MUTEX(x) and friends)
 	Member,             // a struct/union field; Scope is the struct's name
 	Config,             // a Kconfig symbol (config FOO / menuconfig FOO), named CONFIG_FOO as the C code sees it
+	Heading,            // a section of a document (.rst): Column is its level; not indexed
 };
 
 std::string_view SymbolKindName(SymbolKind kind) noexcept;
@@ -33,7 +34,7 @@ struct SymbolDef {
 };
 
 enum class SourceLanguage : uint8_t {
-	Unknown, C, Asm, Kconfig, Makefile, DeviceTree, Rust, Text,
+	Unknown, C, Asm, Kconfig, Makefile, DeviceTree, Rust, Text, Rst,
 };
 
 SourceLanguage LanguageFromPath(std::string_view path) noexcept;

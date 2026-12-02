@@ -5,6 +5,7 @@
 #include <CodeText.h>
 #include <Kconfig.h>
 #include <KernelConfig.h>
+#include <Rst.h>
 
 namespace {
 	constexpr int IndicatorLink = 8;        // the underline
@@ -246,8 +247,8 @@ LRESULT CSourceView::OnCreate(UINT, WPARAM, LPARAM, BOOL& bHandled) {
 void CSourceView::ApplyColors() {
 	auto const& p = WTLHelper::IsDarkMode() ? Dark : Light;
 
-	Sci(SCI_STYLESETFONT, STYLE_DEFAULT, reinterpret_cast<sptr_t>("Cascadia Mono"));
-	Sci(SCI_STYLESETSIZEFRACTIONAL, STYLE_DEFAULT, 1050);
+	Sci(SCI_STYLESETFONT, STYLE_DEFAULT, reinterpret_cast<sptr_t>(s_CodeFontFace.c_str()));
+	Sci(SCI_STYLESETSIZEFRACTIONAL, STYLE_DEFAULT, s_CodeFontSize * 10);   // hundredths of a point
 	Sci(SCI_STYLESETFORE, STYLE_DEFAULT, p.Fore);
 	Sci(SCI_STYLESETBACK, STYLE_DEFAULT, p.Back);
 	Sci(SCI_STYLECLEARALL);
@@ -306,12 +307,26 @@ void CSourceView::ApplyColors() {
 			style(SCE_RUST_MACRO, p.Preprocessor);
 			style(SCE_RUST_LIFETIME, p.Annotation);
 			break;
+		case SourceLanguage::Rst:
+			// the styles are RstStyle's values (StyleRst, applied in SetText)
+			style(static_cast<int>(RstStyle::Heading), p.Keyword, true);
+			style(static_cast<int>(RstStyle::Adornment), p.Comment);
+			style(static_cast<int>(RstStyle::Directive), p.Preprocessor);
+			style(static_cast<int>(RstStyle::Comment), p.Comment, false, true);
+			style(static_cast<int>(RstStyle::Role), p.Annotation);
+			style(static_cast<int>(RstStyle::RoleTarget), p.Type);
+			style(static_cast<int>(RstStyle::Literal), p.String);
+			style(static_cast<int>(RstStyle::Emphasis), p.Fore, false, true);
+			style(static_cast<int>(RstStyle::Strong), p.Fore, true);
+			style(static_cast<int>(RstStyle::Link), p.Link);
+			style(static_cast<int>(RstStyle::Field), p.Number);
+			break;
 		default:
 			break;
 	}
 	Sci(SCI_STYLESETFORE, STYLE_CALLTIP, p.CallTipFore);
 	Sci(SCI_STYLESETBACK, STYLE_CALLTIP, p.CallTipBack);
-	Sci(SCI_STYLESETSIZEFRACTIONAL, STYLE_CALLTIP, 950);
+	Sci(SCI_STYLESETSIZEFRACTIONAL, STYLE_CALLTIP, std::max(600, s_CodeFontSize * 10 - 100));
 	Sci(SCI_INDICSETFORE, IndicatorFind, p.FindMatch);
 	Sci(SCI_INDICSETFORE, IndicatorInactive, p.Inactive);
 
@@ -333,6 +348,22 @@ void CSourceView::ApplyColors() {
 	Sci(SCI_INDICSETFORE, IndicatorLinkText, p.Link);
 
 	UpdateLineNumberMargin();
+}
+
+void CSourceView::SetCodeFont(std::string face, int tenths) {
+	s_CodeFontFace = face.empty() ? DefaultCodeFont : std::move(face);
+	s_CodeFontSize = std::clamp(tenths, 60, 400);
+}
+
+void CSourceView::RefreshStyles() {
+	ApplyColors();
+}
+
+void CSourceView::SetUIFont(HFONT font) {
+	if (m_FindBar.IsWindow()) {
+		m_FindBar.SetFont(font);
+		UpdateLayout();
+	}
 }
 
 void CSourceView::UpdateLineNumberMargin() {
@@ -364,6 +395,13 @@ void CSourceView::SetText(std::string const& text) {
 	}
 	else if (m_Language == SourceLanguage::Kconfig) {
 		m_Definitions = ParseKconfig(text);
+	}
+	else if (m_Language == SourceLanguage::Rst) {
+		// no lexer: the styles are set once (the text doesn't change), and the sections are the outline
+		auto styles = StyleRst(text);
+		Sci(SCI_STARTSTYLING, 0);
+		Sci(SCI_SETSTYLINGEX, styles.size(), reinterpret_cast<sptr_t>(styles.data()));
+		m_Definitions = RstHeadings(text);
 	}
 	std::ranges::stable_sort(m_Definitions, [](auto const& a, auto const& b) {
 		return std::tie(a.Line, a.Column) < std::tie(b.Line, b.Column);
@@ -466,6 +504,8 @@ CSourceView::Link CSourceView::FindLinkAt(Sci_Position pos) const {
 		return FindMakefileLink(pos);
 	if (m_Language == SourceLanguage::Kconfig)
 		return FindKconfigLink(pos);
+	if (m_Language == SourceLanguage::Rst)
+		return FindRstLink(pos);
 	if (!IsCLike())
 		return {};
 
@@ -535,6 +575,35 @@ std::optional<Sci_Position> CSourceView::FindLocalDeclaration(Sci_Position wordS
 			found = from + static_cast<Sci_Position>(i);
 	}
 	return found;
+}
+
+CSourceView::Link CSourceView::FindRstLink(Sci_Position pos) const {
+	auto line = Sci(SCI_LINEFROMPOSITION, pos);
+	auto lineStart = Sci(SCI_POSITIONFROMLINE, line);
+	auto text = TextRange(lineStart, Sci(SCI_GETLINEENDPOSITION, line));
+	auto reference = RstReferenceAt(text, static_cast<size_t>(pos - lineStart));
+	if (!reference)
+		return {};
+	Link link{ LinkKind::None, lineStart + static_cast<Sci_Position>(reference->Start), lineStart + static_cast<Sci_Position>(reference->End),
+		false, reference->Target };
+	switch (reference->Type) {
+		case RstReference::Kind::Symbol:
+		case RstReference::Kind::Tag:
+			// only what the index has a definition of
+			if (!Frame()->HasDefinition(reference->Target))
+				return {};
+			link.Kind = LinkKind::Identifier;
+			link.Hint = reference->Type == RstReference::Kind::Tag ? LookupHint::Tag : LookupHint::None;
+			break;
+		case RstReference::Kind::Path:
+			link.Kind = LinkKind::Path;
+			break;
+		case RstReference::Kind::Document:
+			link.Kind = LinkKind::Path;
+			link.Target = "doc:" + reference->Target;   // relative to this file (or to Documentation/ with a leading /)
+			break;
+	}
+	return link;
 }
 
 std::optional<std::string> CSourceView::LocalDeclarationPrefix(Sci_Position wordStart, std::string const& word) const {
@@ -771,7 +840,7 @@ void CSourceView::FollowLink(Link link) {
 				}
 			}
 			Frame()->GoToDefinition(this, link.Target.empty() ? text : link.Target,
-				IsCLike() ? HintBefore(link.Start) : LookupHint::None);
+				IsCLike() ? HintBefore(link.Start) : link.Hint);
 			break;
 		default:
 			break;
@@ -936,11 +1005,12 @@ bool CSourceView::ShowSymbolTip(Sci_Position pos) {
 		query = word;
 		hint = HintBefore(start);
 	}
-	else if (m_Language == SourceLanguage::Kconfig) {
-		auto link = FindKconfigLink(pos);
+	else if (m_Language == SourceLanguage::Kconfig || m_Language == SourceLanguage::Rst) {
+		auto link = FindLinkAt(pos);
 		if (link.Kind != LinkKind::Identifier)
 			return false;
 		query = link.Target;
+		hint = link.Hint;
 	}
 	else if (m_Language == SourceLanguage::Makefile && word.starts_with("CONFIG_")) {
 		query = word;
@@ -970,7 +1040,7 @@ bool CSourceView::IsFindVisible() const {
 
 void CSourceView::ShowFind() {
 	if (!m_FindBar.IsWindow()) {
-		m_FindBar.Create(m_hWnd, this);
+		m_FindBar.Create(m_hWnd, this, Frame()->UIFont());
 		m_hWndToolBar = m_FindBar;
 		WTLHelper::ApplyMode(m_FindBar);   // its buttons in the current mode's colors
 	}

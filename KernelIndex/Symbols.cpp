@@ -14,6 +14,7 @@ std::string_view SymbolKindName(SymbolKind kind) noexcept {
 		case SymbolKind::Variable: return "variable";
 		case SymbolKind::Member: return "member";
 		case SymbolKind::Config: return "config";
+		case SymbolKind::Heading: return "heading";
 	}
 	return "?";
 }
@@ -46,7 +47,9 @@ SourceLanguage LanguageFromPath(std::string_view path) noexcept {
 		return SourceLanguage::DeviceTree;
 	if (ext == "rs")
 		return SourceLanguage::Rust;
-	if (ext == "rst" || ext == "txt")
+	if (ext == "rst")
+		return SourceLanguage::Rst;
+	if (ext == "txt")
 		return SourceLanguage::Text;
 	return SourceLanguage::Unknown;
 }

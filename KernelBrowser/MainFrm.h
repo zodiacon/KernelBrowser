@@ -50,6 +50,7 @@ public:
 	void GoToDefinition(CSourceView* view, std::string const& word, LookupHint hint) override;
 	void OpenInclude(CSourceView* view, std::string const& include, bool system) override;
 	void SetStatusText(int pane, PCWSTR text) override;
+	HFONT UIFont() const override { return m_UIFont.m_hFont; }
 	void OpenRelatedPath(CSourceView* view, std::string const& target) override;
 	std::string DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint) override;
 	void CaretLineChanged(CSourceView* view, int line) override;
@@ -95,6 +96,9 @@ public:
 		COMMAND_ID_HANDLER(ID_SEARCH_CANCEL, OnSearchCancel)
 		COMMAND_ID_HANDLER(ID_VIEW_RESULTS, OnViewResults)
 		COMMAND_ID_HANDLER(ID_VIEW_OUTLINE, OnViewOutline)
+		COMMAND_ID_HANDLER(ID_OPTIONS_CODE_FONT, OnCodeFont)
+		COMMAND_ID_HANDLER(ID_OPTIONS_UI_FONT, OnInterfaceFont)
+		COMMAND_ID_HANDLER(ID_OPTIONS_RESET_FONTS, OnResetFonts)
 		COMMAND_ID_HANDLER(ID_GO_QUICK_INFO, OnQuickInfo)
 		COMMAND_ID_HANDLER(ID_GO_CALL_HIERARCHY, OnCallHierarchy)
 		COMMAND_ID_HANDLER(ID_VIEW_LOAD_CONFIG, OnLoadConfig)
@@ -165,6 +169,13 @@ private:
 	LRESULT OnViewResults(WORD, WORD, HWND, BOOL&);
 	LRESULT OnShowPalette(WORD, WORD, HWND, BOOL&);
 	LRESULT OnViewOutline(WORD, WORD, HWND, BOOL&);
+	LRESULT OnCodeFont(WORD, WORD, HWND, BOOL&);
+	LRESULT OnInterfaceFont(WORD, WORD, HWND, BOOL&);
+	LRESULT OnResetFonts(WORD, WORD, HWND, BOOL&);
+	// the interface font: the message font, or the face and size chosen; ApplyUIFont gives it to every window
+	LOGFONTW UIFontSpec() const;
+	void ApplyUIFont();
+	void RefreshCodeFont();
 	LRESULT OnQuickInfo(WORD, WORD, HWND, BOOL&);
 	LRESULT OnCallHierarchy(WORD, WORD, HWND, BOOL&);
 	LRESULT OnCallersDone(UINT, WPARAM, LPARAM, BOOL&);
@@ -296,4 +307,6 @@ private:
 	CToolBarCtrl m_ToolBar;
 	std::vector<HBITMAP> m_MenuBitmaps;
 	CFont m_UIFont;
+	std::wstring m_UIFontFace;      // empty: the system's message font
+	int m_UIFontSize{ 0 };          // tenths of a point
 };

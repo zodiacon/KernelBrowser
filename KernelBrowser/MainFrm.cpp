@@ -130,9 +130,8 @@ BOOL CMainFrame::OnIdle() {
 LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 	LoadSettings();
 
-	NONCLIENTMETRICSW metrics{ sizeof(metrics) };
-	::SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, ::GetDpiForWindow(m_hWnd));
-	m_UIFont.CreateFontIndirect(&metrics.lfMessageFont);
+	auto uiFont = UIFontSpec();
+	m_UIFont.CreateFontIndirect(&uiFont);
 	auto scale = [&](int value) { return ::MulDiv(value, ::GetDpiForWindow(m_hWnd), 96); };
 
 	// the tool bar, then the version and architecture pickers, in a rebar
@@ -167,9 +166,10 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 	m_Outline.Create(m_LeftSplitter, m_UIFont, [this](SymbolDef const& def, bool focusEditor) {
 		if (auto view = ActiveView()) {
 			auto length = def.Kind == SymbolKind::Config && def.Name.starts_with("CONFIG_") ? def.Name.size() - 7 : def.Name.size();
+			auto column = def.Kind == SymbolKind::Heading ? 0u : def.Column;   // a heading's Column is its level
 			if (focusEditor)
 				PushHistory();
-			view->GoTo(static_cast<int>(def.Line), static_cast<int>(def.Column), static_cast<int>(length));
+			view->GoTo(static_cast<int>(def.Line), static_cast<int>(column), static_cast<int>(length));
 			if (focusEditor)
 				view->SetFocus();
 		}
@@ -196,6 +196,7 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 	CReBarCtrl(m_hWndToolBar).MinimizeBand(0);   // the spare width goes to the pickers' band, not the tool bar's
 	m_Splitter.SetSplitterPos(scale(300));
 	CreatePalette();
+	ApplyUIFont();      // the file tree, tabs and status bar too, which have the system's fonts until now
 
 	auto loop = _Module.GetMessageLoop();
 	loop->AddMessageFilter(this);
@@ -812,6 +813,109 @@ LRESULT CMainFrame::OnViewOutline(WORD, WORD, HWND, BOOL&) {
 	return 0;
 }
 
+//
+// Fonts: the code's (the editors') and the interface's (everything else)
+//
+
+LOGFONTW CMainFrame::UIFontSpec() const {
+	auto dpi = ::GetDpiForWindow(m_hWnd);
+	NONCLIENTMETRICSW metrics{ sizeof(metrics) };
+	::SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi);
+	auto font = metrics.lfMessageFont;
+	if (!m_UIFontFace.empty() && m_UIFontSize > 0) {
+		wcsncpy_s(font.lfFaceName, m_UIFontFace.c_str(), _TRUNCATE);
+		font.lfHeight = -::MulDiv(m_UIFontSize, static_cast<int>(dpi), 720);
+		font.lfWidth = 0;
+		font.lfWeight = FW_NORMAL;
+		font.lfItalic = FALSE;
+	}
+	return font;
+}
+
+void CMainFrame::ApplyUIFont() {
+	auto spec = UIFontSpec();
+	CFont font;
+	if (!font.CreateFontIndirect(&spec))
+		return;
+	// every window showing text gets the new font before the old one goes
+	m_FileTree.Tree().SetFont(font);
+	m_Outline.SetFont(font);
+	m_Results.SetFont(font);
+	m_CallTree.SetFont(font);
+	m_BottomPane.SetFont(font);
+	m_Tabs.SetFont(font);
+	m_ToolPanel.SetFont(font);
+	::SendMessage(m_hWndStatusBar, WM_SETFONT, reinterpret_cast<WPARAM>(font.m_hFont), TRUE);
+	if (m_Palette.IsWindow())
+		m_Palette.Palette().SetFont(font);
+	for (int i = 0; i < m_Tabs.GetPageCount(); i++)
+		static_cast<CSourceView*>(m_Tabs.GetPageData(i))->SetUIFont(font);
+
+	// the pickers' band follows the panel's new size
+	CReBarCtrl rebar(m_hWndToolBar);
+	REBARBANDINFOW band{ sizeof(band) };
+	band.fMask = RBBIM_CHILDSIZE;
+	rebar.GetBandInfo(1, &band);
+	CRect panel;
+	m_ToolPanel.GetWindowRect(&panel);
+	band.cyMinChild = panel.Height();
+	band.cxMinChild = panel.Width();
+	rebar.SetBandInfo(1, &band);
+
+	auto old = m_UIFont.Detach();
+	m_UIFont.Attach(font.Detach());
+	if (old)
+		::DeleteObject(old);
+	UpdateLayout();
+	UpdateStatusParts();
+}
+
+void CMainFrame::RefreshCodeFont() {
+	for (int i = 0; i < m_Tabs.GetPageCount(); i++)
+		static_cast<CSourceView*>(m_Tabs.GetPageData(i))->RefreshStyles();
+}
+
+LRESULT CMainFrame::OnCodeFont(WORD, WORD, HWND, BOOL&) {
+	LOGFONTW font{};
+	wcsncpy_s(font.lfFaceName, ToWide(CSourceView::CodeFontFace()).c_str(), _TRUNCATE);
+	font.lfHeight = -::MulDiv(CSourceView::CodeFontSize(), static_cast<int>(::GetDpiForWindow(m_hWnd)), 720);
+	font.lfCharSet = DEFAULT_CHARSET;
+	font.lfPitchAndFamily = FIXED_PITCH | FF_MODERN;
+	font.lfWeight = FW_NORMAL;
+	// monospaced fonts only: the code is laid out in columns
+	CFontDialog dlg(&font, CF_SCREENFONTS | CF_FIXEDPITCHONLY | CF_INITTOLOGFONTSTRUCT | CF_NOVERTFONTS | CF_NOSCRIPTSEL, nullptr, m_hWnd);
+	auto ok = WTLHelper::InvokeFontDialog(dlg, m_hWnd);
+	if (!ok)
+		return 0;
+	CSourceView::SetCodeFont(ToUtf8(dlg.GetFaceName()), dlg.GetSize());
+	RefreshCodeFont();
+	SaveSettings();
+	return 0;
+}
+
+LRESULT CMainFrame::OnInterfaceFont(WORD, WORD, HWND, BOOL&) {
+	auto font = UIFontSpec();
+	CFontDialog dlg(&font, CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT | CF_NOVERTFONTS | CF_NOSCRIPTSEL, nullptr, m_hWnd);
+	auto ok = WTLHelper::InvokeFontDialog(dlg, m_hWnd);
+	if (!ok)
+		return 0;
+	m_UIFontFace = dlg.GetFaceName();
+	m_UIFontSize = dlg.GetSize();
+	ApplyUIFont();
+	SaveSettings();
+	return 0;
+}
+
+LRESULT CMainFrame::OnResetFonts(WORD, WORD, HWND, BOOL&) {
+	CSourceView::SetCodeFont(CSourceView::DefaultCodeFont, CSourceView::DefaultCodeFontSize);
+	RefreshCodeFont();
+	m_UIFontFace.clear();
+	m_UIFontSize = 0;
+	ApplyUIFont();
+	SaveSettings();
+	return 0;
+}
+
 LRESULT CMainFrame::OnQuickInfo(WORD, WORD, HWND, BOOL&) {
 	if (auto view = ActiveView())
 		view->ShowQuickInfo();
@@ -847,6 +951,20 @@ void CMainFrame::OpenRelatedPath(CSourceView* view, std::string const& target) {
 			for (auto ext : { ".c", ".S", ".rs", ".s" })
 				candidates.push_back(join(stem + ext));
 			// a composite object: foo-y += a.o b.o, defined in this Makefile; its parts are the links there
+		}
+	}
+	else if (view->Language() == SourceLanguage::Rst) {
+		if (target.starts_with("doc:")) {
+			// :doc:`x` (and .. include:: x): relative to this file, or to Documentation/ with a leading /; .rst implied
+			auto doc = target.substr(4);
+			auto path = doc.starts_with('/') ? "Documentation" + doc : dir + "/" + doc;
+			auto slash = path.find_last_of('/');
+			if (path.find('.', slash == std::string::npos ? 0 : slash) == std::string::npos)
+				path += ".rst";
+			candidates.push_back(NormalizePath(path));
+		}
+		else {
+			candidates.push_back(NormalizePath(target));   // kernel-doc:: and paths in the text: from the top
 		}
 	}
 	else {
@@ -1764,6 +1882,16 @@ void CMainFrame::LoadSettings() {
 		m_PreferredArch = ToUtf8(arch);
 	m_PaletteRecent = read(L"PaletteRecent");
 	m_ConfigPath = read(L"ConfigFile");
+	m_UIFontFace = read(L"UIFontFace");
+	{
+		DWORD size = 0;
+		if (key.QueryDWORDValue(L"UIFontSize", size) == ERROR_SUCCESS)
+			m_UIFontSize = static_cast<int>(size);
+		auto codeFace = read(L"CodeFontFace");
+		DWORD codeSize = 0;
+		if (!codeFace.empty() && key.QueryDWORDValue(L"CodeFontSize", codeSize) == ERROR_SUCCESS)
+			CSourceView::SetCodeFont(ToUtf8(codeFace), static_cast<int>(codeSize));
+	}
 	m_ConfigLocation = read(L"ConfigLocation");
 	m_SessionLocation = read(L"SessionLocation");
 	{
@@ -1813,6 +1941,10 @@ void CMainFrame::SaveSettings() const {
 	key.SetDWORDValue(L"DarkMode", WTLHelper::IsDarkMode() ? 1 : 0);
 	key.SetStringValue(L"PaletteRecent", m_PaletteRecent.c_str());
 	key.SetStringValue(L"ConfigFile", m_ConfigPath.c_str());
+	key.SetStringValue(L"UIFontFace", m_UIFontFace.c_str());
+	key.SetDWORDValue(L"UIFontSize", static_cast<DWORD>(m_UIFontSize));
+	key.SetStringValue(L"CodeFontFace", ToWide(CSourceView::CodeFontFace()).c_str());
+	key.SetDWORDValue(L"CodeFontSize", static_cast<DWORD>(CSourceView::CodeFontSize()));
 	key.SetStringValue(L"ConfigLocation", m_ConfigLocation.c_str());
 	key.SetStringValue(L"SessionLocation", m_SessionLocation.c_str());
 	key.SetStringValue(L"Session", m_Session.c_str());

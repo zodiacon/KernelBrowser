@@ -38,6 +38,8 @@ struct IMainFrame {
 	// the hover's text for a definition already chosen
 	virtual std::string DescribeDefinition(DefinitionLocation const& definition, size_t others) = 0;
 	virtual void SetStatusText(int pane, PCWSTR text) = 0;
+	// the font for everything but the code (the find bar's)
+	virtual HFONT UIFont() const = 0;
 };
 
 enum StatusPane {

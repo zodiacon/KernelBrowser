@@ -1,0 +1,87 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Manifest Include="res\KernelBrowser.manifest" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="CallTreeView.cpp" />
+    <ClCompile Include="FileTree.cpp" />
+    <ClCompile Include="KernelBrowser.cpp" />
+    <ClCompile Include="MainFrm.cpp" />
+    <ClCompile Include="OutlineView.cpp" />
+    <ClCompile Include="ResultsView.cpp" />
+    <ClCompile Include="SourceView.cpp" />
+    <ClCompile Include="pch.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="AboutDlg.h" />
+    <ClInclude Include="BottomPane.h" />
+    <ClInclude Include="CallTreeView.h" />
+    <ClInclude Include="FileTree.h" />
+    <ClInclude Include="FindBar.h" />
+    <ClInclude Include="FindInFilesDlg.h" />
+    <ClInclude Include="Interfaces.h" />
+    <ClInclude Include="MainFrm.h" />
+    <ClInclude Include="OutlineView.h" />
+    <ClInclude Include="ResultsView.h" />
+    <ClInclude Include="SourceView.h" />
+    <ClInclude Include="ToolPanel.h" />
+    <ClInclude Include="Utf8.h" />
+    <ClInclude Include="pch.h" />
+    <ClInclude Include="resource.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="KernelBrowser.rc" />
+  </ItemGroup>
+  <ItemGroup>
+    <Image Include="res\KernelBrowser.ico" />
+    <Image Include="res\reference.ico" />
+    <Image Include="res\Back.ico">
+      <Filter>Icons</Filter>
+    </Image>
+    <Image Include="res\copy.ico">
+      <Filter>Icons</Filter>
+    </Image>
+    <Image Include="res\export.ico">
+      <Filter>Icons</Filter>
+    </Image>
+    <Image Include="res\file_binary.ico">
+      <Filter>Icons</Filter>
+    </Image>
+    <Image Include="res\file_c.ico">
+      <Filter>Icons</Filter>
+    </Image>
+    <Image Include="res\file_cpp.ico">
+      <Filter>Icons</Filter>
+    </Image>
+    <Image Include="res\file_h.ico">
+      <Filter>Icons</Filter>
+    </Image>
+    <Image Include="res\file_script.ico">
+      <Filter>Icons</Filter>
+    </Image>
+    <Image Include="res\file_text.ico">
+      <Filter>Icons</Filter>
+    </Image>
+    <Image Include="res\file_xml.ico">
+      <Filter>Icons</Filter>
+    </Image>
+    <Image Include="res\goto.ico">
+      <Filter>Icons</Filter>
+    </Image>
+    <Image Include="res\Find.ico">
+      <Filter>Icons</Filter>
+    </Image>
+    <Image Include="res\Forward.ico">
+      <Filter>Icons</Filter>
+    </Image>
+    <Image Include="res\Open.ico">
+      <Filter>Icons</Filter>
+    </Image>
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="Icons">
+      <UniqueIdentifier>{e0a1fd17-d142-46a3-ab1a-38acdd6093db}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+</Project>

@@ -33,6 +33,12 @@ public:
 	// selects the next (1) or previous (-1) hit and goes there; false if there's none
 	bool Step(int direction);
 	CListViewCtrl& List() noexcept { return m_List; }
+	void SetFont(HFONT font) {
+		m_Font = font;
+		m_List.SetFont(font);
+		Layout();
+		Invalidate();
+	}
 
 	BEGIN_MSG_MAP(CResultsView)
 		MESSAGE_HANDLER(WM_PAINT, OnPaint)

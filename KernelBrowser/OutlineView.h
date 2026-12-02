@@ -20,6 +20,14 @@ public:
 	void Show(std::wstring title, std::vector<SymbolDef> const& defs, bool header);
 	void Clear();
 	void SyncToLine(int line);
+	void SetFont(HFONT font) {
+		m_Font = font;
+		m_Tree.SetFont(font);
+		CRect rc;
+		GetClientRect(&rc);
+		SendMessage(WM_SIZE, 0, MAKELPARAM(rc.Width(), rc.Height()));
+		Invalidate();
+	}
 
 	BEGIN_MSG_MAP(COutlineView)
 		MESSAGE_HANDLER(WM_PAINT, OnPaint)

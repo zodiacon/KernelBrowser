@@ -34,6 +34,7 @@ public:
 	void ShowRoot(Node root);
 	void AddCallers(UINT_PTR request, std::vector<CallerInfo> const& callers);
 	void Clear();
+	void SetFont(HFONT font) { m_Tree.SetFont(font); }
 	bool IsWaiting(UINT_PTR request) const { return m_Pending.contains(request); }
 
 	BEGIN_MSG_MAP(CCallTreeView)

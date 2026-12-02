@@ -4,7 +4,7 @@
 
 namespace {
 	bool IsContainer(SymbolKind kind) noexcept {
-		return kind == SymbolKind::Struct || kind == SymbolKind::Union || kind == SymbolKind::Enum;
+		return kind == SymbolKind::Struct || kind == SymbolKind::Union || kind == SymbolKind::Enum || kind == SymbolKind::Heading;
 	}
 
 	std::wstring ItemText(SymbolDef const& d) {
@@ -33,7 +33,8 @@ namespace {
 			case SymbolKind::Variable: return dark ? RGB(156, 220, 254) : RGB(0, 16, 128);
 			case SymbolKind::Enumerator: return dark ? RGB(79, 193, 255) : RGB(0, 112, 193);
 			case SymbolKind::Declaration: return dark ? RGB(140, 140, 140) : RGB(110, 110, 110);
-			case SymbolKind::Config: return dark ? RGB(86, 156, 214) : RGB(0, 0, 255);
+			case SymbolKind::Config:
+			case SymbolKind::Heading: return dark ? RGB(86, 156, 214) : RGB(0, 0, 255);
 		}
 		return CLR_DEFAULT;
 	}
@@ -90,7 +91,8 @@ void COutlineView::Show(std::wstring title, std::vector<SymbolDef> const& defs, 
 		while (!open.empty() && !(d.Line >= m_Defs[open.back()].Line && d.Line <= m_Defs[open.back()].EndLine))
 			open.pop_back();
 		HTREEITEM parent = TVI_ROOT;
-		if (!open.empty() && (d.Kind == SymbolKind::Member || d.Kind == SymbolKind::Enumerator || IsContainer(d.Kind)))
+		if (!open.empty() && (d.Kind == SymbolKind::Member || d.Kind == SymbolKind::Enumerator || IsContainer(d.Kind)) &&
+			(d.Kind != SymbolKind::Heading || m_Defs[open.back()].Kind == SymbolKind::Heading))
 			parent = m_Items[open.back()];
 		m_Items[i] = m_Tree.InsertItem(TVIF_TEXT | TVIF_PARAM, ItemText(d).c_str(), 0, 0, 0, 0, static_cast<LPARAM>(i), parent, TVI_LAST);
 		if (IsContainer(d.Kind) && d.EndLine > d.Line)

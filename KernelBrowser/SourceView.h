@@ -9,8 +9,8 @@
 struct KernelConfig;
 
 //
-// A read-only source file in Scintilla, with the lexer for its language (C, Makefile, Kconfig, Rust; plain text
-// otherwise).
+// A read-only source file in Scintilla, with the lexer for its language (C, Makefile, Kconfig, Rust; reStructuredText
+// styled by StyleRst; plain text otherwise).
 // - Ctrl+hover underlines what can be followed (identifiers with a definition in the index, #include paths, a
 //   Makefile's foo.o and dir/, a Kconfig's symbols and source "path"); Ctrl+click or F12 follows it through the frame.
 // - Hovering an identifier shows its definition in a call tip.
@@ -53,6 +53,16 @@ public:
 	void ShowFind();
 	void FindNext(int direction);       // F3 / Shift+F3: with the last text, or the bar if there's none
 	bool IsFindVisible() const;
+
+	// the code font, every view's: a face and a size in tenths of a point; RefreshStyles applies it to a view
+	static void SetCodeFont(std::string face, int tenths);
+	static std::string const& CodeFontFace() noexcept { return s_CodeFontFace; }
+	static int CodeFontSize() noexcept { return s_CodeFontSize; }
+	static constexpr char const* DefaultCodeFont = "Cascadia Mono";
+	static constexpr int DefaultCodeFontSize = 105;
+	void RefreshStyles();
+	// the interface font changed (the find bar's)
+	void SetUIFont(HFONT font);
 
 	// dims the lines the configuration's #if's leave out; nullptr: none dimmed
 	void SetConfig(KernelConfig const* config);
@@ -106,10 +116,12 @@ private:
 		Sci_Position Start{ -1 }, End{ -1 };
 		bool SystemInclude{ false };
 		std::string Target;     // what to look up or open, when it isn't the text itself (CONFIG_ + a Kconfig symbol)
+		LookupHint Hint{ LookupHint::None };   // for a target that isn't in C code (a .rst's struct foo: a tag)
 	};
 	Link FindLinkAt(Sci_Position pos) const;
 	Link FindMakefileLink(Sci_Position pos) const;
 	Link FindKconfigLink(Sci_Position pos) const;
+	Link FindRstLink(Sci_Position pos) const;
 	void UpdateLink(POINT pt);
 	void ClearLink();
 	void FollowLink(Link link);
@@ -129,6 +141,9 @@ private:
 	Link m_Link;
 	bool m_TrackingMouse{ false };
 	int m_LastLine{ -1 };
+
+	inline static std::string s_CodeFontFace = DefaultCodeFont;
+	inline static int s_CodeFontSize = DefaultCodeFontSize;
 
 	CFindBar m_FindBar;
 	Sci_Position m_FindStart{ 0 };

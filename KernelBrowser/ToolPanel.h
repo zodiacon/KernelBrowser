@@ -29,6 +29,29 @@ public:
 		return m_hWnd;
 	}
 
+	// a new font: the combos and labels take it, the panel its height (the frame updates the rebar band)
+	void SetFont(HFONT font) {
+		m_Font = font;
+		Version.SetFont(font);
+		Arch.SetFont(font);
+		CRect rc;
+		Version.GetWindowRect(&rc);
+		SetWindowPos(nullptr, 0, 0, Scale(520), rc.Height() + Scale(6), SWP_NOMOVE | SWP_NOZORDER);
+		Layout();
+		// as wide as the labels and combos now need
+		CRect arch;
+		Arch.GetWindowRect(&arch);
+		ScreenToClient(&arch);
+		SetWindowPos(nullptr, 0, 0, std::max<int>(Scale(520), arch.right + Scale(6)), rc.Height() + Scale(6), SWP_NOMOVE | SWP_NOZORDER);
+		Invalidate();
+	}
+
+	int Height() const {
+		CRect rc;
+		GetWindowRect(&rc);
+		return rc.Height();
+	}
+
 	BEGIN_MSG_MAP(CToolPanel)
 		MESSAGE_HANDLER(WM_PAINT, OnPaint)
 		MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBkgnd)

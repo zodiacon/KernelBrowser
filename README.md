@@ -20,6 +20,8 @@ A native Windows (C++/WTL) browser for the Linux kernel sources: syntax highligh
 - **Shift+Alt+H** shows the call hierarchy of the function at the caret in the bottom pane: *Calls to* (its callers, grouped by function, the kernel proper first, then the chosen architecture) and *Calls from* (what it calls); each expands further. Enter or a double click goes to the call, or to the callee.
 - The tabs (and where you were in each) come back the next time the same tree is opened.
 - **Kconfig and Makefiles**: `CONFIG_FOO` (in C, Makefiles and Kconfig files) goes to its `config FOO` entry; in a Makefile `foo.o` opens `foo.c` (or `.S`, `.rs`) and `dir/` its Makefile; in Kconfig `source "path"` opens the file.
+- **Documentation (`.rst`)** is highlighted (sections, directives, roles, literals, emphasis, comments, literal blocks), its sections are the outline, and Ctrl+Click, F12 and hover follow `:c:func:`, `:c:type:`, `:c:macro:` and the other `:c:` roles, a plain `foo()` or `struct foo` (which the docs build links too), `.. kernel-doc::` and `.. include::` paths, `:doc:` links and `Documentation/...` paths in the text.
+- **Options**: *Code Font* (monospaced fonts only) for the editors, *Interface Font* for everything else (the trees, tabs, panes, palette, find bar), *Reset Fonts*, and *Dark Mode*.
 - **Alt+Left / Alt+Right** go back and forward. **Alt+L** shows the current file in the tree.
 - Command line: `KernelBrowser.exe [repository-or-folder] [path/in/tree.c[:line]]`
 

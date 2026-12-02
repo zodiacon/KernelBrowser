@@ -86,8 +86,15 @@ BEGIN
         MENUITEM "&Load .config...",            ID_VIEW_LOAD_CONFIG
         MENUITEM "Clear .confi&g",              ID_VIEW_CLEAR_CONFIG
         MENUITEM SEPARATOR
-        MENUITEM "&Dark Mode",                  ID_VIEW_DARKMODE
         MENUITEM "&Status Bar",                 ID_VIEW_STATUS_BAR
+    END
+    POPUP "&Options"
+    BEGIN
+        MENUITEM "&Code Font...",                ID_OPTIONS_CODE_FONT
+        MENUITEM "&Interface Font...",           ID_OPTIONS_UI_FONT
+        MENUITEM "&Reset Fonts",                 ID_OPTIONS_RESET_FONTS
+        MENUITEM SEPARATOR
+        MENUITEM "&Dark Mode",                   ID_VIEW_DARKMODE
     END
     POPUP "&Window"
     BEGIN

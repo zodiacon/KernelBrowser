@@ -84,6 +84,7 @@
     <ClCompile Include="KernelConfig.cpp" />
     <ClCompile Include="KernelMacros.cpp" />
     <ClCompile Include="Resolver.cpp" />
+    <ClCompile Include="Rst.cpp" />
     <ClCompile Include="SourceProvider.cpp" />
     <ClCompile Include="SymbolDb.cpp" />
     <ClCompile Include="Symbols.cpp" />
@@ -105,6 +106,7 @@
     <ClInclude Include="KernelConfig.h" />
     <ClInclude Include="KernelMacros.h" />
     <ClInclude Include="Resolver.h" />
+    <ClInclude Include="Rst.h" />
     <ClInclude Include="SourceProvider.h" />
     <ClInclude Include="SymbolDb.h" />
     <ClInclude Include="Symbols.h" />

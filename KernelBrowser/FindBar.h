@@ -22,12 +22,11 @@ public:
 
 	CFindBar() : m_Edit(this, 1) {}
 
-	HWND Create(HWND parent, IHost* host) {
+	// font: the interface font, the frame's (it outlives the bar)
+	HWND Create(HWND parent, IHost* host, HFONT font) {
 		m_Host = host;
+		m_Font = font;
 		CWindowImpl::Create(parent, rcDefault, nullptr, WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
-		NONCLIENTMETRICSW metrics{ sizeof(metrics) };
-		::SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, ::GetDpiForWindow(m_hWnd));
-		m_Font.CreateFontIndirect(&metrics.lfMessageFont);
 
 		m_Edit.Create(m_hWnd, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, IdText);
 		auto toggle = [&](UINT id, PCWSTR text, PCWSTR tip) {
@@ -74,6 +73,15 @@ public:
 	void FocusText() {
 		m_Edit.SetFocus();
 		m_Edit.SetSel(0, -1);
+	}
+
+	// a new interface font: the parent lays the bar out again (its height follows the font)
+	void SetFont(HFONT font) {
+		m_Font = font;
+		m_Edit.SetFont(font);
+		for (UINT id = IdCase; id <= IdClose; id++)
+			::SendMessage(GetDlgItem(id), WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+		Invalidate();
 	}
 
 	void SetStatus(std::wstring status) {
@@ -212,7 +220,7 @@ private:
 	IHost* m_Host{ nullptr };
 	CContainedWindowT<CEdit> m_Edit;
 	CToolTipCtrl m_Tips;
-	CFont m_Font;
+	HFONT m_Font{ nullptr };
 	std::wstring m_Status;
 	int m_StatusX{ 0 };
 	bool m_Setting{ false };

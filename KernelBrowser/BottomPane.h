@@ -32,6 +32,11 @@ public:
 		Select(index);
 	}
 
+	void SetFont(HFONT font) {
+		m_Tab.SetFont(font);
+		Layout();
+	}
+
 	int ActivePage() const {
 		return m_Tab.GetCurSel();
 	}
