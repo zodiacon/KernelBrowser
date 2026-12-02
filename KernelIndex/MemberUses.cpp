@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "MemberUses.h"
+#include "Kconfig.h"
 #include "CodeText.h"
 #include "Resolver.h"
 
@@ -439,6 +440,10 @@ std::vector<DefinitionLocation> const& MemberResolver::Containers(TypeName const
 			auto file = File(d.Path);
 			if (!file || d.Line >= file->Lines.size())
 				continue;
+			if (file->Lines[d.Line].find(d.Name) == std::string_view::npos) {
+				containers.push_back(d);    // a macro's: Layout reads its expansion
+				continue;
+			}
 			auto start = d.Line;
 			while (start > 0 && d.Line - start < 400 && file->Lines[start].find("typedef") == std::string_view::npos)
 				start--;
@@ -878,13 +883,41 @@ std::optional<StructLayout> MemberResolver::Layout(DefinitionLocation const& def
 	auto file = File(definition.Path);
 	if (!file || definition.Line >= file->Lines.size())
 		return std::nullopt;
-	// the body: from the first '{' on the definition's lines to its '}'
-	auto startOffset = static_cast<size_t>(file->Lines[definition.Line].data() - file->Text.data());
-	auto lastLine = std::min<size_t>(std::max(definition.EndLine, definition.Line) + 1, file->Lines.size() - 1);
-	auto endOffset = static_cast<size_t>(file->Lines[lastLine].data() - file->Text.data()) + file->Lines[lastLine].size();
-	std::string_view text = std::string_view(file->Text).substr(startOffset, endOffset - startOffset);
+	// the body: from the first '{' on the definition's lines to its '}'; a generated one's in its macro's expansion
+	auto generated = GeneratedText(definition);
+	std::string_view text;
+	if (generated) {
+		text = *generated;
+	}
+	else {
+		auto startOffset = static_cast<size_t>(file->Lines[definition.Line].data() - file->Text.data());
+		auto lastLine = std::min<size_t>(std::max(definition.EndLine, definition.Line) + 1, file->Lines.size() - 1);
+		auto endOffset = static_cast<size_t>(file->Lines[lastLine].data() - file->Text.data()) + file->Lines[lastLine].size();
+		text = std::string_view(file->Text).substr(startOffset, endOffset - startOffset);
+	}
 	auto blanked = BlankCommentsAndStrings(text);
-	auto open = blanked.find('{');
+	size_t open = std::string::npos;
+	if (generated) {
+		// struct NAME { ... }, or typedef ... { ... } NAME;
+		auto named = blanked.find("struct " + definition.Name);
+		if (named == std::string::npos)
+			named = blanked.find("union " + definition.Name);
+		if (named != std::string::npos)
+			open = blanked.find('{', named);
+		else if (auto alias = blanked.find("} " + definition.Name); alias != std::string::npos) {
+			int nesting = 0;
+			for (size_t i = alias + 1; i-- > 0;) {
+				if (blanked[i] == '}')
+					nesting++;
+				else if (blanked[i] == '{' && --nesting == 0) {
+					open = i;
+					break;
+				}
+			}
+		}
+	}
+	else
+		open = blanked.find('{');
 	if (open == std::string::npos)
 		return std::nullopt;
 	int nesting = 0;
@@ -909,13 +942,16 @@ std::optional<StructLayout> MemberResolver::Layout(DefinitionLocation const& def
 	auto after = std::string_view(blanked).substr(close + 1);
 	after = after.substr(0, after.find(';'));
 	bool packed = after.find("packed") != std::string_view::npos;
+	if (generated)      // the word before the brace
+		isUnion = blanked.rfind("union", open) != std::string::npos && blanked.rfind("union", open) > blanked.rfind("struct", open);
 
 	LayoutOracle oracle;
 	oracle.Model = Model;
 	oracle.SizeOf = [&](std::string const& name, bool tag) { return SizeOf(name, tag, depth + 1); };
 	oracle.ValueOf = [&](std::string const& name) { return MacroValue(name, 0); };
+	oracle.Expand = [&](std::string const& name, std::string const& arguments) { return ExpandCall(name, arguments); };
 	std::vector<std::pair<uint32_t, uint32_t>> inactive;
-	if (InactiveLines)
+	if (InactiveLines && !generated)
 		inactive = InactiveLines(definition.Path, file->Text);
 	auto bodyLine = definition.Line + static_cast<uint32_t>(std::count(blanked.begin(), blanked.begin() + open, '\n'));
 	if (!inactive.empty()) {
@@ -924,7 +960,117 @@ std::optional<StructLayout> MemberResolver::Layout(DefinitionLocation const& def
 			return std::ranges::none_of(inactive, [&](auto const& r) { return absolute >= r.first && absolute <= r.second; });
 		};
 	}
-	return LayOut(text.substr(open + 1, close - open - 1), isUnion, oracle, packed);
+	auto layout = LayOut(text.substr(open + 1, close - open - 1), isUnion, oracle, packed);
+	// the members' lines in the file (a generated struct's: its macro's call)
+	for (auto& field : layout.Fields)
+		field.Line = generated ? definition.Line : bodyLine + field.Line;
+	layout.Path = definition.Path;
+	return layout;
+}
+
+std::optional<std::string> MemberResolver::ExpandCall(std::string const& name, std::string const& arguments) {
+	for (auto const& d : Definitions(name)) {
+		if (d.Kind != SymbolKind::Macro)
+			continue;
+		if (auto expansion = ExpandMacro(MacroText(d), arguments))
+			return expansion;
+	}
+	return std::nullopt;
+}
+
+std::optional<std::string> MemberResolver::GeneratedText(DefinitionLocation const& definition) {
+	auto file = File(definition.Path);
+	if (!file || definition.Line >= file->Lines.size())
+		return std::nullopt;
+	auto line = file->Lines[definition.Line];
+	if (line.find(definition.Name) != std::string_view::npos)
+		return std::nullopt;
+	// the macro called before the definition's column: NAME(..., with the call's text to its ')' (a few lines)
+	auto column = std::min<size_t>(definition.Column, line.size());
+	auto open = line.rfind('(', column);
+	if (open == std::string_view::npos)
+		return std::nullopt;
+	auto nameEnd = open;
+	while (nameEnd > 0 && (line[nameEnd - 1] == ' ' || line[nameEnd - 1] == '\t'))
+		nameEnd--;
+	auto nameStart = nameEnd;
+	while (nameStart > 0 && IsIdentChar(line[nameStart - 1]))
+		nameStart--;
+	auto macro = std::string(line.substr(nameStart, nameEnd - nameStart));
+	std::string call(line.substr(open));
+	for (auto i = definition.Line + 1; i < file->Lines.size() && i < definition.Line + 20; i++)
+		call += "\n" + std::string(file->Lines[i]);
+	int nesting = 0;
+	for (size_t i = 0; i < call.size(); i++) {
+		if (call[i] == '(')
+			nesting++;
+		else if (call[i] == ')' && --nesting == 0)
+			return ExpandCall(macro, call.substr(1, i - 1));
+	}
+	return std::nullopt;
+}
+
+std::optional<int64_t> MemberResolver::ConfigNumber(std::string const& name, int depth) {
+	// a number as Kconfig gives it: y is 1 (as the preprocessor sees CONFIG_FOO), n or not set isn't one
+	auto number = [&](std::string text) -> std::optional<int64_t> {
+		if (text.size() >= 2 && text.front() == '"' && text.back() == '"')
+			text = text.substr(1, text.size() - 2);
+		if (text == "y")
+			return 1;
+		if (text.empty() || text == "n" || text == "m")
+			return std::nullopt;
+		// a default can name another option: FOO is CONFIG_FOO's value
+		return EvaluateConstant(text, [&](std::string const& n) { return MacroValue("CONFIG_" + n, depth + 1); });
+	};
+	if (ConfigValue)
+		if (auto value = ConfigValue(name))
+			return number(*value);
+	// the option's Kconfig default: the first one without a condition, else the first
+	for (auto const& d : Definitions(name)) {
+		if (d.Kind != SymbolKind::Config)
+			continue;
+		auto file = File(d.Path);
+		if (!file || d.Line >= file->Lines.size())
+			continue;
+		std::string text;
+		for (auto i = d.Line; i <= d.EndLine && i < file->Lines.size(); i++)
+			text += std::string(file->Lines[i]) + "\n";
+		auto entry = ParseKconfigEntry(text);
+		if (entry.Defaults.empty())
+			continue;
+		auto chosen = entry.Defaults.front();
+		for (auto const& def : entry.Defaults)
+			if (def.find(" if ") == std::string::npos) {
+				chosen = def;
+				break;
+			}
+		if (auto condition = chosen.find(" if "); condition != std::string::npos)
+			chosen = chosen.substr(0, condition);
+		while (!chosen.empty() && (chosen.back() == ' ' || chosen.back() == '\t'))
+			chosen.pop_back();
+		return number(chosen);
+	}
+	return std::nullopt;
+}
+
+EvalContext MemberResolver::Evaluation(int depth) {
+	EvalContext context;
+	context.ValueOf = [this, depth](std::string const& n) { return MacroValue(n, depth + 1); };
+	context.Expand = [this](std::string const& name, std::string const& arguments) { return ExpandCall(name, arguments); };
+	context.SizeOf = [this](std::string const& type) -> std::optional<uint64_t> {
+		std::string_view t = type;
+		bool tag = false;
+		for (auto keyword : { std::string_view("struct "), std::string_view("union ") })
+			if (t.starts_with(keyword)) {
+				t.remove_prefix(keyword.size());
+				tag = true;
+			}
+		if (t.find('*') != std::string_view::npos)
+			return Model.Pointer;
+		auto size = TypeSizeOf({ std::string(t), tag });
+		return size ? std::optional<uint64_t>(size->Size) : std::nullopt;
+	};
+	return context;
 }
 
 std::optional<TypeSize> MemberResolver::SizeOf(std::string const& name, bool tag, int depth) {
@@ -1051,6 +1197,8 @@ std::optional<int64_t> MemberResolver::MacroValue(std::string const& name, int d
 		return std::nullopt;
 	m_Values[name] = std::nullopt;
 	std::optional<int64_t> value;
+	if (name.starts_with("CONFIG_"))
+		return m_Values[name] = ConfigNumber(name, depth);
 	for (auto const& d : Definitions(name)) {
 		if (d.Kind == SymbolKind::Enumerator) {
 			if ((value = EnumeratorValue(d, depth)))
@@ -1071,7 +1219,7 @@ std::optional<int64_t> MemberResolver::MacroValue(std::string const& name, int d
 		for (char c : body)
 			if (c != '\\' && c != '\n' && c != '\r')
 				joined += c;
-		if ((value = EvaluateConstant(joined, [&](std::string const& n) { return MacroValue(n, depth + 1); })))
+		if ((value = EvaluateConstant(joined, Evaluation(depth))))
 			break;
 	}
 	return m_Values[name] = value;
@@ -1157,7 +1305,7 @@ std::optional<int64_t> MemberResolver::EnumeratorValue(DefinitionLocation const&
 		if (itemName.empty())
 			continue;
 		if (auto equals = item.find('=', end); equals != std::string_view::npos) {
-			auto given = EvaluateConstant(item.substr(equals + 1), [&](std::string const& n) { return MacroValue(n, depth + 1); });
+			auto given = EvaluateConstant(item.substr(equals + 1), Evaluation(depth));
 			if (!given)
 				return std::nullopt;
 			value = *given;

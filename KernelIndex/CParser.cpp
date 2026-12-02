@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "CParser.h"
+#include "CTypes.h"
 #include "KernelMacros.h"
 #include <tree_sitter/api.h>
 
@@ -296,8 +297,72 @@ CParser::~CParser() {
 	ts_parser_delete(m_Parser);
 }
 
+namespace {
+	// a #define whose body pastes a struct's or typedef's name (typedef struct seqcount_##lockname { ... }
+	// seqcount_##lockname##_t;): its text, by its name
+	void CollectGenerator(std::string_view directive, std::unordered_map<std::string, std::string>& generators) {
+		auto rest = directive.substr(1);
+		auto skip = [&] {
+			while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t'))
+				rest.remove_prefix(1);
+		};
+		skip();
+		if (!rest.starts_with("define"))
+			return;
+		rest.remove_prefix(6);
+		skip();
+		size_t end = 0;
+		while (end < rest.size() && IsIdentChar(rest[end]))
+			end++;
+		if (end == 0 || end >= rest.size() || rest[end] != '(')
+			return;
+		auto body = rest.substr(end);
+		if (body.find("##") == std::string_view::npos || (body.find("struct") == std::string_view::npos && body.find("union") == std::string_view::npos))
+			return;
+		generators[std::string(rest.substr(0, end))] = std::string(directive);
+	}
+
+	// the struct, union and typedef names an expansion defines: struct NAME {, } NAME; after a typedef
+	std::vector<std::pair<std::string, SymbolKind>> GeneratedNames(std::string_view expansion) {
+		std::vector<std::pair<std::string, SymbolKind>> names;
+		auto word = [&](size_t at) {
+			size_t end = at;
+			while (end < expansion.size() && IsIdentChar(expansion[end]))
+				end++;
+			return expansion.substr(at, end - at);
+		};
+		auto skipSpaces = [&](size_t at) {
+			while (at < expansion.size() && (expansion[at] == ' ' || expansion[at] == '\t'))
+				at++;
+			return at;
+		};
+		for (auto keyword : { std::string_view("struct"), std::string_view("union") }) {
+			for (size_t at = expansion.find(keyword); at != std::string_view::npos; at = expansion.find(keyword, at + 1)) {
+				if ((at > 0 && IsIdentChar(expansion[at - 1])) || at + keyword.size() >= expansion.size() || IsIdentChar(expansion[at + keyword.size()]))
+					continue;
+				auto nameAt = skipSpaces(at + keyword.size());
+				auto name = word(nameAt);
+				if (name.empty())
+					continue;
+				if (auto brace = skipSpaces(nameAt + name.size()); brace < expansion.size() && expansion[brace] == '{')
+					names.emplace_back(std::string(name), keyword == "struct" ? SymbolKind::Struct : SymbolKind::Union);
+			}
+		}
+		if (auto typedefAt = expansion.find("typedef"); typedefAt != std::string_view::npos) {
+			for (size_t at = expansion.find('}', typedefAt); at != std::string_view::npos; at = expansion.find('}', at + 1)) {
+				auto nameAt = skipSpaces(at + 1);
+				auto name = word(nameAt);
+				if (!name.empty() && skipSpaces(nameAt + name.size()) < expansion.size() && expansion[skipSpaces(nameAt + name.size())] == ';')
+					names.emplace_back(std::string(name), SymbolKind::Typedef);
+			}
+		}
+		return names;
+	}
+}
+
 CParser::PrescanResult CParser::Prescan(std::string_view src) {
 	PrescanResult result;
+	std::unordered_map<std::string, std::string> generators;
 	result.Text.assign(src);
 	auto& text = result.Text;
 
@@ -338,6 +403,7 @@ CParser::PrescanResult CParser::Prescan(std::string_view src) {
 		}
 		if (c == '#' && atLineStart) {
 			// a directive: to the end of the line, with its continuations
+			auto directiveStart = i;
 			while (i < n && src[i] != '\n') {
 				if (src[i] == '\\' && i + 1 < n && (src[i + 1] == '\n' || (src[i + 1] == '\r' && i + 2 < n && src[i + 2] == '\n'))) {
 					advanceTo(src[i + 1] == '\r' ? i + 3 : i + 2);
@@ -350,6 +416,7 @@ CParser::PrescanResult CParser::Prescan(std::string_view src) {
 				}
 				i++;
 			}
+			CollectGenerator(src.substr(directiveStart, i - directiveStart), generators);
 			continue;
 		}
 		atLineStart = false;
@@ -382,6 +449,23 @@ CParser::PrescanResult CParser::Prescan(std::string_view src) {
 			paren++;
 		bool call = paren < n && src[paren] == '(';
 
+		if (call && depth == 0 && generators.contains(std::string(ident))) {
+			// a type generator's call (SEQCOUNT_LOCKNAME(spinlock, ...)): the names it defines, at its first argument
+			std::vector<std::pair<size_t, size_t>> args;
+			auto end = MatchParens(src, paren, &args);
+			if (!args.empty() && end > paren + 1) {
+				auto arguments = src.substr(paren + 1, end - paren - 2);
+				if (auto expansion = ExpandMacro(generators[std::string(ident)], arguments)) {
+					auto offset = args[0].first;
+					while (offset < args[0].second && (src[offset] == ' ' || src[offset] == '\t'))
+						offset++;
+					auto [argLine, argColumn] = LineColumn(src, offset, start, line, lineStart);
+					for (auto& [name, kind] : GeneratedNames(*expansion))
+						result.Definitions.push_back({ std::move(name), kind, argLine, argColumn, argLine, {} });
+				}
+			}
+			continue;   // the arguments are scanned as usual
+		}
 		if (call && ident == "context_lock_struct") {
 			// 7.x's locks: context_lock_struct(mutex) { ... } is struct mutex { ... } (with the context analysis's
 			// attributes): "struct", the name where it is, the rest blanked

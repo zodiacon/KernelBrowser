@@ -4,7 +4,7 @@
 #include <cstdlib>
 
 namespace {
-	constexpr char const* SchemaVersion = "5";   // 5: context_lock_struct()'s structs
+	constexpr char const* SchemaVersion = "6";   // 5: context_lock_struct()'s structs; 6: generated types, Kconfig refs
 
 	constexpr char const* Schema = R"(
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);

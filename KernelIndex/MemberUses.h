@@ -85,6 +85,9 @@ public:
 	// a type's size (a tag, a typedef, built in), nullopt if not known
 	std::optional<TypeSize> TypeSizeOf(TypeName const& type);
 	DataModel Model;            // the target's sizes, for layouts (set before the first)
+	// a loaded .config's value of a CONFIG_ option ("" when it isn't set there); not set: the options' Kconfig
+	// defaults are used (an int option as an array's size)
+	std::function<std::optional<std::string>(std::string const& name)> ConfigValue;
 	std::function<std::vector<std::pair<uint32_t, uint32_t>>(std::string const& path, std::string_view text)> InactiveLines;
 
 	// the member's definition, nullopt when a type along the way isn't known
@@ -116,6 +119,12 @@ private:
 	std::unordered_map<std::string, std::optional<TypeSize>> m_Sizes;
 	std::unordered_map<std::string, std::optional<int64_t>> m_Values;
 	std::optional<int64_t> EnumeratorValue(DefinitionLocation const& enumerator, int depth);
+	// a function-like macro's call expanded one level (the index's definition of it)
+	std::optional<std::string> ExpandCall(std::string const& name, std::string const& arguments);
+	// a definition made by a macro's call (its name isn't in its line's text): the call expanded
+	std::optional<std::string> GeneratedText(DefinitionLocation const& definition);
+	EvalContext Evaluation(int depth);
+	std::optional<int64_t> ConfigNumber(std::string const& name, int depth);
 	bool IsPointerTypedef(std::string const& name);
 	static constexpr int MaxTypeDepth = 24;     // structs within structs, followed for sizes
 	bool m_DepthLimited{ false };

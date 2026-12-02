@@ -155,6 +155,7 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_EDIT_COPY_LAYOUT, view != nullptr);
 	UIEnable(ID_GO_SYSCALLS, m_Source != nullptr);
 	UIEnable(ID_GO_SYSCALLS_TAB, m_Source != nullptr);
+	UIEnable(ID_GO_LAYOUT, view != nullptr);
 	UIEnable(ID_SEARCH_IOCTLS, m_Source != nullptr);
 	UISetCheck(ID_WINDOW_SPLIT_EDITOR, SideVisible());
 	UIEnable(ID_WINDOW_OTHER_GROUP, SideVisible());
@@ -1258,6 +1259,8 @@ void CMainFrame::ApplyUIFont() {
 	m_History.SetFont(font);
 	for (auto page : m_SyscallPages)
 		page->SetFont(font);
+	for (auto page : m_LayoutPages)
+		page->SetFont(font);
 	m_BottomPane.SetFont(font);
 	m_Tabs.SetFont(font);
 	m_SideTabs.SetFont(font);
@@ -1713,16 +1716,33 @@ std::string CMainFrame::KconfigSummary(DefinitionLocation const& d) {
 			out += "\ndependencies met";
 	}
 
-	// the options selecting or implying it: every Kconfig file's selects, read once per version on a thread
+	// the options selecting or implying it: the Kconfig files naming it (the index knows them); before the version's
+	// indexed, every Kconfig file's selects, read once per version on a thread
 	if (m_Source) {
-		if (!m_Selectors || m_SelectorsVersion != m_Source->Version()) {
-			StartSelectors();
-			out += "\nselected by: (reading the Kconfig files; hover again)";
-			return out;
+		std::vector<KconfigSelect> fromIndex;
+		std::vector<KconfigSelect> const* found = nullptr;
+		if (m_Db.IsOpen() && m_Db.IsVersionIndexed(m_Source->Version())) {
+			for (auto const& file : m_Db.FindReferenceFiles(m_Source->Version(), name)) {
+				if (LanguageFromPath(file.Path) != SourceLanguage::Kconfig)
+					continue;
+				if (auto text = FileText(file.Path))
+					for (auto& s : KconfigSelects(*text))
+						if (s.Target == name)
+							fromIndex.push_back(std::move(s));
+			}
+			found = &fromIndex;
 		}
-		static std::vector<KconfigSelect> const none;
-		auto it = m_Selectors->find(name);
-		auto const& selectors = it == m_Selectors->end() ? none : it->second;
+		else {
+			if (!m_Selectors || m_SelectorsVersion != m_Source->Version()) {
+				StartSelectors();
+				out += "\nselected by: (reading the Kconfig files; hover again)";
+				return out;
+			}
+			static std::vector<KconfigSelect> const none;
+			auto it = m_Selectors->find(name);
+			found = it == m_Selectors->end() ? &none : &it->second;
+		}
+		auto const& selectors = *found;
 		for (bool imply : { false, true }) {
 			std::string list;
 			size_t count = 0;
@@ -2002,6 +2022,15 @@ MemberResolver* CMainFrame::Resolver() {
 			}, m_PreferredArch);
 	if (m_Resolver->Model.Name != LayoutModel().Name)
 		m_Resolver->Model = LayoutModel();
+	if (!m_Resolver->ConfigValue && m_Config) {
+		// the .config's values (the resolver is made again when another is loaded)
+		m_Resolver->ConfigValue = [this](std::string const& name) -> std::optional<std::string> {
+			if (!m_Config)
+				return std::nullopt;
+			auto it = m_Config->Values.find(name);
+			return it == m_Config->Values.end() ? std::string() : it->second;
+		};
+	}
 	if (!m_Resolver->InactiveLines && m_Config) {
 		// the lines the .config leaves out of a header (for layouts): its #if's evaluated
 		m_Resolver->InactiveLines = [this](std::string const&, std::string_view text) {
@@ -2447,8 +2476,10 @@ void CMainFrame::ShowContextMenu(CSourceView* view, POINT screen) {
 			add(ID_GO_CALL_HIERARCHY, L"Call &Hierarchy\tShift+Alt+H");
 		if (isType && code)
 			add(ID_GO_TYPE_HIERARCHY, L"T&ype Hierarchy\tCtrl+Alt+T");
-		if ((isType || kind == SymbolKind::Typedef) && code)
+		if ((isType || kind == SymbolKind::Typedef) && code) {
+			add(ID_GO_LAYOUT, L"Struct &Layout");
 			add(ID_EDIT_COPY_LAYOUT, L"Copy La&yout");
+		}
 		if (kind == SymbolKind::Function && HasHistory() && std::ranges::any_of(view->Definitions(), [&](SymbolDef const& d) {
 			return d.Kind == SymbolKind::Function && d.Name == word; }))
 			add(ID_HISTORY_FUNCTION, L"F&unction History\tCtrl+Alt+Shift+H");
@@ -2477,27 +2508,39 @@ void CMainFrame::ShowContextMenu(CSourceView* view, POINT screen) {
 		SendMessage(WM_COMMAND, MAKEWPARAM(id, 0), 0);
 }
 
-std::optional<CMainFrame::SyscallList> CMainFrame::LoadSyscalls() {
-	// the architecture's syscall table, each call at its SYSCALL_DEFINE (else at its line in the table)
-	if (!m_Source)
-		return std::nullopt;
+std::vector<std::string> CMainFrame::SyscallTables() {
+	// the architecture's tables that this tree has (the generic one only when it has none of its own)
 	std::unordered_set<std::string> paths;
 	for (auto const& file : AllFiles())
 		paths.insert(file.Path);
-	SyscallList list;
+	std::vector<std::string> tables;
 	for (auto const& candidate : SyscallTablePaths(m_PreferredArch))
-		if (paths.contains(candidate)) {
-			list.Table = candidate;
-			break;
-		}
-	auto text = list.Table.empty() ? nullptr : FileText(list.Table);
+		if (paths.contains(candidate) && (candidate != "scripts/syscall.tbl" || tables.empty()))
+			tables.push_back(candidate);
+	return tables;
+}
+
+std::optional<CMainFrame::SyscallList> CMainFrame::LoadSyscalls(std::string table) {
+	// a syscall table (the architecture's first when not given), each call at its SYSCALL_DEFINE with its parameters
+	// (else at its line in the table)
+	if (!m_Source)
+		return std::nullopt;
+	if (table.empty()) {
+		auto tables = SyscallTables();
+		if (!tables.empty())
+			table = tables.front();
+	}
+	SyscallList list;
+	list.Table = table;
+	auto text = table.empty() ? nullptr : FileText(table);
 	if (!text) {
 		::MessageBeep(MB_ICONWARNING);
 		SetStatusText(StatusMessage, std::format(L"System Calls: no syscall table for {}", ToWide(m_PreferredArch)).c_str());
 		return std::nullopt;
 	}
+	auto entries = ParseSyscallTable(*text);
 	list.Indexed = m_Db.IsOpen() && m_Db.IsVersionIndexed(m_Source->Version());
-	for (auto& entry : ParseSyscallTable(*text)) {
+	for (auto& entry : entries) {
 		SyscallList::Call call{ std::move(entry), list.Table };
 		call.Line = call.Entry.Line;
 		if (list.Indexed && !call.Entry.Entry.empty()) {
@@ -2516,6 +2559,19 @@ std::optional<CMainFrame::SyscallList> CMainFrame::LoadSyscalls() {
 		}
 		list.Calls.push_back(std::move(call));
 	}
+	// the parameters, from the definitions' lines (each file read once)
+	std::ranges::stable_sort(list.Calls, [](auto const& a, auto const& b) { return a.Path < b.Path; });
+	for (auto& call : list.Calls) {
+		if (!call.Found)
+			continue;
+		auto lines = FileLines(call.Path);
+		std::string text;
+		for (auto i = call.Line; i < lines.size() && i < call.Line + 8; i++)
+			text += std::string(lines[i]) + "\n";
+		if (auto parameters = SyscallParameters(text))
+			call.Parameters = *parameters;
+	}
+	std::ranges::stable_sort(list.Calls, [](auto const& a, auto const& b) { return a.Entry.Line < b.Entry.Line; });
 	list.Status = std::format(L"{} system calls in {}, {} found in the code{}", list.Calls.size(), ToWide(list.Table), list.Found,
 		list.Indexed ? L"" : L" (the index isn't ready: each opens its line in the table)");
 	return list;
@@ -2537,7 +2593,7 @@ LRESULT CMainFrame::OnSyscalls(WORD, WORD, HWND, BOOL&) {
 	for (auto const& call : list->Calls) {
 		auto const& entry = call.Entry;
 		SearchHit hit{ call.Path, call.Line, call.Column, 0 };
-		hit.Text = entry.Name;
+		hit.Text = entry.Name + (call.Parameters.empty() ? std::string() : "(" + call.Parameters + ")");
 		if (!entry.Entry.empty()) {
 			hit.Text += "  -> " + entry.Entry;
 			if (!entry.Compat.empty())
@@ -2554,31 +2610,12 @@ LRESULT CMainFrame::OnSyscalls(WORD, WORD, HWND, BOOL&) {
 	return 0;
 }
 
-LRESULT CMainFrame::OnSyscallsTab(WORD, WORD, HWND, BOOL&) {
-	if (!m_Source)
-		return 0;
-	// one tab for a table and version: an open one is shown
-	auto key = m_Source->Version() + "|" + m_PreferredArch;
-	for (auto page : m_SyscallPages) {
-		if (page->Key != key)
-			continue;
-		for (auto tabs : { &m_Tabs, &m_SideTabs }) {
-			for (int i = 0; tabs->IsWindow() && i < tabs->GetPageCount(); i++)
-				if (tabs->GetPageData(i) == page) {
-					SetGroup(tabs == &m_Tabs ? 0 : 1);
-					tabs->SetActivePage(i);
-					page->SetFocus();
-					return 0;
-				}
-		}
-	}
-	auto list = LoadSyscalls();
-	if (!list)
-		return 0;
+std::vector<CSyscallsPage::Row> CMainFrame::SyscallRows(SyscallList const& list) {
 	std::vector<CSyscallsPage::Row> rows;
-	for (auto const& call : list->Calls) {
+	for (auto const& call : list.Calls) {
 		auto const& entry = call.Entry;
 		CSyscallsPage::Row row{ entry.Number, ToWide(entry.Abi), ToWide(entry.Name) };
+		row.Parameters = ToWide(call.Parameters);
 		row.Entry = entry.Entry.empty() ? L"(none)" : ToWide(entry.Entry);
 		if (!entry.Compat.empty())
 			row.Entry += L", compat " + ToWide(entry.Compat);
@@ -2588,16 +2625,58 @@ LRESULT CMainFrame::OnSyscallsTab(WORD, WORD, HWND, BOOL&) {
 		row.Location = std::format(L"{}:{}{}", ToWide(call.Path), call.Line + 1, call.Found ? L"" : L"  (the table)");
 		rows.push_back(std::move(row));
 	}
+	return rows;
+}
+
+bool CMainFrame::ShowListPage(void* page) {
+	// an open tab of ours: shown (in its group)
+	for (auto tabs : { &m_Tabs, &m_SideTabs }) {
+		for (int i = 0; tabs->IsWindow() && i < tabs->GetPageCount(); i++)
+			if (tabs->GetPageData(i) == page) {
+				SetGroup(tabs == &m_Tabs ? 0 : 1);
+				tabs->SetActivePage(i);
+				::SetFocus(tabs->GetPageHWND(i));
+				return true;
+			}
+	}
+	return false;
+}
+
+LRESULT CMainFrame::OnSyscallsTab(WORD, WORD, HWND, BOOL&) {
+	if (!m_Source)
+		return 0;
+	// one tab for a version and architecture: an open one is shown
+	auto key = m_Source->Version() + "|" + m_PreferredArch;
+	for (auto page : m_SyscallPages)
+		if (page->Key == key && ShowListPage(page))
+			return 0;
+	auto tables = SyscallTables();
+	auto list = LoadSyscalls(tables.empty() ? std::string() : tables.front());
+	if (!list)
+		return 0;
+	std::vector<std::wstring> names;
+	for (auto const& table : tables)
+		names.push_back(ToWide(table));
 	auto page = new CSyscallsPage;
 	page->Key = key;
-	page->OnDestroyed = [this](CSyscallsPage* p) { m_SyscallPages.erase(p); };
+	page->OnDestroyed = [this](CSyscallsPage* p) { m_SyscallPages.erase(p); m_ListPages.erase(p); };
 	page->OnOpen = [this](CSyscallsPage::Row const& row) {
 		ToSideIfCtrl();
 		NavigateTo(row.Path, static_cast<int>(row.Line), static_cast<int>(row.Column), 0);
 	};
+	page->Loader = [this, tables](size_t index) {
+		std::vector<CSyscallsPage::Row> rows;
+		if (index < tables.size())
+			if (auto list = LoadSyscalls(tables[index])) {
+				rows = SyscallRows(*list);
+				SetStatusText(StatusMessage, list->Status.c_str());
+			}
+		return rows;
+	};
 	auto title = std::format(L"System calls ({})", ToWide(m_PreferredArch));
-	page->Create(Tabs(), title, std::move(rows), m_UIFont);
+	page->Create(Tabs(), title, std::move(names), SyscallRows(*list), m_UIFont);
 	m_SyscallPages.insert(page);
+	m_ListPages.insert(page);
 	Tabs().AddPage(page->m_hWnd, title.c_str(), TabImageFor(list->Table), page);
 	SetStatusText(StatusMessage, list->Status.c_str());
 	page->SetFocus();
@@ -2624,11 +2703,11 @@ LRESULT CMainFrame::OnIoctls(WORD, WORD, HWND, BOOL&) {
 	return 0;
 }
 
-LRESULT CMainFrame::OnCopyLayout(WORD, WORD, HWND, BOOL&) {
+std::optional<std::pair<std::string, StructLayout>> CMainFrame::LayoutAtCaret(char const* command) {
 	auto view = ActiveView();
 	auto resolver = view ? Resolver() : nullptr;
 	if (!resolver)
-		return 0;
+		return std::nullopt;
 	// the type named at the caret (a tag, or a typedef), else the struct the caret's in
 	auto [word, hint] = view->WordAtCaret();
 	std::optional<StructLayout> layout;
@@ -2649,11 +2728,56 @@ LRESULT CMainFrame::OnCopyLayout(WORD, WORD, HWND, BOOL&) {
 	}
 	if (!layout) {
 		::MessageBeep(MB_ICONWARNING);
-		SetStatusText(StatusMessage, L"Copy Layout: put the caret on a struct's or a typedef's name, or in a struct's definition");
-		return 0;
+		SetStatusText(StatusMessage, std::format(L"{}: put the caret on a struct's or a typedef's name, or in a struct's definition",
+			ToWide(command)).c_str());
+		return std::nullopt;
 	}
-	CopyToClipboard(m_hWnd, ToWide(name + "\n" + FormatLayout(*layout)));
-	SetStatusText(StatusMessage, std::format(L"Copied the layout of {}", ToWide(name)).c_str());
+	return std::pair{ name, std::move(*layout) };
+}
+
+LRESULT CMainFrame::OnCopyLayout(WORD, WORD, HWND, BOOL&) {
+	auto layout = LayoutAtCaret("Copy Layout");
+	if (!layout)
+		return 0;
+	CopyToClipboard(m_hWnd, ToWide(layout->first + "\n" + FormatLayout(layout->second)));
+	SetStatusText(StatusMessage, std::format(L"Copied the layout of {}", ToWide(layout->first)).c_str());
+	return 0;
+}
+
+LRESULT CMainFrame::OnShowLayout(WORD, WORD, HWND, BOOL&) {
+	auto found = LayoutAtCaret("Struct Layout");
+	if (!found)
+		return 0;
+	auto& [name, layout] = *found;
+	// one tab for a type in a version and model: an open one is shown
+	auto key = std::format("{}|{}|{}|{}", m_Source->Version(), LayoutModel().Name, m_Config ? m_ConfigPath.size() : 0, name);
+	for (auto page : m_LayoutPages)
+		if (page->Key == key && ShowListPage(page))
+			return 0;
+	std::wstring summary;
+	if (layout.Complete) {
+		summary = std::format(L"{} bytes", layout.Size);
+		if (layout.Holes)
+			summary += std::format(L", {} hole{} ({} bytes)", layout.Holes, layout.Holes == 1 ? L"" : L"s", layout.HoleBytes);
+		if (layout.Padding)
+			summary += std::format(L", {} bytes of padding at the end", layout.Padding);
+	}
+	else
+		summary = std::format(L"stops at {} (its size isn't known)", ToWide(layout.Unknown));
+	summary += L"    " + ToWide(LayoutAssumption());
+	auto page = new CLayoutPage;
+	page->Key = key;
+	page->OnDestroyed = [this](CLayoutPage* p) { m_LayoutPages.erase(p); m_ListPages.erase(p); };
+	page->OnOpen = [this](std::string const& path, uint32_t line) {
+		ToSideIfCtrl();
+		NavigateTo(path, static_cast<int>(line), 0, 0);
+	};
+	auto title = std::format(L"{} (layout)", ToWide(name));
+	page->Create(Tabs(), title, std::move(summary), std::move(layout), m_UIFont);
+	m_LayoutPages.insert(page);
+	m_ListPages.insert(page);
+	Tabs().AddPage(page->m_hWnd, title.c_str(), TabImageFor(found->second.Path), page);
+	page->SetFocus();
 	return 0;
 }
 
@@ -3767,10 +3891,12 @@ LRESULT CMainFrame::OnFindReferences(WORD, WORD, HWND, BOOL&) {
 		files.erase(documents.begin(), documents.end());
 	}
 
-	// CONFIG_FOO: Kconfig files say FOO (depends on FOO, select FOO, if FOO, config FOO)
+	// CONFIG_FOO: Kconfig files say FOO (depends on FOO, select FOO, if FOO, config FOO): those the index says name
+	// it, else every one
 	if (word.starts_with("CONFIG_") && word.size() > 7) {
 		std::vector<SourceFile> kconfigFiles;
-		for (auto const& file : AllFiles())
+		bool indexed = m_Db.IsOpen() && m_Db.IsVersionIndexed(m_Source->Version());
+		for (auto const& file : indexed ? m_Db.FindReferenceFiles(m_Source->Version(), word.substr(7)) : AllFiles())
 			if (LanguageFromPath(file.Path) == SourceLanguage::Kconfig)
 				kconfigFiles.push_back(file);
 		auto kconfigOptions = options;

@@ -35,6 +35,7 @@
     <ClInclude Include="IndexesDlg.h" />
     <ClInclude Include="OverviewRuler.h" />
     <ClInclude Include="SyscallsPage.h" />
+    <ClInclude Include="LayoutPage.h" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="KernelBrowser.rc" />

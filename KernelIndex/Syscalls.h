@@ -19,9 +19,14 @@ struct SyscallEntry {
 };
 std::vector<SyscallEntry> ParseSyscallTable(std::string_view text);
 
-// Where an architecture's table is, most likely first (its 64-bit one, then its only one, then the generic table
-// scripts/syscall.tbl that arm64, riscv and the newer ones use)
+// Where an architecture's tables may be, most likely first (its 64-bit one, then its only one, its 32-bit and other
+// ABIs' ones, then the generic scripts/syscall.tbl that riscv and the newer ones use)
 std::vector<std::string> SyscallTablePaths(std::string const& arch);
+
+// A system call's parameters from its definition's text (from the line SYSCALL_DEFINEn( or COMPAT_SYSCALL_DEFINEn(
+// is on, to its ')' or further): "unsigned int fd, char __user *buf, size_t count"; "void" for none; a plain
+// function's parameter list as written. nullopt when the text isn't either.
+std::optional<std::string> SyscallParameters(std::string_view text);
 
 // An ioctl command's definition: #define NAME _IO(type, nr), _IOR / _IOW / _IOWR(type, nr, argument type)
 struct IoctlDefine {

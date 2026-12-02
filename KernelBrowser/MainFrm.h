@@ -22,6 +22,7 @@
 #include "DiffPage.h"
 #include "HistoryView.h"
 #include "SyscallsPage.h"
+#include "LayoutPage.h"
 #include <Syscalls.h>
 #include "CloneDlg.h"
 #include "IndexesDlg.h"
@@ -205,6 +206,7 @@ public:
 		COMMAND_ID_HANDLER(ID_EDIT_COPY_LAYOUT, OnCopyLayout)
 		COMMAND_ID_HANDLER(ID_GO_SYSCALLS, OnSyscalls)
 		COMMAND_ID_HANDLER(ID_GO_SYSCALLS_TAB, OnSyscallsTab)
+		COMMAND_ID_HANDLER(ID_GO_LAYOUT, OnShowLayout)
 		COMMAND_ID_HANDLER(ID_SEARCH_IOCTLS, OnIoctls)
 		COMMAND_ID_HANDLER(ID_INDEX_MANAGE, OnManageIndexes)
 		COMMAND_ID_HANDLER(ID_HISTORY_COMPARE_TREE, OnCompareTree)
@@ -409,6 +411,7 @@ private:
 			std::string Path;
 			uint32_t Line{ 0 }, Column{ 0 };
 			bool Found{ false };
+			std::string Parameters;     // from its SYSCALL_DEFINEn
 		};
 		std::string Table;
 		std::vector<Call> Calls;
@@ -416,12 +419,19 @@ private:
 		bool Indexed{ false };
 		std::wstring Status;
 	};
-	std::optional<SyscallList> LoadSyscalls();
-	// tabs of system calls (not files: ViewAt and DiffAt say null for them)
+	std::optional<SyscallList> LoadSyscalls(std::string table = {});
+	std::vector<std::string> SyscallTables();
+	std::vector<CSyscallsPage::Row> SyscallRows(SyscallList const& list);
+	// tabs of lists (system calls, a struct's layout): not files, so ViewAt and DiffAt say null for them
 	std::unordered_set<CSyscallsPage*> m_SyscallPages;
+	std::unordered_set<CLayoutPage*> m_LayoutPages;
+	std::unordered_set<void*> m_ListPages;
 	bool IsViewData(void* data) const {
-		return !m_DiffPages.contains(data) && !m_SyscallPages.contains(static_cast<CSyscallsPage*>(data));
+		return !m_DiffPages.contains(data) && !m_ListPages.contains(data);
 	}
+	bool ShowListPage(void* page);
+	std::optional<std::pair<std::string, StructLayout>> LayoutAtCaret(char const* command);
+	LRESULT OnShowLayout(WORD, WORD, HWND, BOOL&);
 	// the call hierarchy of the function at the caret (or the one it's in); false if there's none
 	bool ShowCallHierarchyAtCaret(bool beep);
 	void OnBottomPageShown(int page);

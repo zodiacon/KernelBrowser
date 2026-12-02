@@ -360,3 +360,68 @@ TEST(Layout, UnnamedBitfields) {
 	EXPECT_EQ(layout.Fields.back().Offset, 4u);
 	EXPECT_EQ(layout.Size, 8u);
 }
+
+TEST(Layout, MacrosInBodiesAndConstants) {
+	// function-like macros, sizeof, casts, shifts and bit operations in constants
+	EvalContext context;
+	context.ValueOf = [](std::string const& name) -> std::optional<int64_t> {
+		return name == "BITS_PER_BYTE" ? std::optional<int64_t>(8) : std::nullopt;
+	};
+	context.Expand = [](std::string const& name, std::string const& arguments) -> std::optional<std::string> {
+		if (name == "BITS_TO_LONGS")
+			return "DIV_ROUND_UP(" + arguments + ", BITS_PER_TYPE(long))";
+		if (name == "DIV_ROUND_UP") {
+			auto comma = arguments.find(',');
+			return "(((" + arguments.substr(0, comma) + ") + (" + arguments.substr(comma + 1) + ") - 1) / (" + arguments.substr(comma + 1) + "))";
+		}
+		if (name == "BITS_PER_TYPE")
+			return "(sizeof(" + arguments + ") * BITS_PER_BYTE)";
+		if (name == "BIT")
+			return "(1UL << (" + arguments + "))";
+		return std::nullopt;
+	};
+	context.SizeOf = [](std::string const& type) -> std::optional<uint64_t> {
+		auto size = BuiltinSize(type);
+		return size ? std::optional<uint64_t>(size->Size) : std::nullopt;
+	};
+	EXPECT_EQ(EvaluateConstant("BITS_TO_LONGS(70)", context), std::optional<int64_t>(2));
+	EXPECT_EQ(EvaluateConstant("BIT(4) | 2", context), std::optional<int64_t>(18));
+	EXPECT_EQ(EvaluateConstant("(unsigned long)5 + 1", context), std::optional<int64_t>(6));
+	EXPECT_EQ(EvaluateConstant("~0 & 0xff", context), std::optional<int64_t>(255));
+	EXPECT_EQ(EvaluateConstant("17 % 5 << 1", context), std::optional<int64_t>(4));
+
+	// member-declaring macros expanded: DECLARE_BITMAP, struct_group
+	LayoutOracle oracle;
+	oracle.ValueOf = context.ValueOf;
+	oracle.Expand = [&](std::string const& name, std::string const& arguments) -> std::optional<std::string> {
+		if (name == "DECLARE_BITMAP") {
+			auto comma = arguments.find(',');
+			return "unsigned long " + arguments.substr(0, comma) + "[BITS_TO_LONGS(" + arguments.substr(comma + 1) + ")]";
+		}
+		if (name == "struct_group") {
+			auto comma = arguments.find(',');
+			auto members = arguments.substr(comma + 1);
+			return "union { struct { " + members + " }; struct { " + members + " } " + arguments.substr(0, comma) + "; }";
+		}
+		return context.Expand(name, arguments);
+	};
+	auto layout = LayOut("\tint first;\n\tDECLARE_BITMAP(bits, 70);\n\tstruct_group(pair,\n\t\tint a;\n\t\tint b;\n\t);\n", false, oracle);
+	ASSERT_TRUE(layout.Complete) << layout.Unknown;
+	ASSERT_GE(layout.Fields.size(), 5u);
+	EXPECT_EQ(layout.Fields[0].Line, 0u);
+	EXPECT_EQ(layout.Fields[2].Name, "bits");
+	EXPECT_EQ(layout.Fields[2].Offset, 8u);
+	EXPECT_EQ(layout.Fields[2].Size, 16u);
+	EXPECT_EQ(layout.Fields[2].Line, 1u);
+	EXPECT_EQ(layout.Fields[3].Name, "a");
+	EXPECT_EQ(layout.Fields[3].Offset, 24u);
+	EXPECT_EQ(layout.Fields.back().Name, "pair");
+	EXPECT_EQ(layout.Fields.back().Offset, 24u);
+	EXPECT_EQ(layout.Size, 32u);
+
+	// a macro it can't expand: the layout stops there, naming it
+	LayoutOracle none;
+	auto unknown = LayOut("\tint a;\n\tMYSTERY(x);\n", false, none);
+	EXPECT_FALSE(unknown.Complete);
+	EXPECT_EQ(unknown.Unknown, "MYSTERY");
+}

@@ -203,3 +203,24 @@ TEST(Parser, ContextLockStruct) {
 	ASSERT_NE(m, nullptr);
 	EXPECT_EQ(m->Scope, "mutex");
 }
+
+TEST(Parser, GeneratedTypes) {
+	// as include/linux/seqlock_types.h makes seqcount_spinlock_t
+	auto defs = Parse(
+		"#define SEQCOUNT_LOCKNAME(lockname, locktype, preemptible, lockbase)\t\\\n"
+		"typedef struct seqcount_##lockname {\t\t\t\t\t\\\n"
+		"\tseqcount_t\t\tseqcount;\t\t\t\t\\\n"
+		"\t__SEQ_LOCK(locktype\t*lock);\t\t\t\t\t\\\n"
+		"} seqcount_##lockname##_t;\n"
+		"\n"
+		"SEQCOUNT_LOCKNAME(raw_spinlock, raw_spinlock_t,  false,    raw_spin)\n"
+		"SEQCOUNT_LOCKNAME(spinlock,     spinlock_t,      __SEQ_RT, spin)\n");
+	auto s = Find(defs, "seqcount_spinlock", SymbolKind::Struct);
+	ASSERT_NE(s, nullptr);
+	EXPECT_EQ(s->Line, 7u);
+	EXPECT_EQ(s->Column, 18u);
+	auto t = Find(defs, "seqcount_spinlock_t", SymbolKind::Typedef);
+	ASSERT_NE(t, nullptr);
+	EXPECT_EQ(t->Line, 7u);
+	EXPECT_NE(Find(defs, "seqcount_raw_spinlock_t", SymbolKind::Typedef), nullptr);
+}

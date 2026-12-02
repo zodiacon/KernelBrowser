@@ -105,8 +105,10 @@ IndexStats Indexer::IndexVersion(std::filesystem::path const& sourceLocation, st
 					std::string blanked;
 					if (language == SourceLanguage::C)
 						result.Definitions = parser.Parse(*text);
-					if (language == SourceLanguage::Kconfig)
+					if (language == SourceLanguage::Kconfig) {
 						result.Definitions = ParseKconfig(*text);
+						blanked = BlankMakefileComments(*text);     // its symbols are references too ('#' comments)
+					}
 					else if (language == SourceLanguage::Makefile)
 						blanked = BlankMakefileComments(*text);
 					else if (language == SourceLanguage::Rst) {

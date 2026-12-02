@@ -42,7 +42,7 @@ std::vector<SyscallEntry> ParseSyscallTable(std::string_view text) {
 			continue;
 		SyscallEntry entry{ number, std::string(fields[1]), std::string(fields[2]) };
 		// "sys_foo/ptregs" (older x86 tables): the function's name
-		auto entryPoint = [](std::string_view f) { return std::string(f.substr(0, f.find('/'))); };
+		auto entryPoint = [](std::string_view f) { return f == "-" ? std::string() : std::string(f.substr(0, f.find('/'))); };
 		if (fields.size() > 3)
 			entry.Entry = entryPoint(fields[3]);
 		if (fields.size() > 4)
@@ -57,7 +57,64 @@ std::vector<std::string> SyscallTablePaths(std::string const& arch) {
 	auto a = "arch/" + arch;
 	return { a + "/entry/syscalls/syscall_64.tbl", a + "/tools/syscall_64.tbl", a + "/kernel/syscalls/syscall_n64.tbl",
 		a + "/tools/syscall.tbl", a + "/kernel/syscalls/syscall.tbl", a + "/entry/syscalls/syscall_32.tbl",
+		a + "/tools/syscall_32.tbl", a + "/kernel/syscalls/syscall_n32.tbl", a + "/kernel/syscalls/syscall_o32.tbl",
 		"scripts/syscall.tbl" };
+}
+
+std::optional<std::string> SyscallParameters(std::string_view text) {
+	auto define = text.find("SYSCALL_DEFINE");
+	auto open = text.find('(', define == std::string_view::npos ? 0 : define);
+	if (open == std::string_view::npos)
+		return std::nullopt;
+	// the arguments, apart at the commas outside parentheses
+	std::vector<std::string> arguments;
+	std::string current;
+	int depth = 0;
+	bool closed = false;
+	for (size_t i = open + 1; i < text.size(); i++) {
+		char c = text[i];
+		if (c == '(')
+			depth++;
+		else if (c == ')' && depth-- == 0) {
+			closed = true;
+			break;
+		}
+		if (c == ',' && depth == 0) {
+			arguments.emplace_back(Trim(current));
+			current.clear();
+			continue;
+		}
+		current += c == '\t' || c == '\n' || c == '\r' ? ' ' : c;
+	}
+	if (!closed)
+		return std::nullopt;
+	arguments.emplace_back(Trim(current));
+	// spaces collapsed
+	for (auto& a : arguments) {
+		std::string collapsed;
+		for (char c : a)
+			if (c != ' ' || (!collapsed.empty() && collapsed.back() != ' '))
+				collapsed += c;
+		a = collapsed;
+	}
+	if (define == std::string_view::npos) {
+		// a plain function: its parameters as written
+		std::string list;
+		for (auto const& a : arguments)
+			list += (list.empty() ? "" : ", ") + a;
+		return list.empty() ? std::string("void") : list;
+	}
+	// SYSCALL_DEFINEn(name, type, arg, type, arg...)
+	if (arguments.empty() || (arguments.size() - 1) % 2 != 0)
+		return std::nullopt;
+	if (arguments.size() == 1)
+		return std::string("void");
+	std::string list;
+	for (size_t i = 1; i + 1 < arguments.size(); i += 2) {
+		auto const& type = arguments[i];
+		list += (list.empty() ? "" : ", ") + type + (type.ends_with('*') ? "" : " ") + arguments[i + 1];
+	}
+	return list;
 }
 
 std::optional<IoctlDefine> ParseIoctlDefine(std::string_view line) {
