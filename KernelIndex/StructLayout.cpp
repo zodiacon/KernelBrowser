@@ -489,13 +489,62 @@ std::optional<int64_t> EvaluateConstant(std::string_view expression, std::functi
 	return Evaluator(Trim(expression), valueOf).Run();
 }
 
+bool IsDebugOption(std::string_view name) {
+	if (name.starts_with("CONFIG_"))
+		name.remove_prefix(7);
+	if (name == "SLUB_DEBUG")
+		return false;    // on by default
+	if (name.find("DEBUG") != std::string_view::npos)
+		return true;
+	static constexpr std::string_view prefixes[] = { "LOCKDEP", "LOCK_STAT", "PROVE_", "KASAN", "KCSAN", "KMSAN", "KFENCE",
+		"KCOV", "GCOV", "UBSAN", "KMEMLEAK", "PAGE_OWNER", "PAGE_POISONING", "PREEMPT_RT", "TRACE_IRQFLAGS", "DEBUG_",
+		"FAULT_INJECTION", "FAIL_", "KUNIT", "RANDSTRUCT", "LATENCYTOP", "LOCK_TORTURE", "RCU_TORTURE", "TORTURE" };
+	return std::ranges::any_of(prefixes, [&](std::string_view p) { return name.starts_with(p); });
+}
+
+// "if..." (the directive's word on): whether it's on debugging options only, and then whether it's taken with them off
+std::optional<bool> DebugOnlyCondition(std::string_view directive) {
+	bool negative = directive.starts_with("ifndef");
+	auto condition = directive.substr(directive.starts_with("ifdef") || directive.starts_with("ifndef") ? 6 : 2);
+	int names = 0, debug = 0;
+	for (size_t i = 0; i < condition.size();) {
+		if (!IsIdentStart(condition[i]) || (i > 0 && IsIdentChar(condition[i - 1]))) {
+			i++;
+			continue;
+		}
+		auto start = i;
+		while (i < condition.size() && IsIdentChar(condition[i]))
+			i++;
+		auto word = condition.substr(start, i - start);
+		if (word == "defined" || word == "IS_ENABLED" || word == "IS_BUILTIN" || word == "IS_MODULE" || word == "IS_REACHABLE")
+			continue;
+		names++;
+		debug += word.starts_with("CONFIG_") && IsDebugOption(word) ? 1 : 0;
+	}
+	if (names == 0 || debug != names || condition.find("!=") != std::string_view::npos)
+		return std::nullopt;
+	// with every option off: #ifdef X, #if defined(X) (&& or || more of them) are false; #ifndef X, #if !defined(X)
+	// true; a mix of ! and && or || isn't worked out
+	auto bangs = std::ranges::count(condition, '!');
+	bool combined = condition.find("&&") != std::string_view::npos || condition.find("||") != std::string_view::npos;
+	if (bangs > 1 || (bangs == 1 && (combined || negative)))
+		return std::nullopt;
+	if (bangs == 1)
+		negative = true;
+	return !negative;      // true: the first branch isn't taken
+}
+
 StructLayout LayOut(std::string_view body, bool isUnion, LayoutOracle const& oracle, bool packed) {
 	// comments, strings and the preprocessor's lines out; the lines the #if's leave out too
 	auto blanked = BlankCommentsAndStrings(body);
 	uint32_t line = 0;
 	bool directive = false;
-	// with no word on the #if's, the first branch of each counts (both of an #ifdef / #else would be too many)
-	std::vector<bool> elseBranch;
+	// with no word on the #if's (no .config), one branch of each counts (both of an #ifdef / #else would be too many):
+	// the #else of a condition on debugging options only (off in a usual build), else the first
+	struct Branch {
+		int Taken, Current;
+	};
+	std::vector<Branch> branches;
 	for (size_t i = 0, lineStart = 0; i <= blanked.size(); i++) {
 		if (i == blanked.size() || blanked[i] == '\n') {
 			auto text = std::string_view(blanked).substr(lineStart, i - lineStart);
@@ -504,14 +553,17 @@ StructLayout LayOut(std::string_view body, bool isUnion, LayoutOracle const& ora
 			if (startsDirective && !directive && !oracle.Active) {
 				auto word = text.substr(first + 1);
 				word = word.substr(word.find_first_not_of(" \t") == std::string_view::npos ? word.size() : word.find_first_not_of(" \t"));
-				if (word.starts_with("if"))
-					elseBranch.push_back(false);
-				else if ((word.starts_with("el")) && !elseBranch.empty())
-					elseBranch.back() = true;
-				else if (word.starts_with("endif") && !elseBranch.empty())
-					elseBranch.pop_back();
+				if (word.starts_with("if")) {
+					auto debugOnly = DebugOnlyCondition(word);
+					branches.push_back({ debugOnly && *debugOnly ? 1 : 0, 0 });
+				}
+				else if (word.starts_with("el") && !branches.empty())
+					branches.back().Current++;
+				else if (word.starts_with("endif") && !branches.empty())
+					branches.pop_back();
 			}
-			bool inactive = oracle.Active ? !oracle.Active(line) : std::ranges::find(elseBranch, true) != elseBranch.end();
+			bool inactive = oracle.Active ? !oracle.Active(line)
+				: std::ranges::any_of(branches, [](Branch const& b) { return b.Current != b.Taken; });
 			if (directive || startsDirective || inactive)
 				std::fill(blanked.begin() + lineStart, blanked.begin() + i, ' ');
 			// a directive goes on while its lines end with '\'

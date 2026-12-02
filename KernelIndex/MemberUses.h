@@ -73,6 +73,15 @@ public:
 	// a struct's or union's layout from its definition (x86-64; see StructLayout.h); the lines a .config leaves out
 	// of a file, when one's loaded (each #if's counted otherwise)
 	std::optional<StructLayout> Layout(DefinitionLocation const& definition);
+	// a type's layout by name (a struct or union tag, or a typedef of one, spelled out or not); the first complete one
+	std::optional<StructLayout> TypeLayout(TypeName const& type);
+	// a member's place in its struct (the one named by its Scope whose lines hold it)
+	struct MemberPlacement {
+		LayoutField Field;
+		DefinitionLocation Container;
+		uint64_t ContainerSize{ 0 };
+	};
+	std::optional<MemberPlacement> PlaceMember(DefinitionLocation const& member);
 	std::function<std::vector<std::pair<uint32_t, uint32_t>>(std::string const& path, std::string_view text)> InactiveLines;
 
 	// the member's definition, nullopt when a type along the way isn't known

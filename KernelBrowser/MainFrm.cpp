@@ -1,4 +1,5 @@
 #include "pch.h"
+#include <Kconfig.h>
 #include "MainFrm.h"
 #include "SourceView.h"
 #include "AboutDlg.h"
@@ -150,6 +151,7 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_HISTORY_FUNCTION, view != nullptr && HasHistory());
 	UIEnable(ID_HISTORY_LINE_CHANGE, view != nullptr && HasHistory());
 	UIEnable(ID_GO_TYPE_HIERARCHY, view != nullptr);
+	UIEnable(ID_EDIT_COPY_LAYOUT, view != nullptr);
 	UISetCheck(ID_WINDOW_SPLIT_EDITOR, SideVisible());
 	UIEnable(ID_WINDOW_OTHER_GROUP, SideVisible());
 	UIEnable(ID_WINDOW_MOVE_TO_GROUP, view != nullptr);
@@ -285,6 +287,7 @@ LRESULT CMainFrame::OnDestroy(UINT, WPARAM, LPARAM, BOOL& bHandled) {
 	StopIndexing();
 	StopSearch();
 	StopCallers();
+	StopSelectors();
 	if (m_Clone) {
 		// a clone isn't left running without the app: it's stopped (the folder stays, incomplete)
 		m_Clone->Cancelled = true;
@@ -394,6 +397,8 @@ bool CMainFrame::OpenSourceLocation(std::wstring const& path, std::string const&
 	StopIndexing();
 	StopSearch();
 	StopCallers();
+	StopSelectors();
+	m_Selectors.reset();
 	m_CallTree.Clear();
 	m_HaveAllFiles = false;
 	m_Tabs.RemoveAllPages();
@@ -461,6 +466,7 @@ bool CMainFrame::SwitchVersion(std::string const& version) {
 	StopIndexing();
 	StopSearch();
 	StopCallers();
+	StopSelectors();
 	m_CallTree.Clear();
 	m_HaveAllFiles = false;
 	m_LastVersion = version;
@@ -1488,6 +1494,121 @@ std::vector<std::string_view> CMainFrame::FileLines(std::string const& path) {
 	return lines;
 }
 
+std::string CMainFrame::KconfigSummary(DefinitionLocation const& d) {
+	if (!d.Name.starts_with("CONFIG_"))
+		return {};
+	auto name = d.Name.substr(7);
+	auto value = [&](std::string const& symbol) -> std::string {
+		if (!m_Config)
+			return {};
+		auto it = m_Config->Values.find("CONFIG_" + symbol);
+		return it == m_Config->Values.end() ? std::string(" (not set)") : " (=" + it->second + ")";
+	};
+	std::string out = "\n\n";
+	if (m_Config) {
+		auto it = m_Config->Values.find(d.Name);
+		out += it == m_Config->Values.end() ? std::format("{} is not set in the .config", d.Name)
+			: std::format("{}={} in the .config", d.Name, it->second);
+	}
+	else
+		out += "no .config loaded (View > Load .config shows the values)";
+
+	// what it depends on, each symbol's value
+	auto lines = FileLines(d.Path);
+	std::string entryText;
+	for (auto i = d.Line; i <= d.EndLine && i < lines.size(); i++)
+		entryText += std::string(lines[i]) + "\n";
+	auto entry = ParseKconfigEntry(entryText);
+	if (m_Config && !entry.DependsOn.empty()) {
+		std::string depends;
+		for (auto const& expression : entry.DependsOn)
+			for (auto const& symbol : KconfigSymbols(expression))
+				depends += (depends.empty() ? "" : ", ") + symbol + value(symbol);
+		out += "\ndepends on: " + depends;
+	}
+
+	// the options selecting or implying it: every Kconfig file's selects, read once per version on a thread
+	if (m_Source) {
+		if (!m_Selectors || m_SelectorsVersion != m_Source->Version()) {
+			StartSelectors();
+			out += "\nselected by: (reading the Kconfig files; hover again)";
+			return out;
+		}
+		static std::vector<std::pair<std::string, bool>> const none;
+		auto it = m_Selectors->find(name);
+		auto const& selectors = it == m_Selectors->end() ? none : it->second;
+		for (bool imply : { false, true }) {
+			std::string list;
+			size_t count = 0;
+			for (auto const& [selector, implies] : selectors) {
+				if (implies != imply)
+					continue;
+				if (count++ < 12)
+					list += (list.empty() ? "" : ", ") + selector + value(selector);
+			}
+			if (count > 12)
+				list += std::format(" and {} more", count - 12);
+			if (!list.empty())
+				out += std::format("\n{} by: {}", imply ? "implied" : "selected", list);
+		}
+	}
+	return out;
+}
+
+void CMainFrame::StartSelectors() {
+	if (!m_Source || m_SelectorsPending == m_Source->Version())
+		return;
+	StopSelectors();
+	m_SelectorsPending = m_Source->Version();
+	std::vector<SourceFile> files;
+	for (auto const& file : AllFiles())
+		if (LanguageFromPath(file.Path) == SourceLanguage::Kconfig)
+			files.push_back(file);
+	m_SelectorsJob = std::jthread([hWnd = m_hWnd, version = m_Source->Version(), files = std::move(files),
+		reader = m_Source->CreateReader()](std::stop_token stop) {
+		::SetThreadDescription(::GetCurrentThread(), L"Kconfig selects");
+		auto result = std::make_unique<SelectorsResult>();
+		result->Version = version;
+		for (auto const& file : files) {
+			if (stop.stop_requested())
+				return;
+			if (auto text = reader->Read(file)) {
+				for (auto& s : KconfigSelects(*text)) {
+					auto& list = result->Map[s.Target];
+					std::pair<std::string, bool> entry{ std::move(s.Selector), s.Imply };
+					if (std::ranges::find(list, entry) == list.end())
+						list.push_back(std::move(entry));
+				}
+			}
+		}
+		if (!stop.stop_requested())
+			::PostMessage(hWnd, WM_SELECTORS_DONE, 0, reinterpret_cast<LPARAM>(result.release()));
+		});
+}
+
+void CMainFrame::StopSelectors() {
+	if (m_SelectorsJob.joinable()) {
+		m_SelectorsJob.request_stop();
+		m_SelectorsJob.join();
+	}
+	MSG msg;
+	while (::PeekMessage(&msg, m_hWnd, WM_SELECTORS_DONE, WM_SELECTORS_DONE, PM_REMOVE))
+		delete reinterpret_cast<SelectorsResult*>(msg.lParam);
+	m_SelectorsPending.clear();
+}
+
+LRESULT CMainFrame::OnSelectorsDone(UINT, WPARAM, LPARAM lParam, BOOL&) {
+	std::unique_ptr<SelectorsResult> result(reinterpret_cast<SelectorsResult*>(lParam));
+	if (m_SelectorsJob.joinable())
+		m_SelectorsJob.join();
+	m_SelectorsPending.clear();
+	if (!m_Source || result->Version != m_Source->Version())
+		return 0;
+	m_SelectorsVersion = result->Version;
+	m_Selectors = std::make_unique<SelectorMap>(std::move(result->Map));
+	return 0;
+}
+
 std::optional<ExportInfo> CMainFrame::ExportOf(std::string const& name) {
 	// the EXPORT_SYMBOL...(name) in a file defining it (a function's or variable's definition, not a prototype)
 	if (!m_Source || !m_Db.IsOpen())
@@ -1590,20 +1711,37 @@ std::string CMainFrame::DescribeDefinition(DefinitionLocation const& d, size_t o
 	if ((d.Kind == SymbolKind::Struct || d.Kind == SymbolKind::Union || d.Kind == SymbolKind::Enum ||
 		d.Kind == SymbolKind::Typedef || d.Kind == SymbolKind::Config) && last < d.EndLine)
 		out += "\t...\n";
-	// a struct's or union's layout, as pahole would show it
-	if (d.Kind == SymbolKind::Struct || d.Kind == SymbolKind::Union) {
-		if (auto resolver = Resolver()) {
-			if (auto layout = resolver->Layout(d))
-				out += "\n" + FormatLayout(*layout);
+	// a Kconfig option: its value in the .config, its dependencies' and what selects or implies it
+	if (d.Kind == SymbolKind::Config)
+		out += KconfigSummary(d);
+	// a struct's or union's layout, as pahole would show it (a typedef's of one too); a member's place in its struct
+	if (auto resolver = (d.Kind == SymbolKind::Struct || d.Kind == SymbolKind::Union || d.Kind == SymbolKind::Typedef ||
+		d.Kind == SymbolKind::Member) ? Resolver() : nullptr) {
+		if (d.Kind == SymbolKind::Member) {
+			if (auto place = resolver->PlaceMember(d)) {
+				out += std::format("\noffset {} (0x{:x}), size {}", place->Field.Offset, place->Field.Offset, place->Field.Size);
+				if (place->Field.Bits)
+					out += std::format(", {} bits", place->Field.Bits);
+				out += std::format(" in {} {}", place->Container.Kind == SymbolKind::Union ? "union" : "struct", place->Container.Name);
+				if (place->ContainerSize)
+					out += std::format(" ({} bytes)", place->ContainerSize);
+				out += std::format(", cacheline {} (x86-64, {})", place->Field.Offset / 64, LayoutAssumption());
+			}
 		}
+		else if (auto layout = d.Kind == SymbolKind::Typedef ? resolver->TypeLayout({ d.Name, false }) : resolver->Layout(d))
+			out += "\n" + FormatLayout(*layout);
 	}
 	while (!out.empty() && out.back() == '\n')
 		out.pop_back();
 	return out;
 }
 
+std::string CMainFrame::LayoutAssumption() const {
+	return m_Config ? "#ifs per the .config" : "no .config: debugging options off, other #ifs' first branch";
+}
+
 std::string CMainFrame::FormatLayout(StructLayout const& layout) const {
-	auto counted = m_Config ? std::string("#ifs per the .config") : std::string("no .config: each #if's first branch");
+	auto counted = LayoutAssumption();
 	std::string out;
 	if (layout.Complete) {
 		out = std::format("layout (x86-64, {}): {} bytes", counted, layout.Size);
@@ -1616,10 +1754,17 @@ std::string CMainFrame::FormatLayout(StructLayout const& layout) const {
 		out = std::format("layout (x86-64, {}): stops at {} (its size isn't known)", counted, layout.Unknown);
 	out += "\n  offset  size\n";
 	size_t shown = 0;
+	uint64_t cacheline = 1;
 	for (auto const& field : layout.Fields) {
 		if (shown++ == 60) {
 			out += std::format("  ... {} more\n", layout.Fields.size() - 60);
 			break;
+		}
+		// as pahole marks them: where a member starts past a 64-byte boundary
+		if (field.Offset >= cacheline * 64) {
+			cacheline = field.Offset / 64;
+			out += std::format("          /* --- cacheline {} boundary ({} bytes) --- */\n", cacheline, cacheline * 64);
+			cacheline++;
 		}
 		std::string what = field.Hole ? "/* hole */" : field.Type + " " + field.Name;
 		if (field.Bits)
@@ -2089,6 +2234,8 @@ void CMainFrame::ShowContextMenu(CSourceView* view, POINT screen) {
 			add(ID_GO_CALL_HIERARCHY, L"Call &Hierarchy\tShift+Alt+H");
 		if (isType && code)
 			add(ID_GO_TYPE_HIERARCHY, L"T&ype Hierarchy\tCtrl+Alt+T");
+		if ((isType || kind == SymbolKind::Typedef) && code)
+			add(ID_EDIT_COPY_LAYOUT, L"Copy La&yout");
 		if (kind == SymbolKind::Function && HasHistory() && std::ranges::any_of(view->Definitions(), [&](SymbolDef const& d) {
 			return d.Kind == SymbolKind::Function && d.Name == word; }))
 			add(ID_HISTORY_FUNCTION, L"F&unction History\tCtrl+Alt+Shift+H");
@@ -2115,6 +2262,39 @@ void CMainFrame::ShowContextMenu(CSourceView* view, POINT screen) {
 	auto id = menu.TrackPopupMenu(TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN, screen.x, screen.y, m_hWnd);
 	if (id != 0)
 		SendMessage(WM_COMMAND, MAKEWPARAM(id, 0), 0);
+}
+
+LRESULT CMainFrame::OnCopyLayout(WORD, WORD, HWND, BOOL&) {
+	auto view = ActiveView();
+	auto resolver = view ? Resolver() : nullptr;
+	if (!resolver)
+		return 0;
+	// the type named at the caret (a tag, or a typedef), else the struct the caret's in
+	auto [word, hint] = view->WordAtCaret();
+	std::optional<StructLayout> layout;
+	std::string name;
+	if (!word.empty() && IsIdentStart(word[0])) {
+		layout = resolver->TypeLayout({ word, hint == LookupHint::Tag });
+		if (!layout && hint != LookupHint::Tag)
+			layout = resolver->TypeLayout({ word, true });
+		name = word;
+	}
+	if (!layout) {
+		auto line = static_cast<uint32_t>(view->CurrentLine());
+		for (auto const& d : view->Definitions())
+			if ((d.Kind == SymbolKind::Struct || d.Kind == SymbolKind::Union) && d.Line <= line && line <= d.EndLine)
+				name = d.Name;
+		if (!name.empty())
+			layout = resolver->TypeLayout({ name, true });
+	}
+	if (!layout) {
+		::MessageBeep(MB_ICONWARNING);
+		SetStatusText(StatusMessage, L"Copy Layout: put the caret on a struct's or a typedef's name, or in a struct's definition");
+		return 0;
+	}
+	CopyToClipboard(m_hWnd, ToWide(name + "\n" + FormatLayout(*layout)));
+	SetStatusText(StatusMessage, std::format(L"Copied the layout of {}", ToWide(name)).c_str());
+	return 0;
 }
 
 LRESULT CMainFrame::OnTypeHierarchy(WORD, WORD, HWND, BOOL&) {

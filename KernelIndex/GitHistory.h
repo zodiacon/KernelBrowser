@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
+#include <string_view>
 #include <optional>
 #include <string>
 #include <vector>
@@ -30,12 +32,22 @@ std::vector<FileChange> FileChanges(std::vector<std::string> const& versions, st
 	std::vector<std::string> const& paths, bool renames);
 
 // The file's path and blob in each version, followed back through renames: where it isn't at its path in a version,
-// the files the next newer version doesn't have any more are looked at (the same name, or the same folder) for one
-// with much the same content. "" for both where the version doesn't have it.
+// the files the next newer version doesn't have any more are looked at (PickRenameSource). "" for both where the
+// version doesn't have it.
 struct FileVersions {
 	std::vector<std::string> Paths, Keys;
 };
 FileVersions GitFileVersions(std::string const& repository, std::vector<std::string> const& versions, std::string const& path);
+
+// Which of the files gone in a version the one at path (blob key, text newText) came from: the same content anywhere;
+// else the most similar (half its lines) with the same name or in the same folder; else, moved and renamed at once,
+// the most similar (60%) with the same extension, when there are few enough of those to compare (300).
+struct RenameCandidate {
+	std::string Path, Key;
+};
+std::optional<size_t> PickRenameSource(std::string const& path, std::string const& key, std::string_view newText,
+	std::vector<RenameCandidate> const& removed, std::function<std::string(RenameCandidate const&)> const& textOf);
+double TextSimilarity(std::string_view a, std::string_view b);   // the share of lines in common, 0 to 1
 
 struct BlameHunk {
 	uint32_t FirstLine{ 0 };    // 0-based, in the blamed version

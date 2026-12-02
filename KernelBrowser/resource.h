@@ -108,13 +108,14 @@
 #define ID_HISTORY_LINE_CHANGE          32839
 #define ID_GO_TYPE_HIERARCHY            32840
 #define ID_WINDOW_CLOSE_OTHERS          32841
+#define ID_EDIT_COPY_LAYOUT             32842
 
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        220
-#define _APS_NEXT_COMMAND_VALUE         32842
+#define _APS_NEXT_COMMAND_VALUE         32843
 #define _APS_NEXT_CONTROL_VALUE         1019
 #define _APS_NEXT_SYMED_VALUE           101
 #endif

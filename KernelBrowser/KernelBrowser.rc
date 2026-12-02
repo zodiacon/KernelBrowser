@@ -57,6 +57,7 @@ BEGIN
         MENUITEM "&Copy\tCtrl+C",                ID_EDIT_COPY
         MENUITEM "Copy &Path",                   ID_EDIT_COPY_PATH
         MENUITEM "Copy &Location\tCtrl+Shift+C", ID_EDIT_COPY_LOCATION
+        MENUITEM "Copy La&yout",                ID_EDIT_COPY_LAYOUT
     END
     POPUP "&Go"
     BEGIN

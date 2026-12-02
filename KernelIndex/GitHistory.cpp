@@ -147,35 +147,70 @@ namespace {
 		git_diff* diff = nullptr;
 		if (git_diff_tree_to_tree(&diff, repo, older, newer, nullptr) != 0)
 			return std::nullopt;
-		auto slash = path.rfind('/');
-		auto folder = slash == std::string::npos ? std::string() : path.substr(0, slash + 1);
-		auto name = path.substr(folder.size());
-		git_oid newOid;
-		std::string newText;
-		if (git_oid_fromstr(&newOid, key.c_str()) == 0)
-			newText = BlobText(repo, &newOid);
-		std::optional<std::pair<std::string, std::string>> best;
-		double bestScore = 0.5;
+		std::vector<RenameCandidate> removed;
 		for (size_t i = 0, n = git_diff_num_deltas(diff); i < n; i++) {
 			auto delta = git_diff_get_delta(diff, i);
-			if (delta->status != GIT_DELTA_DELETED)
-				continue;
-			std::string oldPath = delta->old_file.path;
-			auto oldSlash = oldPath.rfind('/');
-			auto oldFolder = oldSlash == std::string::npos ? std::string() : oldPath.substr(0, oldSlash + 1);
-			if (oldPath.substr(oldFolder.size()) != name && oldFolder != folder)
-				continue;
-			if (git_oid_equal(&delta->old_file.id, &newOid))
-				return std::pair{ oldPath, OidText(&delta->old_file.id) };   // the same content: that's it
-			auto score = Similarity(BlobText(repo, &delta->old_file.id), newText);
-			if (score > bestScore) {
-				bestScore = score;
-				best = std::pair{ oldPath, OidText(&delta->old_file.id) };
-			}
+			if (delta->status == GIT_DELTA_DELETED)
+				removed.push_back({ delta->old_file.path, OidText(&delta->old_file.id) });
 		}
 		git_diff_free(diff);
-		return best;
+		std::string newText;
+		git_oid newOid;
+		if (git_oid_fromstr(&newOid, key.c_str()) == 0)
+			newText = BlobText(repo, &newOid);
+		auto pick = PickRenameSource(path, key, newText, removed, [&](RenameCandidate const& c) {
+			git_oid oid;
+			return git_oid_fromstr(&oid, c.Key.c_str()) == 0 ? BlobText(repo, &oid) : std::string();
+			});
+		if (!pick)
+			return std::nullopt;
+		return std::pair{ removed[*pick].Path, removed[*pick].Key };
 	}
+}
+
+double TextSimilarity(std::string_view a, std::string_view b) {
+	return Similarity(a, b);
+}
+
+std::optional<size_t> PickRenameSource(std::string const& path, std::string const& key, std::string_view newText,
+	std::vector<RenameCandidate> const& removed, std::function<std::string(RenameCandidate const&)> const& textOf) {
+	auto split = [](std::string const& p) {
+		auto slash = p.rfind('/');
+		auto folder = slash == std::string::npos ? std::string() : p.substr(0, slash + 1);
+		return std::pair{ folder, p.substr(folder.size()) };
+	};
+	auto extension = [](std::string const& name) {
+		auto dot = name.rfind('.');
+		return dot == std::string::npos ? std::string() : name.substr(dot);
+	};
+	// the same content, wherever it was
+	for (size_t i = 0; i < removed.size(); i++)
+		if (removed[i].Key == key)
+			return i;
+	auto [folder, name] = split(path);
+	auto best = [&](auto&& eligible, double threshold) -> std::optional<size_t> {
+		std::optional<size_t> found;
+		for (size_t i = 0; i < removed.size(); i++) {
+			if (!eligible(removed[i]))
+				continue;
+			if (auto score = Similarity(textOf(removed[i]), newText); score > threshold) {
+				threshold = score;
+				found = i;
+			}
+		}
+		return found;
+	};
+	if (auto found = best([&](RenameCandidate const& c) {
+		auto [f, n] = split(c.Path);
+		return n == name || f == folder;
+		}, 0.5))
+		return found;
+	// moved and renamed at once
+	auto ext = extension(name);
+	auto sameKind = [&](RenameCandidate const& c) { return extension(split(c.Path).second) == ext; };
+	if (std::ranges::count_if(removed, sameKind) > 300)
+		return std::nullopt;
+	return best(sameKind, 0.6);
 }
 
 FileVersions GitFileVersions(std::string const& repository, std::vector<std::string> const& versions, std::string const& path) {

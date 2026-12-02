@@ -1028,3 +1028,32 @@ std::optional<int64_t> MemberResolver::MacroValue(std::string const& name, int d
 	}
 	return m_Values[name] = value;
 }
+
+std::optional<StructLayout> MemberResolver::TypeLayout(TypeName const& type) {
+	std::optional<StructLayout> first;
+	for (auto const& container : Containers(type)) {
+		auto layout = Layout(container);
+		if (layout && layout->Complete)
+			return layout;
+		if (layout && !first)
+			first = std::move(layout);
+	}
+	return first;
+}
+
+std::optional<MemberResolver::MemberPlacement> MemberResolver::PlaceMember(DefinitionLocation const& member) {
+	if (member.Scope.empty())
+		return std::nullopt;
+	for (auto const& d : Definitions(member.Scope)) {
+		if ((d.Kind != SymbolKind::Struct && d.Kind != SymbolKind::Union) || d.Path != member.Path || member.Line < d.Line ||
+			member.Line > d.EndLine)
+			continue;
+		auto layout = Layout(d);
+		if (!layout)
+			continue;
+		for (auto const& field : layout->Fields)
+			if (!field.Hole && field.Name == member.Name)
+				return MemberPlacement{ field, d, layout->Complete ? layout->Size : 0 };
+	}
+	return std::nullopt;
+}

@@ -46,6 +46,24 @@ TEST(History, FileChanges) {
 	EXPECT_EQ(FileChanges(three, moved, paths, false).size(), 2u);   // the rename alone isn't a change
 }
 
+TEST(History, RenameSource) {
+	std::string body;
+	for (int i = 0; i < 20; i++)
+		body += "line " + std::to_string(i) + "\n";
+	std::unordered_map<std::string, std::string> texts{ { "k1", body + "old\n" }, { "k2", "unrelated\n" }, { "k3", "other\n" } };
+	auto textOf = [&](RenameCandidate const& c) { return texts[c.Key]; };
+	// moved and renamed at once: drivers/a/foo.c -> drivers/b/bar.c
+	std::vector<RenameCandidate> removed{ { "drivers/a/zzz.h", "k2" }, { "drivers/a/foo.c", "k1" }, { "drivers/b/x.c", "k3" } };
+	auto pick = PickRenameSource("drivers/b/bar.c", "new", body + "new\n", removed, textOf);
+	ASSERT_TRUE(pick.has_value());
+	EXPECT_EQ(*pick, 1u);
+	// the same content anywhere wins
+	removed.push_back({ "elsewhere/q.h", "same" });
+	EXPECT_EQ(PickRenameSource("drivers/b/bar.c", "same", "", removed, textOf), std::optional<size_t>(3));
+	// nothing like it: none
+	EXPECT_FALSE(PickRenameSource("drivers/b/bar.c", "new", "completely\ndifferent\n", removed, textOf).has_value());
+}
+
 TEST(Language, FromPath) {
 	EXPECT_EQ(LanguageFromPath("kernel/sched/core.c"), SourceLanguage::C);
 	EXPECT_EQ(LanguageFromPath("include/linux/sched.h"), SourceLanguage::C);

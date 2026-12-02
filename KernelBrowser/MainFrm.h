@@ -99,6 +99,19 @@ public:
 	// whether (and how) a function or variable is exported to modules
 	std::optional<ExportInfo> ExportOf(std::string const& name);
 	std::unordered_map<std::string, std::optional<ExportInfo>> m_ExportCache;   // version|name
+	std::string KconfigSummary(DefinitionLocation const& d);
+	// what selects or implies each Kconfig option (FOO: (selector, imply)), for the version read (m_SelectorsVersion)
+	using SelectorMap = std::unordered_map<std::string, std::vector<std::pair<std::string, bool>>>;
+	struct SelectorsResult {
+		std::string Version;
+		SelectorMap Map;
+	};
+	std::unique_ptr<SelectorMap> m_Selectors;
+	std::string m_SelectorsVersion, m_SelectorsPending;
+	std::jthread m_SelectorsJob;
+	void StartSelectors();
+	void StopSelectors();
+	LRESULT OnSelectorsDone(UINT, WPARAM, LPARAM lParam, BOOL&);
 
 	// CCallTreeView::IHost (NavigateTo is IMainFrame's)
 	void RequestChildren(UINT_PTR request, CCallTreeView::Node const& node) override;
@@ -184,6 +197,7 @@ public:
 		COMMAND_ID_HANDLER(ID_HISTORY_FUNCTION, OnFunctionHistory)
 		COMMAND_ID_HANDLER(ID_HISTORY_LINE_CHANGE, OnLineChange)
 		COMMAND_ID_HANDLER(ID_GO_TYPE_HIERARCHY, OnTypeHierarchy)
+		COMMAND_ID_HANDLER(ID_EDIT_COPY_LAYOUT, OnCopyLayout)
 		COMMAND_ID_HANDLER(ID_INDEX_MANAGE, OnManageIndexes)
 		COMMAND_ID_HANDLER(ID_HISTORY_COMPARE_TREE, OnCompareTree)
 		COMMAND_ID_HANDLER(ID_GO_HEADER_SOURCE, OnHeaderSource)
@@ -191,6 +205,7 @@ public:
 		COMMAND_ID_HANDLER(ID_WINDOW_OTHER_GROUP, OnOtherGroup)
 		COMMAND_ID_HANDLER(ID_WINDOW_MOVE_TO_GROUP, OnMoveToGroup)
 		MESSAGE_HANDLER(WM_TREEDIFF_DONE, OnTreeDiffDone)
+		MESSAGE_HANDLER(WM_SELECTORS_DONE, OnSelectorsDone)
 		COMMAND_ID_HANDLER(ID_HISTORY_BLAME, OnBlame)
 		COMMAND_ID_HANDLER(ID_EDIT_COPY, OnCopy)
 		COMMAND_ID_HANDLER(ID_EDIT_COPY_PATH, OnCopyPath)
@@ -240,6 +255,7 @@ private:
 	static constexpr UINT WM_HISTORY_DONE = WM_APP + 16;      // wParam: the generation, lParam: std::vector<FileChange>*
 	static constexpr UINT WM_CLONE_PROGRESS = WM_APP + 17;    // lParam: std::wstring* (git's latest line)
 	static constexpr UINT WM_TREEDIFF_DONE = WM_APP + 19;     // wParam: the generation, lParam: TreeDiffResult*
+	static constexpr UINT WM_SELECTORS_DONE = WM_APP + 40;    // lParam: SelectorsResult*
 	static constexpr UINT WM_CLONE_DONE = WM_APP + 18;        // wParam: git's exit code, lParam: std::wstring* (its last lines)
 
 	struct CloneState {
@@ -373,6 +389,8 @@ private:
 	// following p->a.b to its struct's member: the library's resolver (the open version's; null without an index)
 	MemberResolver* Resolver();
 	std::string FormatLayout(StructLayout const& layout) const;
+	std::string LayoutAssumption() const;
+	LRESULT OnCopyLayout(WORD, WORD, HWND, BOOL&);
 	std::unique_ptr<MemberResolver> m_Resolver;
 	void SaveSession();
 	void RestoreSession();

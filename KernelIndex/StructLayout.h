@@ -42,7 +42,7 @@ struct LayoutOracle {
 	// a macro's value (an array's size); nullopt if not a number
 	std::function<std::optional<int64_t>(std::string const& name)> ValueOf;
 	// whether a line of the body (0-based, from the body's first line) is compiled (#if's); when not set, each #if's
-	// first branch is (#else and #elif ones aren't)
+	// first branch is, or its second when it's on debugging options only (DebugOnlyCondition)
 	std::function<bool(uint32_t line)> Active;
 };
 
@@ -51,6 +51,12 @@ StructLayout LayOut(std::string_view body, bool isUnion, LayoutOracle const& ora
 
 // a constant expression's value: numbers (16, 0x10, 16UL), names (macros, through valueOf), + - * / and parentheses
 std::optional<int64_t> EvaluateConstant(std::string_view expression, std::function<std::optional<int64_t>(std::string const&)> const& valueOf);
+
+// a debugging or sanitizer option (CONFIG_DEBUG_*, LOCKDEP, KASAN, PREEMPT_RT...), off in a usual build
+bool IsDebugOption(std::string_view name);
+// an #if's text from "if" on: whether its condition is on such options only, and if so, true when its first branch
+// isn't compiled with them off; nullopt for other conditions
+std::optional<bool> DebugOnlyCondition(std::string_view directive);
 
 // a C type's size by itself (int, unsigned long, a pointer, u32, spinlock_t...); nullopt for one it doesn't know
 std::optional<TypeSize> BuiltinSize(std::string_view type);

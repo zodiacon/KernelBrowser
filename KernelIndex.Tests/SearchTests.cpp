@@ -1,4 +1,5 @@
 #include "pch.h"
+#include <StructLayout.h>
 #include <CodeText.h>
 #include <Kconfig.h>
 #include <TextSearch.h>
@@ -187,4 +188,54 @@ TEST(Text, FindExports) {
 	EXPECT_EQ(exports[2].Namespace, "CXL");
 	EXPECT_EQ(exports[3].Name, "e");
 	EXPECT_EQ(exports[3].Modules, "kvm,kvm-intel");
+}
+
+TEST(Kconfig, EntryAndSelectors) {
+	std::string_view text =
+		"config FOO\n"
+		"\tbool \"Foo\"\n"
+		"\tdepends on BAR && (BAZ || !QUX)\n"
+		"\tdepends on ARCH = \"x86\" || COMPILE_TEST\n"
+		"\tselect LIB if BAR\n"
+		"\timply OPT\n"
+		"\thelp\n"
+		"\t  select NOTREALLY in the help.\n"
+		"\n"
+		"menuconfig OTHER\n"
+		"\ttristate\n"
+		"\tselect LIB\n"
+		"config THIRD\n"
+		"\tselect LIBRARY\n";
+	auto entry = ParseKconfigEntry(text.substr(0, text.find("menuconfig")));
+	ASSERT_EQ(entry.DependsOn.size(), 2u);
+	EXPECT_EQ(entry.DependsOn[0], "BAR && (BAZ || !QUX)");
+	EXPECT_EQ(entry.Selects, std::vector<std::string>{ "LIB" });
+	EXPECT_EQ(entry.Implies, std::vector<std::string>{ "OPT" });
+	EXPECT_EQ(KconfigSymbols(entry.DependsOn[0]), (std::vector<std::string>{ "BAR", "BAZ", "QUX" }));
+	EXPECT_EQ(KconfigSymbols(entry.DependsOn[1]), (std::vector<std::string>{ "ARCH", "COMPILE_TEST" }));
+	auto lib = KconfigSelectors(text, "LIB");
+	ASSERT_EQ(lib.size(), 2u);
+	EXPECT_EQ(lib[0], (std::pair<std::string, bool>{ "FOO", false }));
+	EXPECT_EQ(lib[1], (std::pair<std::string, bool>{ "OTHER", false }));
+	EXPECT_EQ(KconfigSelectors(text, "OPT"), (std::vector<std::pair<std::string, bool>>{ { "FOO", true } }));
+	EXPECT_TRUE(KconfigSelectors(text, "NOTREALLY").empty());
+}
+
+TEST(Layout, DebugOptions) {
+	EXPECT_TRUE(IsDebugOption("CONFIG_DEBUG_LOCK_ALLOC"));
+	EXPECT_TRUE(IsDebugOption("CONFIG_LOCKDEP"));
+	EXPECT_TRUE(IsDebugOption("CONFIG_PREEMPT_RT"));
+	EXPECT_FALSE(IsDebugOption("CONFIG_SLUB_DEBUG"));
+	EXPECT_FALSE(IsDebugOption("CONFIG_SMP"));
+	EXPECT_EQ(DebugOnlyCondition("ifdef CONFIG_DEBUG_MUTEXES"), std::optional<bool>(true));
+	EXPECT_EQ(DebugOnlyCondition("ifndef CONFIG_PREEMPT_RT"), std::optional<bool>(false));
+	EXPECT_EQ(DebugOnlyCondition("if !IS_ENABLED(CONFIG_KASAN)"), std::optional<bool>(false));
+	EXPECT_EQ(DebugOnlyCondition("if defined(CONFIG_LOCKDEP) || defined(CONFIG_DEBUG_X)"), std::optional<bool>(true));
+	EXPECT_FALSE(DebugOnlyCondition("ifdef CONFIG_SMP").has_value());
+	EXPECT_FALSE(DebugOnlyCondition("if defined(CONFIG_LOCKDEP) && defined(CONFIG_SMP)").has_value());
+	// struct mutex's shape, without a .config: the debugging fields out, the spinning one in
+	LayoutOracle none;
+	auto mutex = LayOut("\tlong owner;\n#ifdef CONFIG_MUTEX_SPIN_ON_OWNER\n\tint osq;\n#endif\n#ifdef CONFIG_DEBUG_MUTEXES\n\tvoid *magic;\n#endif\n"
+		"#ifndef CONFIG_PREEMPT_RT\n\tint wait;\n#else\n\tlong rt[4];\n#endif\n", false, none);
+	EXPECT_EQ(mutex.Size, 16u);
 }
