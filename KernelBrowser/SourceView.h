@@ -46,6 +46,7 @@ public:
 	std::pair<std::string, LookupHint> WordAtCaret() const;
 	// the selection if it's within a line, else ""
 	std::string SelectedText() const;
+	bool HasSelection() const;
 	int LineCount() const;
 	// F12: follows the link at the caret (an #include, a Makefile target, a Kconfig symbol...); false if none
 	bool FollowLinkAtCaret();
@@ -127,6 +128,7 @@ public:
 		MESSAGE_HANDLER(WM_KEYUP, OnSciKey)
 		MESSAGE_HANDLER(WM_MOUSELEAVE, OnSciMouseLeave)
 		MESSAGE_HANDLER(WM_KILLFOCUS, OnSciMouseLeave)
+		MESSAGE_HANDLER(WM_CONTEXTMENU, OnSciContextMenu)
 	END_MSG_MAP()
 
 private:
@@ -172,6 +174,7 @@ private:
 	// where word (at wordStart) is declared as a parameter or local of the function it's in, if it is
 	std::optional<Sci_Position> FindLocalDeclaration(Sci_Position wordStart, std::string const& word) const;
 	bool CreateEditor();
+	LRESULT OnSciContextMenu(UINT, WPARAM, LPARAM lParam, BOOL&);
 	void RunFind(int direction);
 	void ClearFindHighlights();
 

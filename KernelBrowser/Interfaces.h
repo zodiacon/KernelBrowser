@@ -49,6 +49,8 @@ struct IMainFrame {
 	virtual void ShowCommitChange(CSourceView* view, std::string const& commit, std::string const& path) = 0;
 	// the font for everything but the code (the find bar's)
 	virtual HFONT UIFont() const = 0;
+	// the editor's right-click menu for what's at the caret (screen coordinates)
+	virtual void ShowContextMenu(CSourceView* view, POINT screen) = 0;
 };
 
 enum StatusPane {

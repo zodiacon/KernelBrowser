@@ -172,7 +172,7 @@ bool CSourceView::CreateEditor() {
 	Sci(SCI_SETLAYOUTCACHE, SC_CACHE_PAGE);
 	Sci(SCI_SETTABWIDTH, s_TabWidth);
 	Sci(SCI_SETCARETLINEVISIBLEALWAYS, 1);
-	Sci(SCI_USEPOPUP, SC_POPUP_TEXT);
+	Sci(SCI_USEPOPUP, SC_POPUP_NEVER);      // the app's menu instead (OnSciContextMenu)
 	Sci(SCI_SETSCROLLWIDTHTRACKING, 1);
 	Sci(SCI_SETSCROLLWIDTH, 1);
 
@@ -540,6 +540,33 @@ std::string CSourceView::SelectedText() const {
 	if (Sci(SCI_LINEFROMPOSITION, start) != Sci(SCI_LINEFROMPOSITION, end))
 		return {};   // only a selection within a line
 	return TextRange(start, end);
+}
+
+bool CSourceView::HasSelection() const {
+	return Sci(SCI_GETSELECTIONSTART) != Sci(SCI_GETSELECTIONEND);
+}
+
+LRESULT CSourceView::OnSciContextMenu(UINT, WPARAM, LPARAM lParam, BOOL&) {
+	POINT pt{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+	if (pt.x == -1 && pt.y == -1) {
+		// the keyboard's (Shift+F10, the menu key): under the caret
+		auto pos = Sci(SCI_GETCURRENTPOS);
+		pt = { static_cast<LONG>(Sci(SCI_POINTXFROMPOSITION, 0, pos)),
+			static_cast<LONG>(Sci(SCI_POINTYFROMPOSITION, 0, pos) + Sci(SCI_TEXTHEIGHT, 0)) };
+		m_Sci.ClientToScreen(&pt);
+	}
+	else {
+		// the mouse's: the caret goes to the word clicked, unless that's within the selection (for Copy)
+		POINT client = pt;
+		m_Sci.ScreenToClient(&client);
+		auto pos = Sci(SCI_POSITIONFROMPOINTCLOSE, client.x, client.y);
+		if (pos >= 0 && (pos < Sci(SCI_GETSELECTIONSTART) || pos > Sci(SCI_GETSELECTIONEND)))
+			Sci(SCI_GOTOPOS, pos);
+	}
+	ClearLink();
+	Sci(SCI_CALLTIPCANCEL);
+	Frame()->ShowContextMenu(this, pt);
+	return 0;
 }
 
 int CSourceView::LineCount() const {

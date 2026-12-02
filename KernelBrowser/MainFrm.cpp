@@ -867,6 +867,7 @@ void CMainFrame::SetMenuIcons() {
 		::DestroyIcon(icon);
 	}
 
+	m_CommandBitmaps = bitmaps;
 	// every item with the command, in every submenu (Find All References is in two)
 	std::function<void(HMENU)> apply = [&](HMENU menu) {
 		for (int i = 0, count = ::GetMenuItemCount(menu); i < count; i++) {
@@ -1757,6 +1758,93 @@ void CMainFrame::ShowCommitChange(CSourceView* view, std::string const& commit, 
 	auto shortId = commit.substr(0, 12);
 	ToSideIfCtrl();
 	OpenDiff(path, shortId + "^", shortId);
+}
+
+void CMainFrame::ShowContextMenu(CSourceView* view, POINT screen) {
+	// the view's group is the active one: the commands work on its caret
+	if (SideVisible())
+		SetGroup(m_SideTabs.IsChild(view->m_hWnd) ? 1 : 0);
+	auto [word, hint] = view->WordAtCaret();
+	bool code = view->Language() == SourceLanguage::C;
+	bool identifier = !word.empty() && IsIdentStart(word[0]);
+
+	// what the word is: a parameter or local, a member, else the index's best definition
+	std::wstring what;
+	std::optional<SymbolKind> kind;
+	if (identifier) {
+		if (auto local = code ? view->LocalUsesAtCaret() : std::nullopt) {
+			what = std::format(L"{} {}", local->Parameter ? L"parameter" : L"local", ToWide(word));
+		}
+		else if (hint == LookupHint::Member) {
+			kind = SymbolKind::Member;
+			what = L"member " + ToWide(word);
+			if (code) {
+				if (auto access = view->MemberAccessAtCaret())
+					if (auto member = ResolveMember(view, *access); member && !member->Scope.empty())
+						what = std::format(L"member {}.{}", ToWide(member->Scope), ToWide(word));
+			}
+		}
+		else if (m_Source && m_Db.IsOpen()) {
+			LookupContext context{ word, view->Path(), hint, m_PreferredArch };
+			auto ranked = RankDefinitions(m_Db.FindDefinitions(m_Source->Version(), word), context);
+			if (!ranked.empty()) {
+				kind = ranked.front().Location.Kind;
+				what = std::format(L"{} {}", ToWide(SymbolKindName(*kind)), ToWide(word));
+			}
+		}
+	}
+
+	CMenu menu;
+	menu.CreatePopupMenu();
+	auto add = [&](UINT id, std::wstring const& text, bool enabled = true, bool checked = false) {
+		menu.AppendMenu(MF_STRING | (enabled ? 0 : MF_GRAYED) | (checked ? MF_CHECKED : 0), static_cast<UINT_PTR>(id), text.c_str());
+		if (auto it = m_CommandBitmaps.find(id); it != m_CommandBitmaps.end()) {
+			MENUITEMINFOW info{ sizeof(info) };
+			info.fMask = MIIM_BITMAP;
+			info.hbmpItem = it->second;
+			menu.SetMenuItemInfo(id, FALSE, &info);
+		}
+	};
+	bool isFunction = kind == SymbolKind::Function || kind == SymbolKind::Declaration || kind == SymbolKind::Macro;
+	bool isType = kind == SymbolKind::Struct || kind == SymbolKind::Union || (identifier && hint == LookupHint::Tag);
+	if (identifier) {
+		// what it is, as a title
+		menu.AppendMenu(MF_STRING | MF_GRAYED, static_cast<UINT_PTR>(0), (what.empty() ? ToWide(word) : what).c_str());
+		menu.AppendMenu(MF_SEPARATOR);
+		bool local = what.starts_with(L"parameter") || what.starts_with(L"local");
+		add(ID_GO_DEFINITION, local ? L"Go to &Declaration\tF12" : L"Go to &Definition\tF12");
+		add(ID_GO_REFERENCES, L"Find All &References\tShift+F12");
+		add(ID_GO_QUICK_INFO, L"&Quick Info\tCtrl+I");
+		if (isFunction && code)
+			add(ID_GO_CALL_HIERARCHY, L"Call &Hierarchy\tShift+Alt+H");
+		if (isType && code)
+			add(ID_GO_TYPE_HIERARCHY, L"T&ype Hierarchy\tCtrl+Alt+T");
+		if (kind == SymbolKind::Function && HasHistory() && std::ranges::any_of(view->Definitions(), [&](SymbolDef const& d) {
+			return d.Kind == SymbolKind::Function && d.Name == word; }))
+			add(ID_HISTORY_FUNCTION, L"F&unction History\tCtrl+Alt+Shift+H");
+		menu.AppendMenu(MF_SEPARATOR);
+	}
+	else if (!word.empty()) {
+		// not an identifier (an #include's path, a Makefile's target...): F12 still follows a link
+		add(ID_GO_DEFINITION, L"&Open\tF12");
+		menu.AppendMenu(MF_SEPARATOR);
+	}
+	add(ID_EDIT_COPY, L"&Copy\tCtrl+C", view->HasSelection());
+	add(ID_EDIT_COPY_LOCATION, L"Copy &Location\tCtrl+Shift+C");
+	menu.AppendMenu(MF_SEPARATOR);
+	add(ID_BOOKMARK_TOGGLE, L"Toggle &Bookmark\tCtrl+F2");
+	auto const& path = view->Path();
+	if (path.ends_with(".c") || path.ends_with(".h") || path.ends_with(".S"))
+		add(ID_GO_HEADER_SOURCE, L"Header/Source &File\tAlt+O");
+	if (HasHistory()) {
+		add(ID_HISTORY_BLAME, L"Bl&ame\tCtrl+Shift+B", true, view->HasBlame());
+		if (view->HasBlame())
+			add(ID_HISTORY_LINE_CHANGE, L"Line's C&hange\tCtrl+Shift+G");
+	}
+	SetForegroundWindow(m_hWnd);
+	auto id = menu.TrackPopupMenu(TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN, screen.x, screen.y, m_hWnd);
+	if (id != 0)
+		SendMessage(WM_COMMAND, MAKEWPARAM(id, 0), 0);
 }
 
 LRESULT CMainFrame::OnTypeHierarchy(WORD, WORD, HWND, BOOL&) {

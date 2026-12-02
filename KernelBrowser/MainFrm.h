@@ -57,6 +57,7 @@ public:
 	void OpenInclude(CSourceView* view, std::string const& include, bool system) override;
 	void SetStatusText(int pane, PCWSTR text) override;
 	HFONT UIFont() const override { return m_UIFont.m_hFont; }
+	void ShowContextMenu(CSourceView* view, POINT screen) override;
 	void ShowCommit(CSourceView* view, std::string const& commit, int line) override;
 	void ShowCommitChange(CSourceView* view, std::string const& commit, std::string const& path) override;
 	LRESULT OnLineChange(WORD, WORD, HWND, BOOL&);
@@ -491,6 +492,7 @@ private:
 	DWORD m_ToolBarButtonSize{ 0 };     // at m_ToolBarDpi (LOWORD the width)
 	int m_ToolBarDpi{ 0 };
 	std::vector<HBITMAP> m_MenuBitmaps;
+	std::unordered_map<UINT, HBITMAP> m_CommandBitmaps;     // by command: the menus' icons, for the editor's menu too
 	CFont m_UIFont;
 	std::wstring m_UIFontFace;      // empty: the system's message font
 	int m_UIFontSize{ 0 };          // tenths of a point
