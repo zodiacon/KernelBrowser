@@ -61,6 +61,10 @@ public:
 	static constexpr char const* DefaultCodeFont = "Cascadia Mono";
 	static constexpr int DefaultCodeFontSize = 105;
 	void RefreshStyles();
+	// the tab width, every view's (columns); RefreshStyles applies it too
+	static void SetTabWidth(int columns) { s_TabWidth = std::clamp(columns, 1, 16); }
+	static int TabWidth() noexcept { return s_TabWidth; }
+	static constexpr int DefaultTabWidth = 4;
 	// the interface font changed (the find bar's)
 	void SetUIFont(HFONT font);
 
@@ -144,6 +148,7 @@ private:
 
 	inline static std::string s_CodeFontFace = DefaultCodeFont;
 	inline static int s_CodeFontSize = DefaultCodeFontSize;
+	inline static int s_TabWidth = DefaultTabWidth;
 
 	CFindBar m_FindBar;
 	Sci_Position m_FindStart{ 0 };

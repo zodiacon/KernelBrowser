@@ -94,6 +94,15 @@ BEGIN
         MENUITEM "&Interface Font...",           ID_OPTIONS_UI_FONT
         MENUITEM "&Reset Fonts",                 ID_OPTIONS_RESET_FONTS
         MENUITEM SEPARATOR
+        POPUP "&Tab Width"
+        BEGIN
+            MENUITEM "&2",                       ID_OPTIONS_TAB_2
+            MENUITEM "&3",                       ID_OPTIONS_TAB_3
+            MENUITEM "&4",                       ID_OPTIONS_TAB_4
+            MENUITEM "&6",                       ID_OPTIONS_TAB_6
+            MENUITEM "&8 (the kernel's)",        ID_OPTIONS_TAB_8
+        END
+        MENUITEM SEPARATOR
         MENUITEM "&Dark Mode",                   ID_VIEW_DARKMODE
     END
     POPUP "&Window"

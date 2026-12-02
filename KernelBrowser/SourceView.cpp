@@ -203,7 +203,7 @@ LRESULT CSourceView::OnCreate(UINT, WPARAM, LPARAM, BOOL& bHandled) {
 	Sci(SCI_SETTECHNOLOGY, SC_TECHNOLOGY_DIRECTWRITE);
 	Sci(SCI_SETCODEPAGE, SC_CP_UTF8);
 	Sci(SCI_SETLAYOUTCACHE, SC_CACHE_PAGE);
-	Sci(SCI_SETTABWIDTH, 8);        // the kernel's
+	Sci(SCI_SETTABWIDTH, s_TabWidth);
 	Sci(SCI_SETCARETLINEVISIBLEALWAYS, 1);
 	Sci(SCI_USEPOPUP, SC_POPUP_TEXT);
 	Sci(SCI_SETSCROLLWIDTHTRACKING, 1);
@@ -356,6 +356,7 @@ void CSourceView::SetCodeFont(std::string face, int tenths) {
 }
 
 void CSourceView::RefreshStyles() {
+	Sci(SCI_SETTABWIDTH, s_TabWidth);
 	ApplyColors();
 }
 

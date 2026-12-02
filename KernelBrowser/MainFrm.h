@@ -99,6 +99,7 @@ public:
 		COMMAND_ID_HANDLER(ID_OPTIONS_CODE_FONT, OnCodeFont)
 		COMMAND_ID_HANDLER(ID_OPTIONS_UI_FONT, OnInterfaceFont)
 		COMMAND_ID_HANDLER(ID_OPTIONS_RESET_FONTS, OnResetFonts)
+		COMMAND_RANGE_HANDLER(ID_OPTIONS_TAB_2, ID_OPTIONS_TAB_8, OnTabWidth)
 		COMMAND_ID_HANDLER(ID_GO_QUICK_INFO, OnQuickInfo)
 		COMMAND_ID_HANDLER(ID_GO_CALL_HIERARCHY, OnCallHierarchy)
 		COMMAND_ID_HANDLER(ID_VIEW_LOAD_CONFIG, OnLoadConfig)
@@ -172,6 +173,8 @@ private:
 	LRESULT OnCodeFont(WORD, WORD, HWND, BOOL&);
 	LRESULT OnInterfaceFont(WORD, WORD, HWND, BOOL&);
 	LRESULT OnResetFonts(WORD, WORD, HWND, BOOL&);
+	LRESULT OnTabWidth(WORD, WORD, HWND, BOOL&);
+	static constexpr std::pair<UINT, int> TabWidths[] = { { ID_OPTIONS_TAB_2, 2 }, { ID_OPTIONS_TAB_3, 3 }, { ID_OPTIONS_TAB_4, 4 }, { ID_OPTIONS_TAB_6, 6 }, { ID_OPTIONS_TAB_8, 8 } };
 	// the interface font: the message font, or the face and size chosen; ApplyUIFont gives it to every window
 	LOGFONTW UIFontSpec() const;
 	void ApplyUIFont();

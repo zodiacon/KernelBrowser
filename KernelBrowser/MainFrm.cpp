@@ -123,6 +123,8 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_SEARCH_FIND_PREV, view != nullptr);
 	UIEnable(ID_VIEW_CLEAR_CONFIG, m_Config.has_value());
 	UISetCheck(ID_VIEW_OUTLINE, m_LeftSplitter.GetSinglePaneMode() == SPLIT_PANE_NONE);
+	for (auto [command, columns] : TabWidths)
+		UISetCheck(command, CSourceView::TabWidth() == columns);
 	UIUpdateToolBar();
 	return FALSE;
 }
@@ -902,6 +904,16 @@ LRESULT CMainFrame::OnInterfaceFont(WORD, WORD, HWND, BOOL&) {
 	m_UIFontFace = dlg.GetFaceName();
 	m_UIFontSize = dlg.GetSize();
 	ApplyUIFont();
+	SaveSettings();
+	return 0;
+}
+
+LRESULT CMainFrame::OnTabWidth(WORD, WORD id, HWND, BOOL&) {
+	for (auto [command, columns] : TabWidths) {
+		if (command == id)
+			CSourceView::SetTabWidth(columns);
+	}
+	RefreshCodeFont();      // every view: its tab width and styles
 	SaveSettings();
 	return 0;
 }
@@ -1883,6 +1895,8 @@ void CMainFrame::LoadSettings() {
 	m_PaletteRecent = read(L"PaletteRecent");
 	m_ConfigPath = read(L"ConfigFile");
 	m_UIFontFace = read(L"UIFontFace");
+	if (DWORD tabs = 0; key.QueryDWORDValue(L"TabWidth", tabs) == ERROR_SUCCESS)
+		CSourceView::SetTabWidth(static_cast<int>(tabs));
 	{
 		DWORD size = 0;
 		if (key.QueryDWORDValue(L"UIFontSize", size) == ERROR_SUCCESS)
@@ -1942,6 +1956,7 @@ void CMainFrame::SaveSettings() const {
 	key.SetStringValue(L"PaletteRecent", m_PaletteRecent.c_str());
 	key.SetStringValue(L"ConfigFile", m_ConfigPath.c_str());
 	key.SetStringValue(L"UIFontFace", m_UIFontFace.c_str());
+	key.SetDWORDValue(L"TabWidth", static_cast<DWORD>(CSourceView::TabWidth()));
 	key.SetDWORDValue(L"UIFontSize", static_cast<DWORD>(m_UIFontSize));
 	key.SetStringValue(L"CodeFontFace", ToWide(CSourceView::CodeFontFace()).c_str());
 	key.SetDWORDValue(L"CodeFontSize", static_cast<DWORD>(CSourceView::CodeFontSize()));

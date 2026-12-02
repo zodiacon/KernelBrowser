@@ -62,13 +62,18 @@
 #define ID_OPTIONS_CODE_FONT            32800
 #define ID_OPTIONS_UI_FONT              32801
 #define ID_OPTIONS_RESET_FONTS          32802
+#define ID_OPTIONS_TAB_2                32803
+#define ID_OPTIONS_TAB_3                32804
+#define ID_OPTIONS_TAB_4                32805
+#define ID_OPTIONS_TAB_6                32806
+#define ID_OPTIONS_TAB_8                32807
 
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        216
-#define _APS_NEXT_COMMAND_VALUE         32803
+#define _APS_NEXT_COMMAND_VALUE         32808
 #define _APS_NEXT_CONTROL_VALUE         1010
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
