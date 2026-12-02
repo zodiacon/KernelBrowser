@@ -5,3 +5,5 @@ vcpkg_installed/
 *.user
 *.aps
 *.db
+bin/
+obj/

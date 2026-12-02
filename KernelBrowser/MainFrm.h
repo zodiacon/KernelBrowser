@@ -5,8 +5,11 @@
 #include <SourceProvider.h>
 #include <SymbolDb.h>
 #include <Indexer.h>
+#include <TextSearch.h>
+#include <CommandPalette.h>
 #include "Interfaces.h"
 #include "FileTree.h"
+#include "ResultsView.h"
 #include "ToolPanel.h"
 #include "resource.h"
 
@@ -20,6 +23,13 @@ class CMainFrame :
 	public IMainFrame {
 public:
 	DECLARE_FRAME_WND_CLASS(nullptr, IDR_MAINFRAME)
+
+	// a quick-open item: a symbol, a line
+	struct PaletteItem {
+		std::wstring Name, Category, Detail;
+		std::string Path;
+		int Line{ 0 }, Column{ 0 }, Length{ 0 };
+	};
 
 	// from the command line: a repository or folder to open, and a file[:line] in it
 	void SetStartup(std::wstring location, std::string file, int line);
@@ -40,6 +50,13 @@ public:
 		MESSAGE_HANDLER(WM_INDEX_PROGRESS, OnIndexProgress)
 		MESSAGE_HANDLER(WM_INDEX_DONE, OnIndexDone)
 		MESSAGE_HANDLER(WM_OPEN_LAST, OnOpenLast)
+		MESSAGE_HANDLER(WM_SEARCH_HITS, OnSearchHits)
+		MESSAGE_HANDLER(WM_SEARCH_PROGRESS, OnSearchProgress)
+		MESSAGE_HANDLER(WM_SEARCH_DONE, OnSearchDone)
+		MESSAGE_HANDLER(WM_TIMER, OnTimer)
+		NOTIFY_HANDLER(IDC_PALETTE, CMDPN_EXECUTE, OnPaletteExecute)
+		NOTIFY_HANDLER(IDC_PALETTE, CMDPN_QUERY, OnPaletteQuery)
+		NOTIFY_HANDLER(IDC_PALETTE, CMDPN_CLOSED, OnPaletteClosed)
 		NOTIFY_HANDLER(IDC_FILE_TREE, TVN_ITEMEXPANDING, OnTreeItemExpanding)
 		NOTIFY_HANDLER(IDC_FILE_TREE, NM_DBLCLK, OnTreeOpen)
 		NOTIFY_HANDLER(IDC_FILE_TREE, NM_RETURN, OnTreeOpen)
@@ -52,6 +69,17 @@ public:
 		COMMAND_ID_HANDLER(ID_GO_FORWARD, OnGoForward)
 		COMMAND_ID_HANDLER(ID_GO_DEFINITION, OnGoToDefinition)
 		COMMAND_ID_HANDLER(ID_GO_LOCATE_IN_TREE, OnLocateInTree)
+		COMMAND_ID_HANDLER(ID_GO_REFERENCES, OnFindReferences)
+		COMMAND_ID_HANDLER(ID_SEARCH_IN_FILES, OnFindInFiles)
+		COMMAND_ID_HANDLER(ID_SEARCH_NEXT_RESULT, OnNextResult)
+		COMMAND_ID_HANDLER(ID_SEARCH_PREV_RESULT, OnNextResult)
+		COMMAND_ID_HANDLER(ID_SEARCH_CANCEL, OnSearchCancel)
+		COMMAND_ID_HANDLER(ID_VIEW_RESULTS, OnViewResults)
+		COMMAND_ID_HANDLER(ID_GO_FILE, OnShowPalette)
+		COMMAND_ID_HANDLER(ID_GO_SYMBOL, OnShowPalette)
+		COMMAND_ID_HANDLER(ID_GO_FILE_SYMBOL, OnShowPalette)
+		COMMAND_ID_HANDLER(ID_GO_LINE, OnShowPalette)
+		COMMAND_ID_HANDLER(ID_VIEW_COMMAND_PALETTE, OnShowPalette)
 		COMMAND_ID_HANDLER(ID_INDEX_START, OnIndexStart)
 		COMMAND_ID_HANDLER(ID_INDEX_CANCEL, OnIndexCancel)
 		COMMAND_ID_HANDLER(ID_VIEW_DARKMODE, OnToggleDarkMode)
@@ -65,7 +93,13 @@ public:
 
 private:
 	static constexpr UINT IDC_FILE_TREE = 0x500;
+	static constexpr UINT IDC_PALETTE = 0x501;
 	static constexpr UINT WM_OPEN_LAST = WM_APP + 10;
+	// posted by the search thread; wParam: the search's generation (older ones are dropped)
+	static constexpr UINT WM_SEARCH_HITS = WM_APP + 11;       // lParam: std::vector<SearchHit>*
+	static constexpr UINT WM_SEARCH_PROGRESS = WM_APP + 12;   // lParam: per mille done
+	static constexpr UINT WM_SEARCH_DONE = WM_APP + 13;       // lParam: SearchStats*
+	static constexpr UINT_PTR TimerSymbolSearch = 1;
 
 	struct Location {
 		std::string Path;
@@ -79,6 +113,19 @@ private:
 	LRESULT OnIndexProgress(UINT, WPARAM, LPARAM, BOOL&);
 	LRESULT OnIndexDone(UINT, WPARAM, LPARAM, BOOL&);
 	LRESULT OnOpenLast(UINT, WPARAM, LPARAM, BOOL&);
+	LRESULT OnSearchHits(UINT, WPARAM, LPARAM, BOOL&);
+	LRESULT OnSearchProgress(UINT, WPARAM, LPARAM, BOOL&);
+	LRESULT OnSearchDone(UINT, WPARAM, LPARAM, BOOL&);
+	LRESULT OnTimer(UINT, WPARAM, LPARAM, BOOL&);
+	LRESULT OnPaletteExecute(int, LPNMHDR, BOOL&);
+	LRESULT OnPaletteQuery(int, LPNMHDR, BOOL&);
+	LRESULT OnPaletteClosed(int, LPNMHDR, BOOL&);
+	LRESULT OnFindReferences(WORD, WORD, HWND, BOOL&);
+	LRESULT OnFindInFiles(WORD, WORD, HWND, BOOL&);
+	LRESULT OnNextResult(WORD, WORD, HWND, BOOL&);
+	LRESULT OnSearchCancel(WORD, WORD, HWND, BOOL&);
+	LRESULT OnViewResults(WORD, WORD, HWND, BOOL&);
+	LRESULT OnShowPalette(WORD, WORD, HWND, BOOL&);
 	LRESULT OnTreeItemExpanding(int, LPNMHDR, BOOL&);
 	LRESULT OnTreeOpen(int, LPNMHDR, BOOL&);
 	LRESULT OnPageActivated(int, LPNMHDR, BOOL&);
@@ -106,6 +153,23 @@ private:
 	void UpdateStatusParts();
 	void FillArchitectures();
 
+	// searches
+	void StartSearch(std::wstring title, std::vector<SourceFile> files, SearchOptions const& options,
+		CResultsView::Classifier classify = {});
+	void StopSearch();
+	void ShowResults(bool show);
+	std::vector<SourceFile> const& AllFiles();     // the version's, by path (cached)
+
+	// quick open
+	void CreatePalette();
+	void ShowPalette(PCWSTR prefix);
+	void QuerySymbols(std::wstring const& text, bool substrings);
+	static void CALLBACK GetFileItem(void* context, NMCMDPGETITEM* item);
+	static void CALLBACK GetSymbolItem(void* context, NMCMDPGETITEM* item);
+	static void CALLBACK GetFileSymbolItem(void* context, NMCMDPGETITEM* item);
+	static void CALLBACK GetLineItem(void* context, NMCMDPGETITEM* item);
+
+	void CreateTabImages();
 	CSourceView* ActiveView() const;
 	int FindTab(std::string_view path) const;
 	CSourceView* OpenFile(std::string const& path);
@@ -118,6 +182,24 @@ private:
 	void SaveSettings() const;
 
 	std::unique_ptr<ISourceProvider> m_Source;
+	std::vector<SourceFile> m_AllFiles;
+	std::vector<std::wstring> m_AllFileNames;     // the paths, for the palette
+	std::string m_AllFilesVersion;
+	bool m_HaveAllFiles{ false };
+
+	std::jthread m_SearchThread;
+	UINT_PTR m_SearchGeneration{ 0 };
+	bool m_Searching{ false };
+	bool m_ResultsPlaced{ false };
+	SearchOptions m_FindOptions;
+	std::wstring m_FindFiles;
+	std::vector<std::wstring> m_FindTextHistory, m_FindFilesHistory;
+
+	CCommandPalettePopup m_Palette;
+	int m_FilesProvider{ 0 }, m_SymbolsProvider{ 0 }, m_FileSymbolsProvider{ 0 }, m_LineProvider{ 0 };
+	std::vector<PaletteItem> m_SymbolItems, m_FileSymbolItems, m_LineItems;
+	std::wstring m_SymbolQuery;
+	std::wstring m_PaletteRecent;
 	SymbolDb m_Db;
 	std::filesystem::path m_DbPath;
 	std::jthread m_IndexThread;
@@ -133,7 +215,9 @@ private:
 
 	CCustomSplitterWindow m_Splitter;
 	CFileTree m_FileTree;
+	CCustomHorSplitterWindow m_EditorSplitter;
 	CNativeCustomTabView m_Tabs;
+	CResultsView m_Results;
 	CToolPanel m_ToolPanel;
 	CFont m_UIFont;
 };

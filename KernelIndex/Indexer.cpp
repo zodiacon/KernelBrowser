@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "Indexer.h"
 #include "CParser.h"
+#include "CodeText.h"
 #include "SourceProvider.h"
 #include "SymbolDb.h"
 
@@ -31,7 +32,8 @@ IndexStats Indexer::IndexVersion(std::filesystem::path const& sourceLocation, st
 	auto versionId = db.GetOrCreateVersion(version);
 	db.SetVersionIndexed(versionId, false);
 	for (auto& blob : db.RegisterFiles(versionId, files)) {
-		if (LanguageFromPath(blob.File.Path) == SourceLanguage::C)
+		auto language = LanguageFromPath(blob.File.Path);
+		if (language == SourceLanguage::C || language == SourceLanguage::Asm)
 			work.push_back(std::move(blob));
 		else
 			db.StoreDefinitions(blob.BlobId, {});
@@ -44,7 +46,13 @@ IndexStats Indexer::IndexVersion(std::filesystem::path const& sourceLocation, st
 
 	std::mutex lock;
 	std::condition_variable ready;
-	std::deque<std::pair<int64_t, std::vector<SymbolDef>>> results;
+	struct Result {
+		int64_t BlobId;
+		std::vector<SymbolDef> Definitions;
+		std::unique_ptr<char[]> Names;              // the identifiers point into it (not moved with the result)
+		std::vector<std::string_view> Identifiers;
+	};
+	std::deque<Result> results;
 	std::atomic<size_t> next{ 0 };
 	std::atomic<unsigned> running{ threads };
 
@@ -58,12 +66,28 @@ IndexStats Indexer::IndexVersion(std::filesystem::path const& sourceLocation, st
 				auto i = next++;
 				if (i >= work.size())
 					break;
-				std::vector<SymbolDef> definitions;
-				if (auto text = reader->Read(work[i].File))
-					definitions = parser.Parse(*text);
+				Result result{ work[i].BlobId };
+				if (auto text = reader->Read(work[i].File)) {
+					if (LanguageFromPath(work[i].File.Path) == SourceLanguage::C)
+						result.Definitions = parser.Parse(*text);
+					// the identifiers copied out of the text: a queued result shouldn't keep the whole file
+					auto blanked = BlankCommentsAndStrings(*text);
+					auto identifiers = CollectIdentifiers(blanked);
+					size_t size = 0;
+					for (auto name : identifiers)
+						size += name.size();
+					result.Names = std::make_unique<char[]>(size);
+					auto p = result.Names.get();
+					result.Identifiers.reserve(identifiers.size());
+					for (auto name : identifiers) {
+						std::memcpy(p, name.data(), name.size());
+						result.Identifiers.emplace_back(p, name.size());
+						p += name.size();
+					}
+				}
 				{
 					std::lock_guard guard(lock);
-					results.emplace_back(work[i].BlobId, std::move(definitions));
+					results.push_back(std::move(result));
 				}
 				ready.notify_one();
 			}
@@ -84,10 +108,10 @@ IndexStats Indexer::IndexVersion(std::filesystem::path const& sourceLocation, st
 			finished = running == 0;
 			batch.swap(results);
 		}
-		for (auto& [blobId, definitions] : batch) {
+		for (auto& result : batch) {
 			if (!stop.stop_requested())
-				db.StoreDefinitions(blobId, definitions);
-			stats.Definitions += definitions.size();
+				db.StoreDefinitions(result.BlobId, result.Definitions, result.Identifiers);
+			stats.Definitions += result.Definitions.size();
 			done++;
 			uncommitted++;
 		}

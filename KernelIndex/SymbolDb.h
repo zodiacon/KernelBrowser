@@ -3,6 +3,7 @@
 #include "Symbols.h"
 #include "SourceProvider.h"
 #include <filesystem>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -33,6 +34,8 @@ struct PendingBlob {
 //   files     - version + path -> blob
 //   names     - interned identifiers
 //   defs      - definitions: name, blob, kind, position, scope (the struct of a member)
+//   refs      - name + blob: the blob's code uses the identifier (outside comments and strings); the lines are
+//               found by searching those files
 // One connection per thread; the indexer writes while the UI reads (WAL).
 //
 class SymbolDb {
@@ -59,11 +62,19 @@ public:
 
 	// Replaces the version's file list; returns the blobs not indexed yet (each once)
 	std::vector<PendingBlob> RegisterFiles(int64_t versionId, std::vector<SourceFile> const& files);
-	void StoreDefinitions(int64_t blobId, std::vector<SymbolDef> const& definitions);
+	// a new blob's definitions and the identifiers it uses (each once), then it's marked indexed
+	void StoreDefinitions(int64_t blobId, std::vector<SymbolDef> const& definitions,
+		std::span<std::string_view const> identifiers = {});
 
 	std::vector<DefinitionLocation> FindDefinitions(std::string_view version, std::string_view name);
 	bool NameExists(std::string_view name);
 	std::vector<DefinitionLocation> FileDefinitions(std::string_view version, std::string_view path);
+	// the version's files whose code uses the identifier, by path
+	std::vector<SourceFile> FindReferenceFiles(std::string_view version, std::string_view name);
+	// definitions (not declarations or members) whose name starts with the text, in any case, by name; then (with
+	// substrings, and 3 characters or more) those containing it, which goes through every name: 0.2-0.4 s
+	std::vector<DefinitionLocation> SearchSymbols(std::string_view version, std::string_view text, size_t limit,
+		bool substrings = true);
 
 private:
 	bool Initialize();

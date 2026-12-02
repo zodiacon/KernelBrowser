@@ -51,7 +51,7 @@
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <AdditionalOptions>/utf-8 /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalIncludeDirectories>..\KernelIndex;..\wtlhelper\WTLHelper;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\KernelIndex;..\wtlhelper\WTLHelper;..\wtlhelper\CommandPalette\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -75,7 +75,7 @@
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <AdditionalOptions>/utf-8 /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalIncludeDirectories>..\KernelIndex;..\wtlhelper\WTLHelper;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\KernelIndex;..\wtlhelper\WTLHelper;..\wtlhelper\CommandPalette\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -90,6 +90,7 @@
     <ClCompile Include="FileTree.cpp" />
     <ClCompile Include="KernelBrowser.cpp" />
     <ClCompile Include="MainFrm.cpp" />
+    <ClCompile Include="ResultsView.cpp" />
     <ClCompile Include="SourceView.cpp" />
     <ClCompile Include="pch.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Create</PrecompiledHeader>
@@ -99,8 +100,10 @@
   <ItemGroup>
     <ClInclude Include="AboutDlg.h" />
     <ClInclude Include="FileTree.h" />
+    <ClInclude Include="FindInFilesDlg.h" />
     <ClInclude Include="Interfaces.h" />
     <ClInclude Include="MainFrm.h" />
+    <ClInclude Include="ResultsView.h" />
     <ClInclude Include="SourceView.h" />
     <ClInclude Include="ToolPanel.h" />
     <ClInclude Include="Utf8.h" />
@@ -111,7 +114,18 @@
     <ResourceCompile Include="KernelBrowser.rc" />
   </ItemGroup>
   <ItemGroup>
+    <Image Include="res\Back.ico" />
+    <Image Include="res\Find.ico" />
+    <Image Include="res\Forward.ico" />
     <Image Include="res\KernelBrowser.ico" />
+    <Image Include="res\copy.ico" />
+    <Image Include="res\export.ico" />
+    <Image Include="res\file_c.ico" />
+    <Image Include="res\file_cpp.ico" />
+    <Image Include="res\file_h.ico" />
+    <Image Include="res\file_text.ico" />
+    <Image Include="res\goto.ico" />
+    <Image Include="res\reference.ico" />
     <Manifest Include="res\KernelBrowser.manifest" />
   </ItemGroup>
   <ItemGroup>
@@ -120,6 +134,9 @@
     </ProjectReference>
     <ProjectReference Include="..\wtlhelper\WTLHelper\WTLHelper.vcxproj">
       <Project>{AE53419F-A769-4548-8E15-E311904DF7DF}</Project>
+    </ProjectReference>
+    <ProjectReference Include="..\wtlhelper\CommandPalette\CommandPalette.vcxproj">
+      <Project>{B7A67DC3-DA82-43A8-9898-976BC0C16C6C}</Project>
     </ProjectReference>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

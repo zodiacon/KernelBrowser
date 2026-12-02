@@ -14,6 +14,10 @@ LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
 // Icon
 
 IDR_MAINFRAME           ICON                    "res\\KernelBrowser.ico"
+IDI_FILE_C              ICON                    "res\\file_c.ico"
+IDI_FILE_H              ICON                    "res\\file_h.ico"
+IDI_FILE_CPP            ICON                    "res\\file_cpp.ico"
+IDI_FILE_TEXT           ICON                    "res\\file_text.ico"
 
 /////////////////////////////////////////////////////////////////////////////
 // Menu
@@ -32,7 +36,24 @@ BEGIN
         MENUITEM "&Forward\tAlt+Right",         ID_GO_FORWARD
         MENUITEM SEPARATOR
         MENUITEM "Go to &Definition\tF12",      ID_GO_DEFINITION
+        MENUITEM "Find All &References\tShift+F12", ID_GO_REFERENCES
+        MENUITEM SEPARATOR
+        MENUITEM "Go to &File...\tCtrl+P",      ID_GO_FILE
+        MENUITEM "Go to &Symbol...\tCtrl+T",    ID_GO_SYMBOL
+        MENUITEM "Go to Symbol in File...\tCtrl+Shift+O", ID_GO_FILE_SYMBOL
+        MENUITEM "Go to &Line...\tCtrl+G",      ID_GO_LINE
+        MENUITEM SEPARATOR
         MENUITEM "&Locate in File Tree\tAlt+L", ID_GO_LOCATE_IN_TREE
+    END
+    POPUP "&Search"
+    BEGIN
+        MENUITEM "Find in &Files...\tCtrl+Shift+F", ID_SEARCH_IN_FILES
+        MENUITEM "Find All &References\tShift+F12", ID_GO_REFERENCES
+        MENUITEM SEPARATOR
+        MENUITEM "&Next Result\tF8",            ID_SEARCH_NEXT_RESULT
+        MENUITEM "&Previous Result\tShift+F8",  ID_SEARCH_PREV_RESULT
+        MENUITEM SEPARATOR
+        MENUITEM "&Stop Search",                ID_SEARCH_CANCEL
     END
     POPUP "&Index"
     BEGIN
@@ -41,6 +62,9 @@ BEGIN
     END
     POPUP "&View"
     BEGIN
+        MENUITEM "&Command Palette...\tCtrl+Shift+P", ID_VIEW_COMMAND_PALETTE
+        MENUITEM "&Results Pane",               ID_VIEW_RESULTS
+        MENUITEM SEPARATOR
         MENUITEM "&Dark Mode",                  ID_VIEW_DARKMODE
         MENUITEM "&Status Bar",                 ID_VIEW_STATUS_BAR
     END
@@ -64,6 +88,15 @@ BEGIN
     VK_LEFT,        ID_GO_BACK,             VIRTKEY, ALT, NOINVERT
     VK_RIGHT,       ID_GO_FORWARD,          VIRTKEY, ALT, NOINVERT
     VK_F12,         ID_GO_DEFINITION,       VIRTKEY, NOINVERT
+    VK_F12,         ID_GO_REFERENCES,       VIRTKEY, SHIFT, NOINVERT
+    "P",            ID_GO_FILE,             VIRTKEY, CONTROL, NOINVERT
+    "T",            ID_GO_SYMBOL,           VIRTKEY, CONTROL, NOINVERT
+    "O",            ID_GO_FILE_SYMBOL,      VIRTKEY, SHIFT, CONTROL, NOINVERT
+    "G",            ID_GO_LINE,             VIRTKEY, CONTROL, NOINVERT
+    "P",            ID_VIEW_COMMAND_PALETTE, VIRTKEY, SHIFT, CONTROL, NOINVERT
+    "F",            ID_SEARCH_IN_FILES,     VIRTKEY, SHIFT, CONTROL, NOINVERT
+    VK_F8,          ID_SEARCH_NEXT_RESULT,  VIRTKEY, NOINVERT
+    VK_F8,          ID_SEARCH_PREV_RESULT,  VIRTKEY, SHIFT, NOINVERT
     "L",            ID_GO_LOCATE_IN_TREE,   VIRTKEY, ALT, NOINVERT
     VK_F5,          ID_INDEX_START,         VIRTKEY, NOINVERT
     "W",            ID_WINDOW_CLOSE_TAB,    VIRTKEY, CONTROL, NOINVERT
@@ -82,6 +115,24 @@ BEGIN
     LTEXT           "Kernel Browser 0.1",IDC_STATIC,44,12,200,10
     LTEXT           "A Linux kernel source browser.\nScintilla, Lexilla, tree-sitter, SQLite, libgit2, WTL and WTLHelper.",IDC_ABOUT_TEXT,44,28,208,30
     DEFPUSHBUTTON   "OK",IDOK,200,72,50,14
+END
+
+IDD_FIND_IN_FILES DIALOGEX 0, 0, 330, 128
+STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Find in Files"
+FONT 9, "Segoe UI", 400, 0, 0x0
+BEGIN
+    LTEXT           "Find &what:",IDC_STATIC,8,10,48,8
+    COMBOBOX        IDC_FIND_TEXT,60,8,262,120,CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "&Files:",IDC_STATIC,8,28,48,8
+    COMBOBOX        IDC_FIND_FILES,60,26,262,120,CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "For example: *.c;*.h   drivers/net   arch/*/mm/*.c   !tools   (empty: every file)",IDC_STATIC,60,42,262,8
+    CONTROL         "Match &case",IDC_MATCH_CASE,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,60,60,110,10
+    CONTROL         "Whole w&ord",IDC_WHOLE_WORD,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,60,74,110,10
+    CONTROL         "&Regular expression",IDC_REGEX,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,176,60,146,10
+    CONTROL         "Code o&nly (not in comments or strings)",IDC_CODE_ONLY,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,176,74,146,10
+    DEFPUSHBUTTON   "Find",IDOK,216,104,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,272,104,50,14
 END
 
 /////////////////////////////////////////////////////////////////////////////

@@ -1,0 +1,181 @@
+#include "pch.h"
+#include "ResultsView.h"
+#include "Utf8.h"
+
+HWND CResultsView::Create(HWND parent, HFONT font, ActivateHandler onActivate) {
+	m_Font = font;
+	m_OnActivate = std::move(onActivate);
+	CWindowImpl::Create(parent, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
+	m_List.Create(m_hWnd, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | LVS_REPORT | LVS_OWNERDATA |
+		LVS_SINGLESEL | LVS_SHOWSELALWAYS);
+	m_List.SetExtendedListViewStyle(LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP);
+	m_List.SetFont(font);
+	m_List.InsertColumn(ColumnKind, L"Kind", LVCFMT_LEFT, 0);
+	m_List.InsertColumn(ColumnFile, L"File", LVCFMT_LEFT, Scale(340));
+	m_List.InsertColumn(ColumnLine, L"Line", LVCFMT_RIGHT, Scale(60));
+	m_List.InsertColumn(ColumnText, L"Text", LVCFMT_LEFT, Scale(900));
+	return m_hWnd;
+}
+
+int CResultsView::Scale(int value) const {
+	return ::MulDiv(value, m_hWnd ? ::GetDpiForWindow(m_hWnd) : ::GetDpiForSystem(), 96);
+}
+
+int CResultsView::CaptionHeight() const {
+	CClientDC dc(m_hWnd);
+	auto old = dc.SelectFont(m_Font);
+	TEXTMETRIC tm{};
+	dc.GetTextMetrics(&tm);
+	dc.SelectFont(old);
+	return tm.tmHeight + Scale(8);
+}
+
+void CResultsView::Layout() {
+	if (!m_List)
+		return;
+	CRect rc;
+	GetClientRect(&rc);
+	rc.top = std::min<LONG>(rc.bottom, CaptionHeight());
+	m_List.SetWindowPos(nullptr, &rc, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void CResultsView::Begin(std::wstring title, Classifier classify) {
+	m_Title = std::move(title);
+	m_Status = L"Searching...";
+	m_Classify = std::move(classify);
+	m_Rows.clear();
+	m_List.SetItemCount(0);
+	m_List.SetColumnWidth(ColumnKind, m_Classify ? Scale(90) : 0);
+	Invalidate();
+}
+
+void CResultsView::Add(std::vector<SearchHit>&& hits) {
+	m_Rows.reserve(m_Rows.size() + hits.size());
+	for (auto& hit : hits) {
+		auto rowClass = m_Classify ? m_Classify(hit) : Class{};
+		m_Rows.push_back({ std::move(hit), std::move(rowClass) });
+	}
+	m_List.SetItemCountEx(static_cast<int>(m_Rows.size()), LVSICF_NOSCROLL | LVSICF_NOINVALIDATEALL);
+}
+
+void CResultsView::SetStatus(std::wstring status) {
+	m_Status = std::move(status);
+	CRect rc;
+	GetClientRect(&rc);
+	rc.bottom = CaptionHeight();
+	InvalidateRect(&rc);
+}
+
+void CResultsView::Finish() {
+	std::ranges::stable_sort(m_Rows, [](Row const& a, Row const& b) {
+		if (a.Info.Rank != b.Info.Rank)
+			return a.Info.Rank < b.Info.Rank;
+		if (auto c = a.Hit.Path <=> b.Hit.Path; c != 0)
+			return c < 0;
+		return std::tie(a.Hit.Line, a.Hit.Column) < std::tie(b.Hit.Line, b.Hit.Column);
+		});
+	m_List.SetItemCountEx(static_cast<int>(m_Rows.size()), LVSICF_NOSCROLL);
+	// nothing selected: F8 then goes to the first
+	m_List.SetItemState(-1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+	m_List.Invalidate();
+	if (!m_Rows.empty())
+		m_List.EnsureVisible(0, FALSE);
+}
+
+bool CResultsView::Step(int direction) {
+	if (m_Rows.empty())
+		return false;
+	auto count = static_cast<int>(m_Rows.size());
+	auto current = m_List.GetSelectedIndex();
+	int next = current < 0 ? (direction > 0 ? 0 : count - 1) : current + direction;
+	if (next < 0 || next >= count)
+		return false;
+	m_List.SelectItem(next);
+	m_List.EnsureVisible(next, FALSE);
+	Activate(next);
+	return true;
+}
+
+void CResultsView::Activate(int index) {
+	if (index >= 0 && index < static_cast<int>(m_Rows.size()) && m_OnActivate)
+		m_OnActivate(m_Rows[index].Hit);
+}
+
+LRESULT CResultsView::OnGetDispInfo(int, LPNMHDR hdr, BOOL&) {
+	auto info = reinterpret_cast<NMLVDISPINFOW*>(hdr);
+	auto& item = info->item;
+	if (!(item.mask & LVIF_TEXT) || item.iItem < 0 || item.iItem >= static_cast<int>(m_Rows.size()))
+		return 0;
+	auto const& row = m_Rows[item.iItem];
+	switch (item.iSubItem) {
+		case ColumnKind:
+			m_Buffer = row.Info.Kind;
+			break;
+		case ColumnFile:
+			m_Buffer = ToWide(row.Hit.Path);
+			break;
+		case ColumnLine:
+			m_Buffer = std::to_wstring(row.Hit.Line + 1);
+			break;
+		case ColumnText: {
+			// the line without its indentation, tabs as spaces
+			std::string_view text = row.Hit.Text;
+			while (!text.empty() && (text.front() == ' ' || text.front() == '\t'))
+				text.remove_prefix(1);
+			m_Buffer = ToWide(text);
+			std::ranges::replace(m_Buffer, L'\t', L' ');
+			break;
+		}
+		default:
+			m_Buffer.clear();
+	}
+	item.pszText = m_Buffer.data();
+	return 0;
+}
+
+LRESULT CResultsView::OnItemActivate(int, LPNMHDR hdr, BOOL&) {
+	Activate(reinterpret_cast<NMITEMACTIVATE*>(hdr)->iItem);
+	return 0;
+}
+
+LRESULT CResultsView::OnPaint(UINT, WPARAM, LPARAM, BOOL&) {
+	CPaintDC dc(m_hWnd);
+	CRect rc;
+	GetClientRect(&rc);
+	rc.bottom = CaptionHeight();
+	auto dark = WTLHelper::IsDarkMode();
+	dc.FillSolidRect(&rc, dark ? DarkMode::getBackgroundColor() : ::GetSysColor(COLOR_BTNFACE));
+	dc.SetBkMode(TRANSPARENT);
+	auto old = dc.SelectFont(m_Font);
+	rc.left += Scale(6);
+	rc.right -= Scale(6);
+	dc.SetTextColor(dark ? DarkMode::getTextColor() : ::GetSysColor(COLOR_BTNTEXT));
+	dc.DrawText(m_Title.c_str(), -1, &rc, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
+	CRect measure(rc);
+	dc.DrawText(m_Title.c_str(), -1, &measure, DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX);
+	rc.left = measure.right + Scale(16);
+	dc.SetTextColor(dark ? DarkMode::getDisabledTextColor() : ::GetSysColor(COLOR_GRAYTEXT));
+	dc.DrawText(m_Status.c_str(), -1, &rc, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS);
+	dc.SelectFont(old);
+	return 0;
+}
+
+LRESULT CResultsView::OnEraseBkgnd(UINT, WPARAM, LPARAM, BOOL&) {
+	return 1;
+}
+
+LRESULT CResultsView::OnSize(UINT, WPARAM, LPARAM, BOOL&) {
+	Layout();
+	return 0;
+}
+
+LRESULT CResultsView::OnSetFocus(UINT, WPARAM, LPARAM, BOOL&) {
+	m_List.SetFocus();
+	return 0;
+}
+
+LRESULT CResultsView::OnThemeChanged(UINT, WPARAM, LPARAM, BOOL& bHandled) {
+	Invalidate();
+	bHandled = FALSE;
+	return 0;
+}

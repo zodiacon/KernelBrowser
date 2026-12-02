@@ -3,6 +3,7 @@
 #include <SourceProvider.h>
 #include <SymbolDb.h>
 #include <Resolver.h>
+#include <TextSearch.h>
 #include <iostream>
 
 namespace {
@@ -46,6 +47,36 @@ namespace {
 				auto const& d = ranked[i].Location;
 				std::cout << std::format("    {:4} {}:{} {}\n", ranked[i].Score, d.Path, d.Line + 1, SymbolKindName(d.Kind));
 			}
+		}
+
+		// references: the files from the index, then the lines by searching them
+		auto threads = std::max(1u, std::thread::hardware_concurrency());
+		auto readers = [&] {
+			std::vector<std::unique_ptr<IContentReader>> list;
+			for (unsigned i = 0; i < threads; i++)
+				list.push_back(source->CreateReader());
+			return list;
+		};
+		source->SetVersion(version);
+		for (auto name : { "schedule", "task_struct", "kmalloc", "sched_submit_work" }) {
+			auto start = std::chrono::steady_clock::now();
+			auto files = db.FindReferenceFiles(version, name);
+			auto lookup = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+			SearchOptions options{ name, true, true, false, true };
+			auto stats = TextSearch::Run(readers(), files, options, {}, [](auto&&) {});
+			std::cout << std::format("references of {}: {} files ({:.0f} ms), {} hits ({:.2f} s)\n", name, files.size(),
+				lookup * 1000, stats.Hits, stats.Seconds);
+		}
+		for (auto text : { "for_each_possible_cpu", "TODO" }) {
+			SearchOptions options{ text };
+			auto stats = TextSearch::Run(readers(), source->EnumerateFiles(), options, {}, [](auto&&) {});
+			std::cout << std::format("search {}: {} files, {} hits in {:.2f} s\n", text, stats.Searched, stats.Hits, stats.Seconds);
+		}
+		for (auto text : { "sched", "kmal", "pfifo" }) {
+			auto start = std::chrono::steady_clock::now();
+			auto found = db.SearchSymbols(version, text, 200);
+			std::cout << std::format("symbols {}: {} in {:.0f} ms\n", text, found.size(),
+				std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() * 1000);
 		}
 		return 0;
 	}

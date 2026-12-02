@@ -5,9 +5,12 @@ A native Windows (C++/WTL) browser for the Linux kernel sources: syntax highligh
 ## Using it
 
 - **File → Open Repository or Folder** (Ctrl+O): a kernel git clone (any tag can then be picked in *Version*) or a plain source folder, such as an extracted tarball. The folder's version is read from its top-level `Makefile`.
-- The first time a version is opened it's indexed in the background (about 30 s for a full tree on a 16-core machine). Contents that didn't change between versions are indexed once, so the next tag takes seconds.
+- The first time a version is opened it's indexed in the background (about 50 s for a full tree on a 16-core machine). Contents that didn't change between versions are indexed once, so the next tag takes seconds.
 - **Ctrl+hover** underlines identifiers that have a definition, and `#include` paths. **Ctrl+Click** or **F12** goes there. When several definitions are plausible (other architectures, `#ifdef` variants), a menu lists them, best first.
 - **Architecture** picks which `arch/` wins when a symbol is defined by several (x86 by default).
+- **Shift+F12** finds all references to the identifier at the caret: the index knows which files use it, and those are searched for its whole-word uses in code (not comments or strings). The definitions are listed first. Results go to the pane under the editors; **F8 / Shift+F8** step through them.
+- **Ctrl+Shift+F** searches files: text or a regular expression (PCRE2), match case, whole word, code only, and a file filter such as `*.c;*.h`, `drivers/net`, `arch/*/mm/*.c` or `!tools`. The whole tree takes about a second.
+- **Ctrl+P** goes to a file, **Ctrl+T** to a symbol (functions, structs, macros... by the start of their name, then containing the text), **Ctrl+Shift+O** to a symbol in the current file, **Ctrl+G** to a line, and **Ctrl+Shift+P** opens the command palette with every menu command. It's one palette: `/` files, `#` symbols, `@` this file's symbols, `:` a line, `?` the list.
 - **Alt+Left / Alt+Right** go back and forward. **Alt+L** shows the current file in the tree.
 - Command line: `KernelBrowser.exe [repository-or-folder] [path/in/tree.c[:line]]`
 
@@ -20,15 +23,15 @@ git clone --recurse-submodules <this repo>
 msbuild KernelBrowser.sln -p:Configuration=Release -p:Platform=x64
 ```
 
-Dependencies come from vcpkg in manifest mode (`vcpkg.json`, static triplet `x64-windows-static`) through Visual Studio's MSBuild integration (`vcpkg integrate install`): Scintilla, Lexilla, tree-sitter and tree-sitter-c, SQLite, libgit2, WIL, WTL, Detours (for WTLHelper) and GoogleTest. [WTLHelper](https://github.com/zodiacon/wtlhelper) is a submodule; `Directory.Build.props` puts its project on the same manifest and triplet.
+Dependencies come from vcpkg in manifest mode (`vcpkg.json`, static triplet `x64-windows-static`) through Visual Studio's MSBuild integration (`vcpkg integrate install`): Scintilla, Lexilla, tree-sitter and tree-sitter-c, SQLite, PCRE2, libgit2, WIL, WTL, Detours (for WTLHelper) and GoogleTest. [WTLHelper](https://github.com/zodiacon/wtlhelper) is a submodule (its `WTLHelper` and `CommandPalette` libraries are built); `Directory.Build.props` puts its projects on the same manifest and triplet.
 
 ## Layout
 
 | Project | What |
 |---|---|
-| `KernelIndex` | Static library, no UI: source providers (git through libgit2, plain folder), the C parser (tree-sitter plus a kernel-macro pre-pass), the SQLite symbol index, the indexer and the definition ranking. |
+| `KernelIndex` | Static library, no UI: source providers (git through libgit2, plain folder), the C parser (tree-sitter plus a kernel-macro pre-pass), the SQLite symbol and reference index, the indexer, the definition ranking and the threaded text search. |
 | `KernelIndex.Tests` | GoogleTest tests. `KernelIndex.Tests.exe --index <tree> [version] [db]` indexes a real tree and prints timings and sample lookups. |
 | `KernelBrowser` | The WTL application. |
-| `wtlhelper` | Submodule: WTL helpers, controls and dark mode. |
+| `wtlhelper` | Submodule: WTL helpers, controls, dark mode and the command palette. |
 
 The index is kept in `%LOCALAPPDATA%\KernelBrowser\<name>-<hash>.db`, one per repository or folder. It can be deleted at any time and is rebuilt.

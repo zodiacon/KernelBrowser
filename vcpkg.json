@@ -8,6 +8,7 @@
     "tree-sitter",
     "tree-sitter-c",
     "sqlite3",
+    "pcre2",
     { "name": "libgit2", "default-features": false, "features": [ "pcre2" ] },
     "wil",
     "wtl",

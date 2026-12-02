@@ -2,11 +2,22 @@
 // Used by KernelBrowser.rc
 //
 #define IDD_ABOUTBOX                    100
+#define IDD_FIND_IN_FILES               101
 #define IDR_MAINFRAME                   128
+#define IDI_FILE_C                      201
+#define IDI_FILE_H                      202
+#define IDI_FILE_CPP                    203
+#define IDI_FILE_TEXT                   204
 
 #define IDC_VERSION_COMBO               1001
 #define IDC_ARCH_COMBO                  1002
 #define IDC_ABOUT_TEXT                  1003
+#define IDC_FIND_TEXT                   1004
+#define IDC_FIND_FILES                  1005
+#define IDC_MATCH_CASE                  1006
+#define IDC_WHOLE_WORD                  1007
+#define IDC_REGEX                       1008
+#define IDC_CODE_ONLY                   1009
 
 #define ID_FILE_OPEN_SOURCE             32771
 #define ID_GO_BACK                      32772
@@ -18,14 +29,25 @@
 #define ID_WINDOW_CLOSE_TAB             32778
 #define ID_WINDOW_CLOSE_ALL_TABS        32779
 #define ID_GO_LOCATE_IN_TREE            32780
+#define ID_GO_REFERENCES                32781
+#define ID_SEARCH_IN_FILES              32782
+#define ID_GO_FILE                      32783
+#define ID_GO_SYMBOL                    32784
+#define ID_GO_FILE_SYMBOL               32785
+#define ID_GO_LINE                      32786
+#define ID_VIEW_COMMAND_PALETTE         32787
+#define ID_SEARCH_NEXT_RESULT           32788
+#define ID_SEARCH_PREV_RESULT           32789
+#define ID_VIEW_RESULTS                 32790
+#define ID_SEARCH_CANCEL                32791
 
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        201
-#define _APS_NEXT_COMMAND_VALUE         32781
-#define _APS_NEXT_CONTROL_VALUE         1004
+#define _APS_NEXT_RESOURCE_VALUE        205
+#define _APS_NEXT_COMMAND_VALUE         32792
+#define _APS_NEXT_CONTROL_VALUE         1010
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

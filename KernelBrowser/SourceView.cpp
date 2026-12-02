@@ -271,6 +271,17 @@ std::pair<std::string, LookupHint> CSourceView::WordAtCaret() const {
 	return { TextRange(start, end), HintBefore(start) };
 }
 
+std::string CSourceView::SelectedText() const {
+	auto start = Sci(SCI_GETSELECTIONSTART), end = Sci(SCI_GETSELECTIONEND);
+	if (Sci(SCI_LINEFROMPOSITION, start) != Sci(SCI_LINEFROMPOSITION, end))
+		return {};   // only a selection within a line
+	return TextRange(start, end);
+}
+
+int CSourceView::LineCount() const {
+	return static_cast<int>(Sci(SCI_GETLINECOUNT));
+}
+
 bool CSourceView::OpenIncludeAtCaret() {
 	auto link = FindLinkAt(Sci(SCI_GETCURRENTPOS));
 	if (link.Kind != LinkKind::Include)

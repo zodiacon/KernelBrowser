@@ -2,6 +2,8 @@
 #include "MainFrm.h"
 #include "SourceView.h"
 #include "AboutDlg.h"
+#include "FindInFilesDlg.h"
+#include <CodeText.h>
 #include "Utf8.h"
 #include <WTLHelper.h>
 
@@ -44,6 +46,23 @@ namespace {
 		return result;
 	}
 
+	// the tabs' icons, in the order CreateTabImages adds them
+	enum TabImage { TabImageC, TabImageH, TabImageCpp, TabImageText };
+
+	int TabImageFor(std::string_view path) {
+		auto slash = path.find_last_of('/');
+		auto name = slash == std::string_view::npos ? path : path.substr(slash + 1);
+		auto dot = name.find_last_of('.');
+		auto ext = dot == std::string_view::npos ? std::string_view{} : name.substr(dot + 1);
+		if (ext == "c")
+			return TabImageC;
+		if (ext == "h")
+			return TabImageH;
+		if (ext == "cpp" || ext == "cc" || ext == "cxx" || ext == "hpp" || ext == "hh" || ext == "hxx")
+			return TabImageCpp;
+		return TabImageText;   // everything else opened is text: Makefiles, Kconfig, .S, .rst...
+	}
+
 	std::wstring FormatCount(size_t n) {
 		if (n >= 1'000'000)
 			return std::format(L"{:.1f}M", n / 1e6);
@@ -54,6 +73,9 @@ namespace {
 }
 
 BOOL CMainFrame::PreTranslateMessage(MSG* pMsg) {
+	// the palette's keys are its own (Ctrl+W is no "close tab" while typing there)
+	if (m_Palette.IsWindow() && (pMsg->hwnd == m_Palette || m_Palette.IsChild(pMsg->hwnd)))
+		return FALSE;
 	if (CFrameWindowImpl<CMainFrame>::PreTranslateMessage(pMsg))
 		return TRUE;
 	return m_Tabs.PreTranslateMessage(pMsg);
@@ -65,6 +87,16 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_GO_FORWARD, !m_Forward.empty());
 	UIEnable(ID_GO_DEFINITION, view != nullptr);
 	UIEnable(ID_GO_LOCATE_IN_TREE, view != nullptr);
+	UIEnable(ID_GO_REFERENCES, view != nullptr);
+	UIEnable(ID_GO_FILE_SYMBOL, view != nullptr);
+	UIEnable(ID_GO_LINE, view != nullptr);
+	UIEnable(ID_GO_FILE, m_Source != nullptr);
+	UIEnable(ID_GO_SYMBOL, m_Source != nullptr);
+	UIEnable(ID_SEARCH_IN_FILES, m_Source != nullptr);
+	UIEnable(ID_SEARCH_NEXT_RESULT, m_Results.Count() > 0);
+	UIEnable(ID_SEARCH_PREV_RESULT, m_Results.Count() > 0);
+	UIEnable(ID_SEARCH_CANCEL, m_Searching);
+	UISetCheck(ID_VIEW_RESULTS, m_EditorSplitter.GetSinglePaneMode() == SPLIT_PANE_NONE);
 	UIEnable(ID_INDEX_START, m_Source != nullptr && !m_Indexing);
 	UIEnable(ID_INDEX_CANCEL, m_Indexing);
 	UIEnable(ID_WINDOW_CLOSE_TAB, view != nullptr);
@@ -94,10 +126,20 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 	m_hWndClient = m_Splitter.Create(m_hWnd, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
 	m_Splitter.SetSplitterExtendedStyle(SPLIT_FIXEDBARSIZE);   // the tree keeps its width
 	m_FileTree.Create(m_Splitter, IDC_FILE_TREE);
-	m_Tabs.Create(m_Splitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
-	m_Splitter.SetSplitterPanes(m_FileTree.Tree(), m_Tabs);
+	// the editors over the search results (hidden until a search)
+	m_EditorSplitter.Create(m_Splitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
+	m_EditorSplitter.SetSplitterExtendedStyle(SPLIT_BOTTOMALIGNED);   // the results keep their height
+	m_Tabs.Create(m_EditorSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
+	CreateTabImages();
+	m_Results.Create(m_EditorSplitter, m_UIFont, [this](SearchHit const& hit) {
+		NavigateTo(hit.Path, static_cast<int>(hit.Line), static_cast<int>(hit.Column), static_cast<int>(hit.Length));
+		});
+	m_EditorSplitter.SetSplitterPanes(m_Tabs, m_Results);
+	m_EditorSplitter.SetSinglePaneMode(SPLIT_PANE_TOP);
+	m_Splitter.SetSplitterPanes(m_FileTree.Tree(), m_EditorSplitter);
 	UpdateLayout();
 	m_Splitter.SetSplitterPos(scale(300));
+	CreatePalette();
 
 	auto loop = _Module.GetMessageLoop();
 	loop->AddMessageFilter(this);
@@ -116,6 +158,9 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 
 LRESULT CMainFrame::OnDestroy(UINT, WPARAM, LPARAM, BOOL& bHandled) {
 	StopIndexing();
+	StopSearch();
+	if (m_Palette.IsWindow())
+		m_PaletteRecent = m_Palette.Palette().GetRecent().GetString();
 	SaveSettings();
 	auto loop = _Module.GetMessageLoop();
 	loop->RemoveMessageFilter(this);
@@ -194,6 +239,8 @@ bool CMainFrame::OpenSourceLocation(std::wstring const& path, std::string const&
 	}
 
 	StopIndexing();
+	StopSearch();
+	m_HaveAllFiles = false;
 	m_Tabs.RemoveAllPages();
 	m_Back.clear();
 	m_Forward.clear();
@@ -236,6 +283,8 @@ bool CMainFrame::SwitchVersion(std::string const& version) {
 		return false;
 	}
 	StopIndexing();
+	StopSearch();
+	m_HaveAllFiles = false;
 	m_LastVersion = version;
 	m_FileTree.Load(m_Source.get());
 	FillArchitectures();
@@ -356,6 +405,23 @@ LRESULT CMainFrame::OnIndexCancel(WORD, WORD, HWND, BOOL&) {
 // Files and navigation
 //
 
+void CMainFrame::CreateTabImages() {
+	// small icons at the tabs' DPI, scaled down from the icons' large images (crisp); the tab view destroys the list
+	auto dpi = ::GetDpiForWindow(m_Tabs);
+	int size = ::GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+	CImageList images;
+	images.Create(size, size, ILC_COLOR32 | ILC_MASK, 4, 0);
+	for (auto id : { IDI_FILE_C, IDI_FILE_H, IDI_FILE_CPP, IDI_FILE_TEXT }) {
+		HICON icon = nullptr;
+		::LoadIconWithScaleDown(_Module.GetResourceInstance(), MAKEINTRESOURCE(id), size, size, &icon);
+		images.AddIcon(icon);
+		if (icon)
+			::DestroyIcon(icon);
+	}
+	if (auto old = m_Tabs.SetImageList(images.Detach()))
+		::ImageList_Destroy(old);
+}
+
 CSourceView* CMainFrame::ActiveView() const {
 	auto page = m_Tabs.GetActivePage();
 	return page < 0 ? nullptr : static_cast<CSourceView*>(m_Tabs.GetPageData(page));
@@ -383,7 +449,7 @@ CSourceView* CMainFrame::OpenFile(std::string const& path) {
 	auto view = new CSourceView(this, path);
 	view->Create(m_Tabs, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN);
 	view->SetText(*text);
-	m_Tabs.AddPage(view->m_hWnd, FileName(path).c_str(), -1, view);
+	m_Tabs.AddPage(view->m_hWnd, FileName(path).c_str(), TabImageFor(path), view);
 	return view;
 }
 
@@ -592,6 +658,424 @@ LRESULT CMainFrame::OnExit(WORD, WORD, HWND, BOOL&) {
 }
 
 //
+// Searches: references and find in files, in the results pane
+//
+
+std::vector<SourceFile> const& CMainFrame::AllFiles() {
+	if (!m_Source) {
+		m_AllFiles.clear();
+		m_AllFileNames.clear();
+		return m_AllFiles;
+	}
+	if (!m_HaveAllFiles || m_AllFilesVersion != m_Source->Version()) {
+		CWaitCursor wait;
+		m_AllFiles = m_Source->EnumerateFiles();
+		std::ranges::sort(m_AllFiles, {}, &SourceFile::Path);
+		m_AllFileNames.clear();
+		m_AllFileNames.reserve(m_AllFiles.size());
+		for (auto const& file : m_AllFiles)
+			m_AllFileNames.push_back(ToWide(file.Path));
+		m_AllFilesVersion = m_Source->Version();
+		m_HaveAllFiles = true;
+		if (m_FilesProvider)
+			m_Palette.Palette().SetProviderItemCount(m_FilesProvider, m_AllFileNames.size());
+	}
+	return m_AllFiles;
+}
+
+void CMainFrame::ShowResults(bool show) {
+	if (show && !m_ResultsPlaced) {
+		// the first time: a third of the height
+		CRect rc;
+		m_EditorSplitter.GetClientRect(&rc);
+		m_EditorSplitter.SetSplitterPos(rc.Height() * 2 / 3);
+		m_ResultsPlaced = true;
+	}
+	m_EditorSplitter.SetSinglePaneMode(show ? SPLIT_PANE_NONE : SPLIT_PANE_TOP);
+}
+
+void CMainFrame::StartSearch(std::wstring title, std::vector<SourceFile> files, SearchOptions const& options,
+	CResultsView::Classifier classify) {
+	StopSearch();
+	auto generation = ++m_SearchGeneration;
+	ShowResults(true);
+	m_Results.Begin(std::move(title), std::move(classify));
+
+	// a reader per thread, made here: the provider isn't thread safe
+	auto threads = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
+	std::vector<std::unique_ptr<IContentReader>> readers;
+	for (unsigned i = 0; i < threads; i++)
+		readers.push_back(m_Source->CreateReader());
+
+	m_Searching = true;
+	SetStatusText(StatusMessage, L"Searching...");
+	m_SearchThread = std::jthread([hWnd = m_hWnd, generation, readers = std::move(readers), files = std::move(files), options](std::stop_token stop) mutable {
+		::SetThreadDescription(::GetCurrentThread(), L"Search");
+		auto stats = TextSearch::Run(std::move(readers), files, options, stop,
+			[&](std::vector<SearchHit>&& hits) {
+				::PostMessage(hWnd, WM_SEARCH_HITS, generation, reinterpret_cast<LPARAM>(new std::vector<SearchHit>(std::move(hits))));
+			},
+			[&](size_t done, size_t total) {
+				::PostMessage(hWnd, WM_SEARCH_PROGRESS, generation, static_cast<LPARAM>(total ? done * 1000 / total : 1000));
+			});
+		::PostMessage(hWnd, WM_SEARCH_DONE, generation, reinterpret_cast<LPARAM>(new SearchStats(std::move(stats))));
+		});
+}
+
+void CMainFrame::StopSearch() {
+	if (m_SearchThread.joinable()) {
+		m_SearchThread.request_stop();
+		m_SearchThread.join();
+		m_SearchThread = {};
+	}
+	// what the stopped search posted
+	MSG msg;
+	while (::PeekMessage(&msg, m_hWnd, WM_SEARCH_HITS, WM_SEARCH_HITS, PM_REMOVE))
+		delete reinterpret_cast<std::vector<SearchHit>*>(msg.lParam);
+	while (::PeekMessage(&msg, m_hWnd, WM_SEARCH_DONE, WM_SEARCH_DONE, PM_REMOVE))
+		delete reinterpret_cast<SearchStats*>(msg.lParam);
+	if (m_Searching) {
+		m_Searching = false;
+		m_Results.SetStatus(std::format(L"Stopped: {} found", m_Results.Count()));
+		m_Results.Finish();
+	}
+}
+
+LRESULT CMainFrame::OnSearchHits(UINT, WPARAM generation, LPARAM lParam, BOOL&) {
+	std::unique_ptr<std::vector<SearchHit>> hits(reinterpret_cast<std::vector<SearchHit>*>(lParam));
+	if (generation == m_SearchGeneration && m_Searching)
+		m_Results.Add(std::move(*hits));
+	return 0;
+}
+
+LRESULT CMainFrame::OnSearchProgress(UINT, WPARAM generation, LPARAM permille, BOOL&) {
+	if (generation == m_SearchGeneration && m_Searching)
+		m_Results.SetStatus(std::format(L"Searching: {}%, {} found", permille / 10, m_Results.Count()));
+	return 0;
+}
+
+LRESULT CMainFrame::OnSearchDone(UINT, WPARAM generation, LPARAM lParam, BOOL&) {
+	std::unique_ptr<SearchStats> stats(reinterpret_cast<SearchStats*>(lParam));
+	if (generation != m_SearchGeneration || !m_Searching)
+		return 0;
+	if (m_SearchThread.joinable())
+		m_SearchThread.join();
+	m_SearchThread = {};
+	m_Searching = false;
+	m_Results.Finish();
+
+	std::wstring status;
+	if (!stats->Error.empty())
+		status = ToWide(stats->Error);
+	else {
+		status = std::format(L"{} in {} of {} files, {:.2f} s{}", stats->Hits, stats->Searched, stats->Files, stats->Seconds,
+			stats->Truncated ? L" (stopped at the limit)" : L"");
+	}
+	m_Results.SetStatus(status);
+	SetStatusText(StatusMessage, status.c_str());
+	return 0;
+}
+
+LRESULT CMainFrame::OnSearchCancel(WORD, WORD, HWND, BOOL&) {
+	StopSearch();
+	return 0;
+}
+
+LRESULT CMainFrame::OnFindReferences(WORD, WORD, HWND, BOOL&) {
+	auto view = ActiveView();
+	if (!view || !m_Source)
+		return 0;
+	auto [word, hint] = view->WordAtCaret();
+	if (word.empty() || !IsIdentStart(word[0])) {
+		::MessageBeep(MB_ICONWARNING);
+		return 0;
+	}
+
+	auto const& version = m_Source->Version();
+	std::vector<SourceFile> files;
+	std::wstring title = std::format(L"References to {}", ToWide(word));
+	if (m_Db.IsOpen() && m_Db.IsVersionIndexed(version)) {
+		files = m_Db.FindReferenceFiles(version, word);
+	}
+	else {
+		// not indexed yet: every C and assembly file is searched
+		for (auto const& file : AllFiles()) {
+			auto language = LanguageFromPath(file.Path);
+			if (language == SourceLanguage::C || language == SourceLanguage::Asm)
+				files.push_back(file);
+		}
+		title += L" (searching every source file: the index isn't ready)";
+	}
+
+	// the definitions found by the index are marked, and listed first: those Go to Definition would offer here
+	// (no struct members named the same, unless the word follows -> or .)
+	std::unordered_map<std::string, CResultsView::Class> kinds;
+	if (m_Db.IsOpen()) {
+		LookupContext context{ word, view->Path(), hint, m_PreferredArch };
+		int rank = 0;
+		for (auto const& ranked : RankDefinitions(m_Db.FindDefinitions(version, word), context)) {
+			auto const& d = ranked.Location;
+			kinds.emplace(std::format("{}:{}", d.Path, d.Line), CResultsView::Class{ ToWide(SymbolKindName(d.Kind)), rank++ });
+		}
+	}
+
+	SearchOptions options;
+	options.Pattern = word;
+	options.MatchCase = true;
+	options.WholeWord = true;
+	options.CodeOnly = true;
+	StartSearch(std::move(title), std::move(files), options, [kinds = std::move(kinds)](SearchHit const& hit) {
+		auto it = kinds.find(std::format("{}:{}", hit.Path, hit.Line));
+		return it == kinds.end() ? CResultsView::Class{} : it->second;
+		});
+	return 0;
+}
+
+LRESULT CMainFrame::OnFindInFiles(WORD, WORD, HWND, BOOL&) {
+	if (!m_Source)
+		return 0;
+	CFindInFilesDlg dlg;
+	dlg.Options = m_FindOptions;
+	dlg.Files = m_FindFiles;
+	dlg.TextHistory = m_FindTextHistory;
+	dlg.FilesHistory = m_FindFilesHistory;
+	if (auto view = ActiveView()) {
+		auto selected = view->SelectedText();
+		dlg.Options.Pattern = !selected.empty() ? selected : view->WordAtCaret().first;
+	}
+	if (dlg.Options.Pattern.empty() && !m_FindTextHistory.empty())
+		dlg.Options.Pattern = ToUtf8(m_FindTextHistory.front());
+	if (dlg.DoModal(m_hWnd) != IDOK)
+		return 0;
+
+	m_FindOptions = dlg.Options;
+	m_FindFiles = dlg.Files;
+	m_FindTextHistory = std::move(dlg.TextHistory);
+	m_FindFilesHistory = std::move(dlg.FilesHistory);
+	SaveSettings();
+
+	auto filter = ToUtf8(m_FindFiles);
+	std::vector<SourceFile> files;
+	for (auto const& file : AllFiles())
+		if (MatchesFileFilter(file.Path, filter))
+			files.push_back(file);
+	auto title = std::format(L"\"{}\"", ToWide(m_FindOptions.Pattern));
+	if (!m_FindFiles.empty())
+		title += std::format(L" in {}", m_FindFiles);
+	StartSearch(std::move(title), std::move(files), m_FindOptions);
+	return 0;
+}
+
+LRESULT CMainFrame::OnNextResult(WORD, WORD id, HWND, BOOL&) {
+	ShowResults(true);
+	if (!m_Results.Step(id == ID_SEARCH_NEXT_RESULT ? 1 : -1))
+		::MessageBeep(MB_OK);
+	return 0;
+}
+
+LRESULT CMainFrame::OnViewResults(WORD, WORD, HWND, BOOL&) {
+	ShowResults(m_EditorSplitter.GetSinglePaneMode() != SPLIT_PANE_NONE);
+	return 0;
+}
+
+//
+// Quick open: WTLHelper's command palette over the commands (no prefix), the files ('/'), the symbols ('#'), the
+// current file's symbols ('@') and a line (':')
+//
+
+void CMainFrame::CreatePalette() {
+	m_Palette.Create(m_hWnd, IDC_PALETTE);
+	m_Palette.SetWidth(760);
+	m_Palette.SetMaxRows(16);
+	auto& palette = m_Palette.Palette();
+	palette.SetPlaceholder(L"Type a command, or / for files, # for symbols, @ for this file's symbols, : for a line");
+	palette.AddFromMenu(GetMenu());
+	if (!m_PaletteRecent.empty())
+		palette.SetRecent(m_PaletteRecent.c_str());
+
+	CMDPPROVIDER p;
+	p.pvContext = this;
+	p.pszPrefix = L"/";
+	p.pszName = L"Go to File";
+	p.pszPlaceholder = L"Type part of a file's path";
+	p.pfnGetItem = GetFileItem;
+	m_FilesProvider = palette.AddProvider(&p);
+
+	p.pszPrefix = L"#";
+	p.pszName = L"Go to Symbol";
+	p.pszPlaceholder = L"Type the start of a function, struct, macro... name";
+	p.pfnGetItem = GetSymbolItem;
+	p.flags = CMDPPF_NOFILTER;
+	m_SymbolsProvider = palette.AddProvider(&p);
+
+	p.pszPrefix = L"@";
+	p.pszName = L"Go to Symbol in File";
+	p.pszPlaceholder = L"No symbols in this file";
+	p.pfnGetItem = GetFileSymbolItem;
+	p.flags = 0;
+	m_FileSymbolsProvider = palette.AddProvider(&p);
+
+	p.pszPrefix = L":";
+	p.pszName = L"Go to Line";
+	p.pszPlaceholder = L"Type a line number";
+	p.pfnGetItem = GetLineItem;
+	p.flags = CMDPPF_NOFILTER;
+	m_LineProvider = palette.AddProvider(&p);
+}
+
+void CMainFrame::ShowPalette(PCWSTR prefix) {
+	if (!m_Palette.IsWindow())
+		return;
+	auto& palette = m_Palette.Palette();
+	if (m_Source && *prefix == L'/')
+		AllFiles();   // sets the count
+	// this file's symbols, as it is now
+	m_FileSymbolItems.clear();
+	if (auto view = ActiveView(); view && m_Db.IsOpen() && m_Source) {
+		for (auto const& d : m_Db.FileDefinitions(m_Source->Version(), view->Path())) {
+			if (d.Kind == SymbolKind::Declaration)
+				continue;
+			auto category = ToWide(SymbolKindName(d.Kind));
+			if (!d.Scope.empty())
+				category += L" in " + ToWide(d.Scope);
+			m_FileSymbolItems.push_back({ ToWide(d.Name), std::move(category), std::format(L"line {}", d.Line + 1),
+				view->Path(), static_cast<int>(d.Line), static_cast<int>(d.Column), static_cast<int>(d.Name.size()) });
+		}
+	}
+	palette.SetProviderItemCount(m_FileSymbolsProvider, m_FileSymbolItems.size());
+	m_SymbolItems.clear();
+	m_LineItems.clear();
+	palette.SetProviderItemCount(m_SymbolsProvider, 0);
+	palette.SetProviderItemCount(m_LineProvider, 0);
+
+	m_Palette.Show(prefix);
+	// the caret after the prefix, which typing then follows
+	auto length = static_cast<int>(wcslen(prefix));
+	::SendMessage(palette.GetSearchBox(), EM_SETSEL, length, length);
+}
+
+LRESULT CMainFrame::OnShowPalette(WORD, WORD id, HWND, BOOL&) {
+	switch (id) {
+		case ID_GO_FILE: ShowPalette(L"/"); break;
+		case ID_GO_SYMBOL: ShowPalette(L"#"); break;
+		case ID_GO_FILE_SYMBOL: ShowPalette(L"@"); break;
+		case ID_GO_LINE: ShowPalette(L":"); break;
+		default: ShowPalette(L""); break;
+	}
+	return 0;
+}
+
+void CMainFrame::QuerySymbols(std::wstring const& text, bool substrings) {
+	m_SymbolItems.clear();
+	if (m_Db.IsOpen() && m_Source && !text.empty()) {
+		for (auto const& d : m_Db.SearchSymbols(m_Source->Version(), ToUtf8(text), 300, substrings)) {
+			m_SymbolItems.push_back({ ToWide(d.Name), ToWide(SymbolKindName(d.Kind)), std::format(L"{}:{}", ToWide(d.Path), d.Line + 1),
+				d.Path, static_cast<int>(d.Line), static_cast<int>(d.Column), static_cast<int>(d.Name.size()) });
+		}
+	}
+	m_Palette.Palette().SetProviderItemCount(m_SymbolsProvider, m_SymbolItems.size());
+}
+
+LRESULT CMainFrame::OnPaletteQuery(int, LPNMHDR hdr, BOOL&) {
+	auto query = reinterpret_cast<NMCMDPQUERY*>(hdr);
+	std::wstring text = query->pszText ? query->pszText : L"";
+	while (!text.empty() && text.front() == L' ')
+		text.erase(text.begin());
+	if (query->provider == m_SymbolsProvider) {
+		// names starting with it now (milliseconds); names containing it after a pause in the typing
+		KillTimer(TimerSymbolSearch);
+		m_SymbolQuery = text;
+		QuerySymbols(text, false);
+		if (text.size() >= 3 && m_SymbolItems.size() < 300)
+			SetTimer(TimerSymbolSearch, 250);
+	}
+	else if (query->provider == m_LineProvider) {
+		m_LineItems.clear();
+		auto view = ActiveView();
+		int line = 0;
+		if (view && !text.empty() && text.size() < 9 && std::ranges::all_of(text, [](wchar_t c) { return c >= L'0' && c <= L'9'; }))
+			line = _wtoi(text.c_str());
+		if (view && line > 0) {
+			line = std::min(line, view->LineCount());
+			m_LineItems.push_back({ std::format(L"Go to line {}", line), {}, std::format(L"of {}", view->LineCount()),
+				view->Path(), line - 1, 0, 0 });
+		}
+		m_Palette.Palette().SetProviderItemCount(m_LineProvider, m_LineItems.size());
+	}
+	return 0;
+}
+
+LRESULT CMainFrame::OnTimer(UINT, WPARAM id, LPARAM, BOOL& bHandled) {
+	if (id != TimerSymbolSearch) {
+		bHandled = FALSE;
+		return 0;
+	}
+	KillTimer(TimerSymbolSearch);
+	if (m_Palette.IsOpen() && m_Palette.Palette().GetActiveProvider() == m_SymbolsProvider) {
+		CWaitCursor wait;
+		QuerySymbols(m_SymbolQuery, true);
+	}
+	return 0;
+}
+
+LRESULT CMainFrame::OnPaletteExecute(int, LPNMHDR hdr, BOOL&) {
+	auto item = reinterpret_cast<NMCMDPITEM*>(hdr);
+	if (item->provider == 0)
+		return 0;   // a command: WM_COMMAND follows
+	if (item->provider == m_FilesProvider) {
+		if (item->index < m_AllFiles.size()) {
+			PushHistory();
+			if (auto view = OpenFile(m_AllFiles[item->index].Path))
+				view->SetFocus();
+		}
+		return 1;
+	}
+	std::vector<PaletteItem> const* items = item->provider == m_SymbolsProvider ? &m_SymbolItems :
+		item->provider == m_FileSymbolsProvider ? &m_FileSymbolItems : item->provider == m_LineProvider ? &m_LineItems : nullptr;
+	if (items && item->index < items->size()) {
+		auto target = (*items)[item->index];   // a copy: navigating may change the lists
+		NavigateTo(target.Path, target.Line, target.Column, target.Length);
+	}
+	return 1;
+}
+
+LRESULT CMainFrame::OnPaletteClosed(int, LPNMHDR, BOOL&) {
+	KillTimer(TimerSymbolSearch);
+	if (auto view = ActiveView())
+		view->SetFocus();
+	return 0;
+}
+
+void CALLBACK CMainFrame::GetFileItem(void* context, NMCMDPGETITEM* item) {
+	auto self = static_cast<CMainFrame*>(context);
+	if (item->index < self->m_AllFileNames.size())
+		item->pszName = self->m_AllFileNames[item->index].c_str();
+}
+
+namespace {
+	void FillPaletteItem(std::vector<CMainFrame::PaletteItem> const& items, NMCMDPGETITEM* item) {
+		if (item->index >= items.size())
+			return;
+		auto const& source = items[item->index];
+		item->pszName = source.Name.c_str();
+		item->pszCategory = source.Category.empty() ? nullptr : source.Category.c_str();
+		item->pszShortcut = source.Detail.empty() ? nullptr : source.Detail.c_str();
+	}
+}
+
+void CALLBACK CMainFrame::GetSymbolItem(void* context, NMCMDPGETITEM* item) {
+	FillPaletteItem(static_cast<CMainFrame*>(context)->m_SymbolItems, item);
+}
+
+void CALLBACK CMainFrame::GetFileSymbolItem(void* context, NMCMDPGETITEM* item) {
+	FillPaletteItem(static_cast<CMainFrame*>(context)->m_FileSymbolItems, item);
+}
+
+void CALLBACK CMainFrame::GetLineItem(void* context, NMCMDPGETITEM* item) {
+	FillPaletteItem(static_cast<CMainFrame*>(context)->m_LineItems, item);
+}
+
+//
 // Settings (HKCU\Software\KernelBrowser)
 //
 
@@ -608,6 +1092,29 @@ void CMainFrame::LoadSettings() {
 	m_LastVersion = ToUtf8(read(L"Version"));
 	if (auto arch = read(L"Architecture"); !arch.empty())
 		m_PreferredArch = ToUtf8(arch);
+	m_PaletteRecent = read(L"PaletteRecent");
+	m_FindFiles = read(L"FindFiles");
+	DWORD options = 0;
+	if (key.QueryDWORDValue(L"FindOptions", options) == ERROR_SUCCESS) {
+		m_FindOptions.MatchCase = (options & 1) != 0;
+		m_FindOptions.WholeWord = (options & 2) != 0;
+		m_FindOptions.Regex = (options & 4) != 0;
+		m_FindOptions.CodeOnly = (options & 8) != 0;
+	}
+	auto readList = [&](PCWSTR name) {
+		std::vector<std::wstring> list;
+		ULONG chars = 0;
+		if (key.QueryMultiStringValue(name, nullptr, &chars) != ERROR_SUCCESS || chars == 0)
+			return list;
+		std::wstring buffer(chars, L'\0');
+		if (key.QueryMultiStringValue(name, buffer.data(), &chars) != ERROR_SUCCESS)
+			return list;
+		for (auto p = buffer.c_str(); *p; p += wcslen(p) + 1)
+			list.emplace_back(p);
+		return list;
+	};
+	m_FindTextHistory = readList(L"FindTextHistory");
+	m_FindFilesHistory = readList(L"FindFilesHistory");
 }
 
 void CMainFrame::SaveSettings() const {
@@ -618,4 +1125,18 @@ void CMainFrame::SaveSettings() const {
 	key.SetStringValue(L"Version", ToWide(m_LastVersion).c_str());
 	key.SetStringValue(L"Architecture", ToWide(m_PreferredArch).c_str());
 	key.SetDWORDValue(L"DarkMode", WTLHelper::IsDarkMode() ? 1 : 0);
+	key.SetStringValue(L"PaletteRecent", m_PaletteRecent.c_str());
+	key.SetStringValue(L"FindFiles", m_FindFiles.c_str());
+	key.SetDWORDValue(L"FindOptions", (m_FindOptions.MatchCase ? 1 : 0) | (m_FindOptions.WholeWord ? 2 : 0) |
+		(m_FindOptions.Regex ? 4 : 0) | (m_FindOptions.CodeOnly ? 8 : 0));
+	auto writeList = [&](PCWSTR name, std::vector<std::wstring> const& list) {
+		std::wstring buffer;
+		for (auto const& item : list)
+			if (!item.empty())
+				buffer += item + L'\0';
+		buffer += L'\0';
+		key.SetMultiStringValue(name, buffer.c_str());
+	};
+	writeList(L"FindTextHistory", m_FindTextHistory);
+	writeList(L"FindFilesHistory", m_FindFilesHistory);
 }

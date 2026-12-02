@@ -24,6 +24,9 @@ public:
 
 	// the identifier at the caret and what precedes it (F12)
 	std::pair<std::string, LookupHint> WordAtCaret() const;
+	// the selection if it's within a line, else ""
+	std::string SelectedText() const;
+	int LineCount() const;
 	// F12 on an #include line opens the header; false if the caret isn't on one
 	bool OpenIncludeAtCaret();
 

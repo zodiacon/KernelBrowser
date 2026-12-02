@@ -4,7 +4,7 @@
 #include <cstdlib>
 
 namespace {
-	constexpr char const* SchemaVersion = "1";
+	constexpr char const* SchemaVersion = "2";
 
 	constexpr char const* Schema = R"(
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -18,10 +18,11 @@ CREATE TABLE IF NOT EXISTS defs(name_id INTEGER NOT NULL, blob_id INTEGER NOT NU
 	line INTEGER NOT NULL, col INTEGER NOT NULL, end_line INTEGER NOT NULL, scope_id INTEGER);
 CREATE INDEX IF NOT EXISTS defs_name ON defs(name_id);
 CREATE INDEX IF NOT EXISTS defs_blob ON defs(blob_id);
+CREATE TABLE IF NOT EXISTS refs(name_id INTEGER NOT NULL, blob_id INTEGER NOT NULL, PRIMARY KEY(name_id, blob_id)) WITHOUT ROWID;
 )";
 
 	constexpr char const* DropAll = R"(
-DROP TABLE IF EXISTS defs; DROP TABLE IF EXISTS names; DROP TABLE IF EXISTS files;
+DROP TABLE IF EXISTS refs; DROP TABLE IF EXISTS defs; DROP TABLE IF EXISTS names; DROP TABLE IF EXISTS files;
 DROP TABLE IF EXISTS blobs; DROP TABLE IF EXISTS versions; DROP TABLE IF EXISTS meta;
 )";
 
@@ -248,10 +249,22 @@ int64_t SymbolDb::InternName(std::string_view name) {
 	return id;
 }
 
-void SymbolDb::StoreDefinitions(int64_t blobId, std::vector<SymbolDef> const& definitions) {
+void SymbolDb::StoreDefinitions(int64_t blobId, std::vector<SymbolDef> const& definitions,
+	std::span<std::string_view const> identifiers) {
 	{
 		Use clear(Prepare("DELETE FROM defs WHERE blob_id = ?1"));
 		clear.Int(1, blobId).Step();
+	}
+	if (!identifiers.empty()) {
+		// a blob is stored once (it's marked indexed with its definitions), so there are no old references to remove
+		std::vector<int64_t> ids;
+		ids.reserve(identifiers.size());
+		for (auto name : identifiers)
+			ids.push_back(InternName(name));
+		std::sort(ids.begin(), ids.end());
+		auto insert = Prepare("INSERT OR IGNORE INTO refs(name_id, blob_id) VALUES(?1, ?2)");
+		for (auto id : ids)
+			Use(insert).Int(1, id).Int(2, blobId).Step();
 	}
 	for (auto const& def : definitions) {
 		Use q(m_InsertDef);
@@ -281,6 +294,89 @@ std::vector<DefinitionLocation> SymbolDb::FindDefinitions(std::string_view versi
 bool SymbolDb::NameExists(std::string_view name) {
 	Use q(m_NameExists);
 	return q.Text(1, name).Step();
+}
+
+std::vector<SourceFile> SymbolDb::FindReferenceFiles(std::string_view version, std::string_view name) {
+	std::vector<SourceFile> result;
+	Use q(Prepare(R"(
+SELECT f.path, b.key
+FROM names n
+JOIN refs r ON r.name_id = n.id
+JOIN files f ON f.blob_id = r.blob_id AND f.version_id = (SELECT id FROM versions WHERE name = ?2)
+JOIN blobs b ON b.id = r.blob_id
+WHERE n.name = ?1
+ORDER BY f.path)"));
+	q.Text(1, name).Text(2, version);
+	while (q.Step())
+		result.push_back({ q.ColText(0), q.ColText(1) });
+	return result;
+}
+
+std::vector<DefinitionLocation> SymbolDb::SearchSymbols(std::string_view version, std::string_view text, size_t limit,
+	bool substrings) {
+	std::vector<DefinitionLocation> result;
+	if (text.empty() || limit == 0)
+		return result;
+	int64_t versionId = 0;
+	{
+		Use q(Prepare("SELECT id FROM versions WHERE name = ?1"));
+		if (!q.Text(1, version).Step())
+			return result;
+		versionId = q.ColInt(0);
+	}
+	// definitions only: no declarations, no members (they're many and need their struct to mean anything).
+	// CROSS JOIN keeps the names first: the planner otherwise starts from the version's files, and goes through
+	// every definition.
+	constexpr char const* Columns = R"(
+SELECT n.name, f.path, d.kind, d.line, d.col, d.end_line, s.name
+FROM names n
+CROSS JOIN defs d ON d.name_id = n.id
+CROSS JOIN files f ON f.blob_id = d.blob_id AND f.version_id = ?3
+LEFT JOIN names s ON s.id = d.scope_id
+WHERE d.kind NOT IN (2, 10) AND )";
+	static const std::string ByPrefix = std::string(Columns) + "n.name >= ?1 AND n.name < ?2 LIMIT ?4";
+	static const std::string BySubstring = std::string(Columns) + "n.name LIKE ?1 ESCAPE '\\' LIMIT ?4";
+
+	std::unordered_set<std::string> seen;   // name|path|line
+	auto run = [&](sqlite3_stmt* stmt, std::string_view a, std::string_view b) {
+		Use q(stmt);
+		q.Text(1, a).Int(3, versionId).Int(4, static_cast<int64_t>(limit - result.size()));
+		if (!b.empty())
+			q.Text(2, b);
+		while (q.Step() && result.size() < limit) {
+			DefinitionLocation d{ q.ColText(1), q.ColText(0), static_cast<SymbolKind>(q.ColInt(2)),
+				static_cast<uint32_t>(q.ColInt(3)), static_cast<uint32_t>(q.ColInt(4)), static_cast<uint32_t>(q.ColInt(5)), q.ColText(6) };
+			if (seen.insert(std::format("{}|{}|{}", d.Name, d.Path, d.Line)).second)
+				result.push_back(std::move(d));
+		}
+	};
+
+	// names starting with the text, as typed, then in upper and lower case (macros, functions)
+	std::string forms[3] = { std::string(text), std::string(text), std::string(text) };
+	for (auto& c : forms[1])
+		c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+	for (auto& c : forms[2])
+		c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	auto prefix = Prepare(ByPrefix.c_str());
+	for (int i = 0; i < 3 && result.size() < limit; i++) {
+		if (i > 0 && (forms[i] == forms[0] || (i == 2 && forms[2] == forms[1])))
+			continue;
+		auto end = forms[i];
+		end.back() = static_cast<char>(end.back() + 1);
+		run(prefix, forms[i], end);
+	}
+	// then names containing it anywhere (any case: LIKE ignores ASCII case)
+	if (substrings && result.size() < limit && text.size() >= 3) {
+		std::string pattern = "%";
+		for (char c : text) {
+			if (c == '%' || c == '_' || c == '\\')
+				pattern += '\\';
+			pattern += c;
+		}
+		pattern += '%';
+		run(Prepare(BySubstring.c_str()), pattern, {});
+	}
+	return result;
 }
 
 std::vector<DefinitionLocation> SymbolDb::FileDefinitions(std::string_view version, std::string_view path) {

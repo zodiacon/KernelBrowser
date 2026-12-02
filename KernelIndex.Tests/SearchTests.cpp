@@ -1,0 +1,125 @@
+#include "pch.h"
+#include <CodeText.h>
+#include <TextSearch.h>
+#include <SymbolDb.h>
+#include <set>
+
+namespace {
+	std::vector<SearchHit> Search(std::string_view text, SearchOptions options) {
+		TextMatcher matcher;
+		std::string error;
+		EXPECT_TRUE(matcher.Compile(options, error)) << error;
+		return TextSearch::SearchText(matcher, options, "a.c", text);
+	}
+
+	SearchOptions Literal(std::string pattern) {
+		SearchOptions o;
+		o.Pattern = std::move(pattern);
+		return o;
+	}
+}
+
+TEST(CodeText, BlanksCommentsStringsAndIncludePaths) {
+	std::string_view text =
+		"#include <linux/sched.h>\n"
+		"/* a comment\n spanning */ int x; // tail\n"
+		"char *s = \"str\\\"ing\"; char c = '\\'';\n";
+	auto blanked = BlankCommentsAndStrings(text);
+	ASSERT_EQ(blanked.size(), text.size());
+	EXPECT_EQ(std::ranges::count(blanked, '\n'), std::ranges::count(text, '\n'));
+	EXPECT_EQ(blanked.find("sched"), std::string::npos);
+	EXPECT_EQ(blanked.find("comment"), std::string::npos);
+	EXPECT_EQ(blanked.find("tail"), std::string::npos);
+	EXPECT_EQ(blanked.find("ing"), std::string::npos);
+	EXPECT_EQ(blanked.find("int x;"), text.find("int x;"));
+	EXPECT_NE(blanked.find("char c ="), std::string::npos);
+}
+
+TEST(CodeText, CollectsIdentifiers) {
+	auto blanked = BlankCommentsAndStrings("static int foo(struct bar *b) { return b->baz + 0x10UL + foo2; } /* qux */");
+	auto ids = CollectIdentifiers(blanked);
+	std::set<std::string_view> set(ids.begin(), ids.end());
+	EXPECT_EQ(set, (std::set<std::string_view>{ "foo", "bar", "baz", "foo2" }));   // no keywords, 'b', numbers, comments
+}
+
+TEST(Search, LiteralCaseAndWords) {
+	std::string_view text = "int Count;\nint count_all = count + 1;\n\tcount++;\n";
+	auto hits = Search(text, Literal("count"));
+	ASSERT_EQ(hits.size(), 4u);
+	EXPECT_EQ(hits[0].Line, 0u);
+	EXPECT_EQ(hits[0].Column, 4u);
+	EXPECT_EQ(hits[3].Line, 2u);
+	EXPECT_EQ(hits[3].Column, 1u);
+	EXPECT_EQ(hits[3].Text, "\tcount++;");
+
+	auto o = Literal("count");
+	o.MatchCase = true;
+	EXPECT_EQ(Search(text, o).size(), 3u);
+	o.WholeWord = true;
+	EXPECT_EQ(Search(text, o).size(), 2u);
+}
+
+TEST(Search, RegexAndCodeOnly) {
+	std::string_view text = "void f(void) {\n\tspin_lock(&l); /* spin_lock here */\n\tspin_unlock(&l);\n}\n";
+	SearchOptions o;
+	o.Pattern = "spin_(un)?lock";
+	o.Regex = true;
+	EXPECT_EQ(Search(text, o).size(), 3u);
+	o.CodeOnly = true;
+	auto hits = Search(text, o);
+	ASSERT_EQ(hits.size(), 2u);
+	EXPECT_EQ(hits[1].Line, 2u);
+	EXPECT_EQ(hits[1].Length, 11u);
+
+	o.Pattern = "^}";
+	EXPECT_EQ(Search(text, o).size(), 1u);
+
+	TextMatcher bad;
+	std::string error;
+	o.Pattern = "(unclosed";
+	EXPECT_FALSE(bad.Compile(o, error));
+	EXPECT_FALSE(error.empty());
+}
+
+TEST(Search, FileFilter) {
+	EXPECT_TRUE(MatchesFileFilter("kernel/sched/core.c", ""));
+	EXPECT_TRUE(MatchesFileFilter("kernel/sched/core.c", "*.c;*.h"));
+	EXPECT_FALSE(MatchesFileFilter("kernel/sched/Makefile", "*.c;*.h"));
+	EXPECT_TRUE(MatchesFileFilter("kernel/sched/core.c", "kernel/sched"));
+	EXPECT_FALSE(MatchesFileFilter("kernel/schedx/core.c", "kernel/sched"));
+	EXPECT_TRUE(MatchesFileFilter("drivers/net/ethernet/intel/e1000/e1000_main.c", "net"));
+	EXPECT_TRUE(MatchesFileFilter("arch/x86/kernel/process.c", "arch/*/kernel/*.c"));
+	EXPECT_FALSE(MatchesFileFilter("Documentation/sched.rst", "!Documentation"));
+	EXPECT_TRUE(MatchesFileFilter("kernel/fork.c", "!Documentation"));
+	EXPECT_FALSE(MatchesFileFilter("tools/x.c", "*.c, !tools"));
+	EXPECT_TRUE(WildcardMatch("abcde", "a*c?e"));
+	EXPECT_FALSE(WildcardMatch("abcd", "a*c?e"));
+}
+
+TEST(SymbolDb, ReferencesAndSymbolSearch) {
+	SymbolDb db;
+	ASSERT_TRUE(db.OpenInMemory());
+	db.BeginTransaction();
+	auto v = db.GetOrCreateVersion("v1");
+	auto pending = db.RegisterFiles(v, { { "a.c", "k1" }, { "b.c", "k2" } });
+	ASSERT_EQ(pending.size(), 2u);
+	std::vector<std::string_view> a = { "schedule", "task_struct" }, b = { "schedule" };
+	db.StoreDefinitions(pending[0].BlobId, { { "schedule", SymbolKind::Function, 1, 0, 5, {} },
+		{ "SCHED_FIFO", SymbolKind::Macro, 7, 8, 7, {} }, { "sched_x", SymbolKind::Member, 9, 4, 9, "s" } }, a);
+	db.StoreDefinitions(pending[1].BlobId, {}, b);
+	db.SetVersionIndexed(v, true);
+	db.Commit();
+
+	auto files = db.FindReferenceFiles("v1", "schedule");
+	ASSERT_EQ(files.size(), 2u);
+	EXPECT_EQ(files[0].Path, "a.c");
+	EXPECT_EQ(files[1].Key, "k2");
+	EXPECT_EQ(db.FindReferenceFiles("v1", "task_struct").size(), 1u);
+	EXPECT_TRUE(db.FindReferenceFiles("v1", "nothing").empty());
+
+	auto found = db.SearchSymbols("v1", "sched", 10);
+	ASSERT_EQ(found.size(), 2u);       // the member isn't listed; SCHED_FIFO found through upper case
+	EXPECT_EQ(found[0].Name, "schedule");
+	EXPECT_EQ(found[1].Name, "SCHED_FIFO");
+	EXPECT_EQ(db.SearchSymbols("v1", "edu", 10).size(), 1u);   // a substring
+}
