@@ -206,6 +206,7 @@ private:
 		BlameResult Result;
 	};
 	static constexpr UINT_PTR TimerSymbolSearch = 1;
+	static constexpr UINT_PTR TimerStartIndexing = 2;     // a moment after a version opens: its tabs and paint first
 
 	static constexpr int ToolBarImageSize = 20;   // at 96 DPI
 	static constexpr ToolBarButtonInfo ToolBarButtons[] = {
@@ -261,7 +262,11 @@ private:
 	LRESULT OnCloneDone(UINT, WPARAM, LPARAM, BOOL&);
 	LRESULT OnDpiChanged(UINT, WPARAM, LPARAM, BOOL&);
 	void SizeToolBarBand();
-	void SetPaletteIcons();         // the palette's commands (the menus'), with their icons
+	// the palette's commands (the menus'), with their icons: built when it next opens (adding each one re-filters the
+	// palette, which takes a while)
+	void SetPaletteIcons() { m_PaletteStale = true; }
+	void BuildPaletteCommands();
+	bool m_PaletteStale{ true };
 	void UpdatePaletteStates();
 	LRESULT OnCompare(WORD, WORD, HWND, BOOL&);
 	LRESULT OnFileHistory(WORD, WORD, HWND, BOOL&);
@@ -304,7 +309,8 @@ private:
 	LRESULT OnFind(WORD, WORD, HWND, BOOL&);
 
 	// the outline of the active view
-	void UpdateOutline();
+	void UpdateOutline();     // asks for it (done when idle)
+	void RefreshOutline();
 	// a .config: CONFIG_* definitions for the views' #if tracking; false if it can't be read
 	bool LoadConfig(std::wstring const& path);
 	void ApplyConfig(CSourceView* view) const;
@@ -453,6 +459,8 @@ private:
 	std::shared_ptr<CloneState> m_Clone;               // while a clone runs
 	std::jthread m_CloneThread;
 	CImageList m_PaletteImages;
+	bool m_OutlinePending{ false };                           // UpdateOutline asked for it: rebuilt when idle
+	std::pair<void const*, void const*> m_OutlineShown{};    // the view and the definitions the outline shows
 	std::vector<std::wstring> m_Recent;                         // repositories and folders opened, the last first
 	std::map<std::string, std::set<uint32_t>> m_Bookmarks;     // this tree's: path -> 0-based lines
 	CToolPanel m_ToolPanel;

@@ -169,6 +169,7 @@ private:
 	inline static int s_TabWidth = DefaultTabWidth;
 
 	std::vector<BlameMark> m_Blame;
+	bool m_HasMarginText{ false };      // blame's text is in the margin
 
 	CFindBar m_FindBar;
 	Sci_Position m_FindStart{ 0 };

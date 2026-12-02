@@ -7,12 +7,38 @@
 #include "SourceProvider.h"
 #include "SymbolDb.h"
 
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <Windows.h>   // background mode for the threads
+
 using namespace std::chrono_literals;
 
+namespace {
+	// a thread's lower CPU priority while it's alive (not Windows' background mode: its I/O priority makes
+	// indexing several times slower)
+	class BackgroundMode {
+	public:
+		explicit BackgroundMode(bool on) : m_On(on) {
+			if (m_On)
+				m_On = ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) != FALSE;
+		}
+		~BackgroundMode() {
+			if (m_On)
+				::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+		}
+		BackgroundMode(BackgroundMode const&) = delete;
+		BackgroundMode& operator=(BackgroundMode const&) = delete;
+	private:
+		bool m_On;
+	};
+}
+
 IndexStats Indexer::IndexVersion(std::filesystem::path const& sourceLocation, std::string const& version,
-	std::filesystem::path const& dbPath, std::stop_token stop, ProgressCallback const& progress, unsigned threads) {
+	std::filesystem::path const& dbPath, std::stop_token stop, ProgressCallback const& progress, unsigned threads,
+	bool background) {
 	auto start = std::chrono::steady_clock::now();
 	IndexStats stats;
+	BackgroundMode mode(background);
 
 	auto source = OpenSource(sourceLocation);
 	if (!source || !source->SetVersion(version)) {
@@ -63,6 +89,7 @@ IndexStats Indexer::IndexVersion(std::filesystem::path const& sourceLocation, st
 	workers.reserve(threads);
 	for (unsigned t = 0; t < threads; t++) {
 		workers.emplace_back([&] {
+			BackgroundMode workerMode(background);
 			auto reader = source->CreateReader();
 			CParser parser;
 			while (!stop.stop_requested()) {

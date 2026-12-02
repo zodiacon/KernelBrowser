@@ -105,6 +105,8 @@ BOOL CMainFrame::PreTranslateMessage(MSG* pMsg) {
 }
 
 BOOL CMainFrame::OnIdle() {
+	if (m_OutlinePending)
+		RefreshOutline();
 	auto view = ActiveView();
 	UIEnable(ID_GO_BACK, !m_Back.empty());
 	UIEnable(ID_GO_FORWARD, !m_Forward.empty());
@@ -468,19 +470,26 @@ bool CMainFrame::SwitchVersion(std::string const& version) {
 	SetStatusText(StatusVersion, ToWide(version).c_str());
 	if (m_Db.IsOpen() && m_Db.IsVersionIndexed(version))
 		SetStatusText(StatusIndex, L"Indexed");
-	else
-		StartIndexing();
+	else {
+		// not right away: the tabs the session reopens, and the first paint, go first
+		SetStatusText(StatusIndex, L"Indexing soon...");
+		SetTimer(TimerStartIndexing, 700);
+	}
 	SaveSettings();
 	return true;
 }
 
 void CMainFrame::FillArchitectures() {
+	// not redrawn for each one (the dark combo box repaints as each is added: a tenth of a second for them all)
+	m_ToolPanel.Arch.SetRedraw(FALSE);
 	m_ToolPanel.Arch.ResetContent();
 	for (auto const& entry : m_Source->ListDirectory("arch"))
 		if (entry.IsDirectory)
 			m_ToolPanel.Arch.AddString(ToWide(entry.Name).c_str());
 	auto index = m_ToolPanel.Arch.FindStringExact(-1, ToWide(m_PreferredArch).c_str());
 	m_ToolPanel.Arch.SetCurSel(index >= 0 ? index : 0);
+	m_ToolPanel.Arch.SetRedraw(TRUE);
+	m_ToolPanel.Arch.Invalidate();
 }
 
 LRESULT CMainFrame::OnArchChanged(WORD, WORD, HWND, BOOL&) {
@@ -508,14 +517,16 @@ void CMainFrame::StartIndexing() {
 	auto location = std::filesystem::path(std::u8string_view(reinterpret_cast<char8_t const*>(m_Source->Location().data()), m_Source->Location().size()));
 	m_IndexThread = std::jthread([hWnd = m_hWnd, location, version = m_Source->Version(), db = m_DbPath](std::stop_token stop) {
 		::SetThreadDescription(::GetCurrentThread(), L"Indexer");
+		// in the background (a lower CPU priority): the UI comes first
 		auto stats = Indexer::IndexVersion(location, version, db, stop, [&](size_t done, size_t total) {
 			::PostMessage(hWnd, WM_INDEX_PROGRESS, done, total);
-			});
+			}, 0, true);
 		::PostMessage(hWnd, WM_INDEX_DONE, 0, reinterpret_cast<LPARAM>(new IndexStats(std::move(stats))));
 		});
 }
 
 void CMainFrame::StopIndexing() {
+	KillTimer(TimerStartIndexing);
 	if (m_IndexThread.joinable()) {
 		m_IndexThread.request_stop();
 		m_IndexThread.join();
@@ -579,7 +590,8 @@ void CMainFrame::SizeToolBarBand() {
 	rebar.SetBandInfo(0, &band);
 }
 
-void CMainFrame::SetPaletteIcons() {
+void CMainFrame::BuildPaletteCommands() {
+	m_PaletteStale = false;
 	// the palette's image list (small icons at the window's DPI) and each command's image in it; the palette keeps a
 	// command's image when it reads the menus again
 	if (!m_Palette.IsWindow())
@@ -1116,12 +1128,24 @@ LRESULT CMainFrame::OnCloseAllTabs(WORD, WORD, HWND, BOOL&) {
 //
 
 void CMainFrame::UpdateOutline() {
+	// when the UI is next idle (after painting): opening a session's tabs, each activated in turn, rebuilds it once
+	m_OutlinePending = true;
+}
+
+void CMainFrame::RefreshOutline() {
+	m_OutlinePending = false;
 	auto view = ActiveView();
 	if (!view) {
 		m_Outline.Clear();
+		m_OutlineShown = {};
 		return;
 	}
-	m_Outline.Show(FileName(view->Path()), view->Definitions(), view->Path().ends_with(".h"));
+	// rebuilt only for another view, or the same one's new definitions (another version's text)
+	std::pair<void const*, void const*> shown{ view, view->Definitions().data() };
+	if (shown != m_OutlineShown) {
+		m_Outline.Show(FileName(view->Path()), view->Definitions(), view->Path().ends_with(".h"));
+		m_OutlineShown = shown;
+	}
 	m_Outline.SyncToLine(view->CurrentLine());
 }
 
@@ -2784,6 +2808,8 @@ void CMainFrame::CreatePalette() {
 void CMainFrame::ShowPalette(PCWSTR prefix) {
 	if (!m_Palette.IsWindow())
 		return;
+	if (m_PaletteStale)
+		BuildPaletteCommands();     // the menus' commands, read as the palette opens
 	auto& palette = m_Palette.Palette();
 	if (m_Source && *prefix == L'/')
 		AllFiles();   // sets the count
@@ -2865,6 +2891,11 @@ LRESULT CMainFrame::OnPaletteQuery(int, LPNMHDR hdr, BOOL&) {
 }
 
 LRESULT CMainFrame::OnTimer(UINT, WPARAM id, LPARAM, BOOL& bHandled) {
+	if (id == TimerStartIndexing) {
+		KillTimer(TimerStartIndexing);
+		StartIndexing();
+		return 0;
+	}
 	if (id != TimerSymbolSearch) {
 		bHandled = FALSE;
 		return 0;

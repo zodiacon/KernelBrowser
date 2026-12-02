@@ -171,6 +171,8 @@ LRESULT CSourceView::OnCreate(UINT, WPARAM, LPARAM, BOOL& bHandled) {
 	Sci(SCI_SETMOUSEDWELLTIME, 600);        // hover: the definition in a call tip
 	Sci(SCI_CALLTIPUSESTYLE, 32);
 
+	// no change notifications: the text is read-only, and setting or clearing margin text would send one per line
+	Sci(SCI_SETMODEVENTMASK, SC_MOD_NONE);
 	Sci(SCI_SETMARGINS, 4);
 	Sci(SCI_SETMARGINTYPEN, MarginBlame, SC_MARGIN_TEXT);
 	Sci(SCI_SETMARGINMASKN, MarginBlame, 0);
@@ -347,7 +349,11 @@ void CSourceView::SetBlame(std::vector<BlameMark> marks) {
 }
 
 void CSourceView::UpdateBlameMargin() {
-	Sci(SCI_MARGINTEXTCLEARALL);
+	// clearing goes through every line: only when there's text to clear
+	if (m_HasMarginText) {
+		Sci(SCI_MARGINTEXTCLEARALL);
+		m_HasMarginText = false;
+	}
 	if (m_Blame.empty()) {
 		Sci(SCI_SETMARGINWIDTHN, MarginBlame, 0);
 		Sci(SCI_SETMARGINSENSITIVEN, MarginBlame, 0);
@@ -361,6 +367,7 @@ void CSourceView::UpdateBlameMargin() {
 		auto style = i % 2 ? StyleBlameAlternate : StyleBlame;
 		for (auto line = mark.FirstLine; line < mark.FirstLine + mark.Lines && line < lineCount; line++) {
 			Sci(SCI_MARGINSETTEXT, line, reinterpret_cast<sptr_t>(line == mark.FirstLine ? mark.Label.c_str() : " "));
+			m_HasMarginText = true;
 			Sci(SCI_MARGINSETSTYLE, line, style);
 		}
 		if (mark.Label.size() > widest->size())
