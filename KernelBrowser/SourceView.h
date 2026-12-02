@@ -7,6 +7,7 @@
 #include <TextSearch.h>
 #include "Interfaces.h"
 #include "FindBar.h"
+#include "OverviewRuler.h"
 
 struct KernelConfig;
 
@@ -47,6 +48,10 @@ public:
 	// the selection if it's within a line, else ""
 	std::string SelectedText() const;
 	bool HasSelection() const;
+	// the search results' lines in this file, for the overview ruler
+	void SetResultLines(std::vector<uint32_t> lines);
+	// the editor and, right of it, the overview ruler (the frame's size handler calls this)
+	void UpdateLayout(BOOL resizeBars = TRUE);
 	int LineCount() const;
 	// F12: follows the link at the caret (an #include, a Makefile target, a Kconfig symbol...); false if none
 	bool FollowLinkAtCaret();
@@ -194,6 +199,8 @@ private:
 
 	std::vector<BlameMark> m_Blame;
 	bool m_Loaded{ true };
+	COverviewRuler m_Ruler;
+	void UpdateRulerView();
 	std::vector<ExportInfo> m_Exports;
 	int m_DeferredLine{ 0 }, m_DeferredFirst{ 0 };
 	bool m_HasMarginText{ false };      // blame's text is in the margin

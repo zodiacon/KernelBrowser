@@ -72,7 +72,27 @@ public:
 		MESSAGE_HANDLER(WM_SETFOCUS, OnSetFocus)
 		MESSAGE_HANDLER(WTLHelper::ThemeChangedMessage, OnThemeChanged)
 		NOTIFY_CODE_HANDLER(LVN_ITEMACTIVATE, OnItemActivate)
+		NOTIFY_CODE_HANDLER(NM_RCLICK, OnRightClick)
 	END_MSG_MAP()
+
+	// a right-click: the row under it selected first (screen coordinates); showing it, its text
+	std::function<void(POINT)> OnContextMenu;
+	void ActivateSelected() {
+		auto index = m_List.GetSelectedIndex();
+		if (index >= 0 && index < static_cast<int>(m_Changes.size()) && m_OnActivate)
+			m_OnActivate(m_Path, m_Changes[index]);
+	}
+	bool HasSelection() const { return m_List.GetSelectedIndex() >= 0; }
+	std::wstring SelectedText() const {
+		auto index = m_List.GetSelectedIndex();
+		std::wstring text;
+		for (int column = 0; index >= 0 && column < 3; column++) {
+			CString cell;
+			m_List.GetItemText(index, column, cell);
+			text += (column ? L"\t" : L"") + std::wstring(cell);
+		}
+		return text;
+	}
 
 private:
 	int Scale(int value) const {
@@ -136,6 +156,19 @@ private:
 		Invalidate();
 		bHandled = FALSE;
 		return 0;
+	}
+
+	LRESULT OnRightClick(int, LPNMHDR hdr, BOOL&) {
+		auto item = reinterpret_cast<NMITEMACTIVATE*>(hdr)->iItem;
+		if (item >= 0) {
+			m_List.SetItemState(-1, 0, LVIS_SELECTED);
+			m_List.SetItemState(item, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+		}
+		POINT pt;
+		::GetCursorPos(&pt);
+		if (OnContextMenu)
+			OnContextMenu(pt);
+		return TRUE;
 	}
 
 	LRESULT OnItemActivate(int, LPNMHDR hdr, BOOL&) {

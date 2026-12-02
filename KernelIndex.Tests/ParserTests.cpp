@@ -187,3 +187,19 @@ TEST(Prescan, IgnoresCommentsAndStrings) {
 		"// LIST_HEAD(nothing)\n");
 	EXPECT_TRUE(result.Definitions.empty());
 }
+
+TEST(Parser, ContextLockStruct) {
+	auto defs = Parse(
+		"context_lock_struct(mutex) {\n"
+		"\tatomic_long_t owner;\n"
+		"\tstruct list_head wait_list;\n"
+		"};\n"
+		"context_lock_struct(srcu_struct, __reentrant_ctx_lock);\n");
+	auto s = Find(defs, "mutex", SymbolKind::Struct);
+	ASSERT_NE(s, nullptr);
+	EXPECT_EQ(s->Column, 20u);
+	EXPECT_EQ(s->EndLine, 3u);
+	auto m = Find(defs, "wait_list", SymbolKind::Member);
+	ASSERT_NE(m, nullptr);
+	EXPECT_EQ(m->Scope, "mutex");
+}

@@ -861,3 +861,170 @@ std::vector<TypeUse> FindTypeUsesInText(std::string_view source, std::string con
 	}
 	return uses;
 }
+
+//
+// Layouts
+//
+
+std::optional<StructLayout> MemberResolver::Layout(DefinitionLocation const& definition) {
+	return Layout(definition, 0);
+}
+
+std::optional<StructLayout> MemberResolver::Layout(DefinitionLocation const& definition, int depth) {
+	if (depth > 8)
+		return std::nullopt;
+	auto file = File(definition.Path);
+	if (!file || definition.Line >= file->Lines.size())
+		return std::nullopt;
+	// the body: from the first '{' on the definition's lines to its '}'
+	auto startOffset = static_cast<size_t>(file->Lines[definition.Line].data() - file->Text.data());
+	auto lastLine = std::min<size_t>(std::max(definition.EndLine, definition.Line) + 1, file->Lines.size() - 1);
+	auto endOffset = static_cast<size_t>(file->Lines[lastLine].data() - file->Text.data()) + file->Lines[lastLine].size();
+	std::string_view text = std::string_view(file->Text).substr(startOffset, endOffset - startOffset);
+	auto blanked = BlankCommentsAndStrings(text);
+	auto open = blanked.find('{');
+	if (open == std::string::npos)
+		return std::nullopt;
+	int nesting = 0;
+	size_t close = open;
+	for (; close < blanked.size(); close++) {
+		if (blanked[close] == '{')
+			nesting++;
+		else if (blanked[close] == '}' && --nesting == 0)
+			break;
+	}
+	if (close >= blanked.size())
+		return std::nullopt;
+	// a union: by its kind, or the word before the brace (typedef union { ... } name)
+	bool isUnion = definition.Kind == SymbolKind::Union;
+	for (auto head = std::string_view(blanked).substr(0, open); !isUnion && !head.empty();) {
+		auto at = head.find("union");
+		if (at == std::string_view::npos)
+			break;
+		isUnion = (at == 0 || !IsIdentChar(head[at - 1])) && (at + 5 == head.size() || !IsIdentChar(head[at + 5]));
+		head = head.substr(at + 5);
+	}
+	auto after = std::string_view(blanked).substr(close + 1);
+	after = after.substr(0, after.find(';'));
+	bool packed = after.find("packed") != std::string_view::npos;
+
+	LayoutOracle oracle;
+	oracle.SizeOf = [&](std::string const& name, bool tag) { return SizeOf(name, tag, depth + 1); };
+	oracle.ValueOf = [&](std::string const& name) { return MacroValue(name, 0); };
+	std::vector<std::pair<uint32_t, uint32_t>> inactive;
+	if (InactiveLines)
+		inactive = InactiveLines(definition.Path, file->Text);
+	auto bodyLine = definition.Line + static_cast<uint32_t>(std::count(blanked.begin(), blanked.begin() + open, '\n'));
+	if (!inactive.empty()) {
+		oracle.Active = [&](uint32_t line) {
+			auto absolute = bodyLine + line;
+			return std::ranges::none_of(inactive, [&](auto const& r) { return absolute >= r.first && absolute <= r.second; });
+		};
+	}
+	return LayOut(text.substr(open + 1, close - open - 1), isUnion, oracle, packed);
+}
+
+std::optional<TypeSize> MemberResolver::SizeOf(std::string const& name, bool tag, int depth) {
+	auto key = (tag ? "s:" : "t:") + name;
+	if (auto it = m_Sizes.find(key); it != m_Sizes.end())
+		return it->second;
+	if (depth > 8)
+		return std::nullopt;
+	m_Sizes[key] = std::nullopt;   // while it's worked out: a struct containing itself (through a pointer, it isn't asked)
+	std::optional<TypeSize> size;
+	auto const& defs = Definitions(name);
+	if (tag && std::ranges::any_of(defs, [](DefinitionLocation const& d) { return d.Kind == SymbolKind::Enum; }))
+		size = TypeSize{ 4, 4 };
+	else {
+		// a struct or union (a typedef's too, an anonymous one's)
+		for (auto const& container : Containers(TypeName{ name, tag })) {
+			if (auto layout = Layout(container, depth); layout && layout->Complete) {
+				size = TypeSize{ layout->Size, layout->Align };
+				break;
+			}
+		}
+		// a typedef of something else: typedef unsigned long foo_t; typedef u32 bar_t;
+		if (!size && !tag) {
+			for (auto const& d : defs) {
+				if (d.Kind != SymbolKind::Typedef)
+					continue;
+				auto file = File(d.Path);
+				if (!file || d.Line >= file->Lines.size())
+					continue;
+				auto line = file->Lines[d.Line];
+				auto start = line.find("typedef");
+				auto end = std::min<size_t>(d.Column, line.size());
+				if (start == std::string_view::npos || start + 7 > end)
+					continue;
+				auto type = std::string(line.substr(start + 7, end - start - 7));
+				std::erase(type, '\t');
+				if (type.find('(') != std::string::npos || type.find('*') != std::string::npos) {
+					size = TypeSize{ 8, 8 };   // a pointer, or a function pointer
+					break;
+				}
+				if ((size = BuiltinSize(type)))
+					break;
+				auto words = std::string_view(type);
+				while (!words.empty() && words.back() == ' ')
+					words.remove_suffix(1);
+				auto last = std::string(words.substr(words.find_last_of(' ') == std::string_view::npos ? 0 : words.find_last_of(' ') + 1));
+				bool lastTag = words.starts_with("struct ") || words.starts_with("union ") || words.starts_with("enum ");
+				if (!last.empty() && last != name && (size = SizeOf(last, lastTag, depth + 1)))
+					break;
+			}
+		}
+		// a macro naming another type: #define rcu_head callback_head
+		if (!size) {
+			for (auto const& d : defs) {
+				if (d.Kind != SymbolKind::Macro)
+					continue;
+				auto text = BlankCommentsAndStrings(MacroText(d));
+				auto at = text.find(name);
+				if (at == std::string::npos || text.compare(at + name.size(), 1, "(") == 0)
+					continue;
+				auto body = std::string_view(text).substr(at + name.size());
+				auto start = body.find_first_not_of(" \t");
+				if (start == std::string_view::npos)
+					continue;
+				body = body.substr(start);
+				auto end = 0u;
+				while (end < body.size() && IsIdentChar(body[end]))
+					end++;
+				if (end == 0 || body.substr(end).find_first_not_of(" \t\r\n") != std::string_view::npos)
+					continue;
+				auto alias = std::string(body.substr(0, end));
+				if (alias != name && (size = SizeOf(alias, tag, depth + 1)))
+					break;
+			}
+		}
+	}
+	return m_Sizes[key] = size;
+}
+
+std::optional<int64_t> MemberResolver::MacroValue(std::string const& name, int depth) {
+	if (auto it = m_Values.find(name); it != m_Values.end())
+		return it->second;
+	if (depth > 4)
+		return std::nullopt;
+	m_Values[name] = std::nullopt;
+	std::optional<int64_t> value;
+	for (auto const& d : Definitions(name)) {
+		if (d.Kind != SymbolKind::Macro)
+			continue;
+		// #define NAME value (not a function-like one)
+		auto text = BlankCommentsAndStrings(MacroText(d));
+		auto at = text.find(name);
+		if (at == std::string::npos)
+			continue;
+		auto body = std::string_view(text).substr(at + name.size());
+		if (body.starts_with('('))
+			continue;
+		std::string joined;
+		for (char c : body)
+			if (c != '\\' && c != '\n' && c != '\r')
+				joined += c;
+		if ((value = EvaluateConstant(joined, [&](std::string const& n) { return MacroValue(n, depth + 1); })))
+			break;
+	}
+	return m_Values[name] = value;
+}

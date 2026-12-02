@@ -33,6 +33,7 @@
     <ClInclude Include="HistoryView.h" />
     <ClInclude Include="CloneDlg.h" />
     <ClInclude Include="IndexesDlg.h" />
+    <ClInclude Include="OverviewRuler.h" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="KernelBrowser.rc" />

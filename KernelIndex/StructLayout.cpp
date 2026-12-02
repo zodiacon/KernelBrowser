@@ -1,0 +1,525 @@
+#include "pch.h"
+#include "StructLayout.h"
+#include "CodeText.h"
+
+namespace {
+	std::string_view Trim(std::string_view s) {
+		constexpr std::string_view spaces = " \t\r\n";
+		auto start = s.find_first_not_of(spaces);
+		if (start == std::string_view::npos)
+			return {};
+		return s.substr(start, s.find_last_not_of(spaces) + 1 - start);
+	}
+
+	uint64_t AlignUp(uint64_t value, uint32_t align) {
+		return align <= 1 ? value : (value + align - 1) / align * align;
+	}
+
+	// the ')' or '}' or ']' closing the one at open
+	size_t Matching(std::string_view text, size_t open) {
+		char o = text[open], c = o == '(' ? ')' : o == '{' ? '}' : ']';
+		int depth = 0;
+		for (size_t i = open; i < text.size(); i++) {
+			if (text[i] == o)
+				depth++;
+			else if (text[i] == c && --depth == 0)
+				return i;
+		}
+		return std::string_view::npos;
+	}
+
+	// a constant expression of numbers and macros: + - * / and parentheses
+	class Evaluator {
+	public:
+		Evaluator(std::string_view text, std::function<std::optional<int64_t>(std::string const&)> const& valueOf)
+			: m_Text(text), m_ValueOf(valueOf) {}
+		std::optional<int64_t> Run() {
+			auto value = Sum();
+			Skip();
+			return m_Pos == m_Text.size() ? value : std::nullopt;
+		}
+	private:
+		void Skip() {
+			while (m_Pos < m_Text.size() && (m_Text[m_Pos] == ' ' || m_Text[m_Pos] == '\t'))
+				m_Pos++;
+		}
+		std::optional<int64_t> Sum() {
+			auto value = Product();
+			while (value) {
+				Skip();
+				if (m_Pos >= m_Text.size() || (m_Text[m_Pos] != '+' && m_Text[m_Pos] != '-'))
+					break;
+				char op = m_Text[m_Pos++];
+				auto right = Product();
+				if (!right)
+					return std::nullopt;
+				value = op == '+' ? *value + *right : *value - *right;
+			}
+			return value;
+		}
+		std::optional<int64_t> Product() {
+			auto value = Term();
+			while (value) {
+				Skip();
+				if (m_Pos >= m_Text.size() || (m_Text[m_Pos] != '*' && m_Text[m_Pos] != '/'))
+					break;
+				char op = m_Text[m_Pos++];
+				auto right = Term();
+				if (!right || (op == '/' && *right == 0))
+					return std::nullopt;
+				value = op == '*' ? *value * *right : *value / *right;
+			}
+			return value;
+		}
+		std::optional<int64_t> Term() {
+			Skip();
+			if (m_Pos >= m_Text.size())
+				return std::nullopt;
+			if (m_Text[m_Pos] == '(') {
+				m_Pos++;
+				auto value = Sum();
+				Skip();
+				if (m_Pos >= m_Text.size() || m_Text[m_Pos] != ')')
+					return std::nullopt;
+				m_Pos++;
+				return value;
+			}
+			auto start = m_Pos;
+			while (m_Pos < m_Text.size() && IsIdentChar(m_Text[m_Pos]))
+				m_Pos++;
+			auto word = m_Text.substr(start, m_Pos - start);
+			if (word.empty())
+				return std::nullopt;
+			if (word[0] >= '0' && word[0] <= '9') {
+				// 16, 0x10, 16U, 16UL
+				auto digits = word;
+				while (!digits.empty() && (digits.back() == 'u' || digits.back() == 'U' || digits.back() == 'l' || digits.back() == 'L'))
+					digits.remove_suffix(1);
+				int base = digits.starts_with("0x") || digits.starts_with("0X") ? 16 : 10;
+				if (base == 16)
+					digits.remove_prefix(2);
+				int64_t value = 0;
+				auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), value, base);
+				if (error != std::errc() || end != digits.data() + digits.size())
+					return std::nullopt;
+				return value;
+			}
+			return m_ValueOf ? m_ValueOf(std::string(word)) : std::nullopt;
+		}
+
+		std::string_view m_Text;
+		std::function<std::optional<int64_t>(std::string const&)> const& m_ValueOf;
+		size_t m_Pos{ 0 };
+	};
+
+	// the words dropped from a declaration (qualifiers and annotations); some take arguments
+	bool IsQualifier(std::string_view word) {
+		static constexpr std::string_view words[] = { "const", "volatile", "static", "register", "__rcu", "__user", "__iomem",
+			"__percpu", "__private", "__randomize_layout", "__no_randomize_layout", "__force", "__bitwise", "__data_racy",
+			"__must_check", "__maybe_unused", "__used", "__nonstring", "__attribute_const__", "__deprecated", "signed_char" };
+		return std::ranges::find(words, word) != std::end(words);
+	}
+	bool TakesArguments(std::string_view word) {
+		static constexpr std::string_view words[] = { "__attribute__", "__counted_by", "__counted_by_le", "__counted_by_be",
+			"__guarded_by", "__pt_guarded_by", "__aligned", "__alloc_size", "__designated_init" };
+		return std::ranges::find(words, word) != std::end(words);
+	}
+	bool IsCachelineAligned(std::string_view word) {
+		return word == "____cacheline_aligned" || word == "____cacheline_aligned_in_smp" || word == "__cacheline_aligned" ||
+			word == "__cacheline_aligned_in_smp" || word == "____cacheline_internodealigned_in_smp";
+	}
+
+	class Layouter {
+	public:
+		Layouter(bool isUnion, bool packed, LayoutOracle const& oracle) : m_Union(isUnion), m_Packed(packed), m_Oracle(oracle) {}
+
+		void Declaration(std::string_view decl) {
+			if (!m_Layout.Complete)
+				return;
+			decl = Trim(decl);
+			if (decl.empty())
+				return;
+			// the annotations out, and what they say (__packed, __aligned(n), ____cacheline_aligned)
+			std::string text;
+			uint32_t forcedAlign = 0;
+			bool packed = false;
+			for (size_t i = 0; i < decl.size();) {
+				if (IsIdentStart(decl[i]) && (i == 0 || !IsIdentChar(decl[i - 1]))) {
+					auto end = i;
+					while (end < decl.size() && IsIdentChar(decl[end]))
+						end++;
+					auto word = decl.substr(i, end - i);
+					if (IsQualifier(word)) {
+						i = end;
+						continue;
+					}
+					if (word == "__packed") {
+						packed = true;
+						i = end;
+						continue;
+					}
+					if (IsCachelineAligned(word)) {
+						forcedAlign = 64;
+						i = end;
+						continue;
+					}
+					if (TakesArguments(word)) {
+						auto open = decl.find_first_not_of(" \t\r\n", end);
+						if (open != std::string_view::npos && decl[open] == '(') {
+							auto close = Matching(decl, open);
+							auto arguments = decl.substr(open + 1, close == std::string_view::npos ? std::string_view::npos : close - open - 1);
+							if (word == "__aligned")
+								forcedAlign = static_cast<uint32_t>(Evaluator(arguments, m_Oracle.ValueOf).Run().value_or(0));
+							else if (word == "__attribute__") {
+								if (arguments.find("packed") != std::string_view::npos)
+									packed = true;
+								if (auto aligned = arguments.find("aligned("); aligned != std::string_view::npos) {
+									auto a = arguments.substr(aligned + 8);
+									forcedAlign = static_cast<uint32_t>(Evaluator(a.substr(0, a.find(')')), m_Oracle.ValueOf).Run().value_or(0));
+								}
+							}
+							i = close == std::string_view::npos ? decl.size() : close + 1;
+							continue;
+						}
+					}
+					text += word;
+					i = end;
+					continue;
+				}
+				text += decl[i] == '\t' || decl[i] == '\r' || decl[i] == '\n' ? ' ' : decl[i];
+				i++;
+			}
+			std::string_view d = Trim(text);
+			if (d.empty() || d.starts_with("typedef") || d.starts_with("_Static_assert") || d.starts_with("static_assert"))
+				return;
+
+			// struct / union { ... } [declarators]: nested
+			if ((d.starts_with("struct") || d.starts_with("union")) && d.find('{') != std::string_view::npos) {
+				bool innerUnion = d.starts_with("union");
+				auto open = d.find('{');
+				auto close = Matching(d, open);
+				if (close == std::string_view::npos) {
+					Unknown("a nested struct");
+					return;
+				}
+				auto inner = LayOutBody(d.substr(open + 1, close - open - 1), innerUnion, packed || m_Packed);
+				auto rest = Trim(d.substr(close + 1));
+				if (!inner.Complete) {
+					Unknown(inner.Unknown);
+					return;
+				}
+				TypeSize size{ inner.Size, forcedAlign ? std::max(forcedAlign, inner.Align) : inner.Align };
+				if (rest.empty()) {
+					// anonymous: its members are this one's, a level in
+					auto base = Place("", innerUnion ? "union" : "struct", size, 0, false);
+					for (auto field : inner.Fields) {
+						field.Offset += base;
+						field.Depth++;
+						m_Layout.Fields.push_back(std::move(field));
+					}
+					return;
+				}
+				Declarators(rest, innerUnion ? "union {...}" : "struct {...}", size, packed, forcedAlign);
+				return;
+			}
+			// a function pointer: ret (*name)(args)
+			if (auto star = d.find("(*"); star != std::string_view::npos) {
+				auto nameStart = star + 2;
+				auto nameEnd = nameStart;
+				while (nameEnd < d.size() && IsIdentChar(d[nameEnd]))
+					nameEnd++;
+				std::string name(d.substr(nameStart, nameEnd - nameStart));
+				uint64_t count = 1;
+				// (*name[N])(...)
+				if (nameEnd < d.size() && d[nameEnd] == '[') {
+					auto close = Matching(d, nameEnd);
+					count = static_cast<uint64_t>(Evaluator(d.substr(nameEnd + 1, close - nameEnd - 1), m_Oracle.ValueOf).Run().value_or(1));
+				}
+				Place(name, std::string(Trim(d.substr(0, star))) + " (*)(...)", { 8 * count, forcedAlign ? forcedAlign : 8u }, 0, packed);
+				return;
+			}
+			// type declarator, declarator...: the type is what comes before the first declarator's name
+			auto comma = FindTopLevel(d, ',');
+			auto first = Trim(d.substr(0, comma));
+			// the first declarator: [*...]name[[n]...][: bits]
+			auto end = first.size();
+			if (auto colon = FindTopLevel(first, ':'); colon != std::string_view::npos)
+				end = colon;
+			auto core = Trim(first.substr(0, end));
+			while (!core.empty() && core.back() == ']') {
+				auto open = core.rfind('[');
+				if (open == std::string_view::npos)
+					break;
+				core = Trim(core.substr(0, open));
+			}
+			auto nameEnd = core.size();
+			auto nameStart = nameEnd;
+			while (nameStart > 0 && IsIdentChar(core[nameStart - 1]))
+				nameStart--;
+			auto typeEnd = nameStart;
+			while (typeEnd > 0 && (core[typeEnd - 1] == '*' || core[typeEnd - 1] == ' '))
+				typeEnd--;
+			auto type = Trim(core.substr(0, typeEnd));
+			if (type.empty()) {
+				Unknown(std::string(d));
+				return;
+			}
+			auto base = TypeOf(type);
+			Declarators(Trim(d.substr(typeEnd)), std::string(type), base, packed, forcedAlign);
+		}
+
+		StructLayout Finish() {
+			auto end = m_Union ? m_UnionSize : m_Offset;
+			m_Layout.Align = m_Packed ? 1 : m_MaxAlign;
+			m_Layout.Size = AlignUp(end, m_Layout.Align);
+			m_Layout.Padding = m_Layout.Size - end;
+			return std::move(m_Layout);
+		}
+
+	private:
+		static size_t FindTopLevel(std::string_view text, char c) {
+			int depth = 0;
+			for (size_t i = 0; i < text.size(); i++) {
+				if (text[i] == '(' || text[i] == '[' || text[i] == '{')
+					depth++;
+				else if (text[i] == ')' || text[i] == ']' || text[i] == '}')
+					depth--;
+				else if (text[i] == c && depth == 0)
+					return i;
+			}
+			return std::string_view::npos;
+		}
+
+		StructLayout LayOutBody(std::string_view body, bool isUnion, bool packed) {
+			return LayOutText(body, isUnion, packed, m_Oracle);
+		}
+
+		void Unknown(std::string const& what) {
+			m_Layout.Complete = false;
+			if (m_Layout.Unknown.empty())
+				m_Layout.Unknown = what;
+		}
+
+		// a type by its text: a pointer is 8; built in; a struct, union or enum's tag; a typedef
+		std::optional<TypeSize> TypeOf(std::string_view type) {
+			if (type.find('*') != std::string_view::npos)
+				return TypeSize{ 8, 8 };
+			if (auto size = BuiltinSize(type))
+				return size;
+			for (auto keyword : { std::string_view("struct "), std::string_view("union "), std::string_view("enum ") }) {
+				if (type.starts_with(keyword)) {
+					auto name = Trim(type.substr(keyword.size()));
+					if (keyword == "enum ")
+						return TypeSize{ 4, 4 };
+					return m_Oracle.SizeOf ? m_Oracle.SizeOf(std::string(name), true) : std::nullopt;
+				}
+			}
+			// a typedef: its last word (what qualifiers are left aside)
+			auto last = type.substr(type.find_last_of(' ') == std::string_view::npos ? 0 : type.find_last_of(' ') + 1);
+			return m_Oracle.SizeOf ? m_Oracle.SizeOf(std::string(last), false) : std::nullopt;
+		}
+
+		// each declarator of a declaration: name, its pointers, arrays and bitfield
+		void Declarators(std::string_view list, std::string const& type, std::optional<TypeSize> base, bool packed, uint32_t forcedAlign) {
+			for (size_t start = 0; start <= list.size() && m_Layout.Complete;) {
+				auto rest = list.substr(start);
+				auto comma = FindTopLevel(rest, ',');
+				auto one = Trim(rest.substr(0, comma));
+				start = comma == std::string_view::npos ? list.size() + 1 : start + comma + 1;
+				if (one.empty())
+					continue;
+				uint32_t bits = 0;
+				if (auto colon = FindTopLevel(one, ':'); colon != std::string_view::npos) {
+					bits = static_cast<uint32_t>(Evaluator(Trim(one.substr(colon + 1)), m_Oracle.ValueOf).Run().value_or(0));
+					one = Trim(one.substr(0, colon));
+				}
+				bool pointer = false;
+				while (!one.empty() && (one.front() == '*' || one.front() == ' ')) {
+					pointer = pointer || one.front() == '*';
+					one.remove_prefix(1);
+				}
+				uint64_t count = 1;
+				bool flexible = false;
+				auto nameEnd = 0u;
+				while (nameEnd < one.size() && IsIdentChar(one[nameEnd]))
+					nameEnd++;
+				std::string name(one.substr(0, nameEnd));
+				for (auto at = one.find('[', nameEnd); at != std::string_view::npos; at = one.find('[', at + 1)) {
+					auto close = Matching(one, at);
+					if (close == std::string_view::npos)
+						break;
+					auto dim = Trim(one.substr(at + 1, close - at - 1));
+					if (dim.empty()) {
+						flexible = true;
+						continue;
+					}
+					auto n = Evaluator(dim, m_Oracle.ValueOf).Run();
+					if (!n) {
+						Unknown(std::string(dim));
+						return;
+					}
+					count *= static_cast<uint64_t>(*n);
+				}
+				auto element = pointer ? std::optional<TypeSize>(TypeSize{ 8, 8 }) : base;
+				if (!element) {
+					Unknown(type);
+					return;
+				}
+				TypeSize size{ flexible ? 0 : element->Size * count, forcedAlign ? std::max(forcedAlign, element->Align) : element->Align };
+				Place(name, type + (pointer ? " *" : ""), size, bits, packed);
+			}
+		}
+
+		// the member's offset (and a hole before it, if any)
+		uint64_t Place(std::string const& name, std::string const& type, TypeSize size, uint32_t bits, bool packed) {
+			auto align = (m_Packed || packed) ? 1u : std::max(size.Align, 1u);
+			m_MaxAlign = std::max(m_MaxAlign, align);
+			if (m_Union) {
+				m_UnionSize = std::max(m_UnionSize, size.Size);
+				if (!name.empty() || (type != "struct" && type != "union"))   // an anonymous one's members are listed instead
+					m_Layout.Fields.push_back({ name, type, 0, size.Size, bits });
+				return 0;
+			}
+			if (bits > 0 && size.Size > 0) {
+				// within the storage unit open, if it has room; else a new one
+				if (m_BitUnitSize == size.Size && m_BitsUsed + bits <= size.Size * 8) {
+					m_BitsUsed += bits;
+					m_Layout.Fields.push_back({ name, type, m_BitUnitOffset, size.Size, bits });
+					return m_BitUnitOffset;
+				}
+				auto offset = Aligned(align);
+				m_BitUnitOffset = offset;
+				m_BitUnitSize = size.Size;
+				m_BitsUsed = bits;
+				m_Offset = offset + size.Size;
+				m_Layout.Fields.push_back({ name, type, offset, size.Size, bits });
+				return offset;
+			}
+			m_BitUnitSize = 0;
+			auto offset = Aligned(align);
+			m_Offset = offset + size.Size;
+			if (!name.empty() || type != "struct" && type != "union")
+				m_Layout.Fields.push_back({ name, type, offset, size.Size });
+			return offset;
+		}
+
+		uint64_t Aligned(uint32_t align) {
+			auto offset = AlignUp(m_Offset, align);
+			if (offset > m_Offset) {
+				m_Layout.Fields.push_back({ "", "", m_Offset, offset - m_Offset, 0, 0, true });
+				m_Layout.Holes++;
+				m_Layout.HoleBytes += offset - m_Offset;
+			}
+			return offset;
+		}
+
+		bool m_Union, m_Packed;
+		LayoutOracle const& m_Oracle;
+		StructLayout m_Layout;
+		uint64_t m_Offset{ 0 }, m_UnionSize{ 0 };
+		uint32_t m_MaxAlign{ 1 };
+		uint64_t m_BitUnitOffset{ 0 }, m_BitUnitSize{ 0 };
+		uint32_t m_BitsUsed{ 0 };
+
+	public:
+		static StructLayout LayOutText(std::string_view body, bool isUnion, bool packed, LayoutOracle const& oracle) {
+			Layouter layouter(isUnion, packed, oracle);
+			// declarations end at a ';' outside braces and parentheses
+			int depth = 0;
+			size_t start = 0;
+			for (size_t i = 0; i < body.size(); i++) {
+				char c = body[i];
+				if (c == '{' || c == '(')
+					depth++;
+				else if (c == '}' || c == ')')
+					depth--;
+				else if (c == ';' && depth == 0) {
+					layouter.Declaration(body.substr(start, i - start));
+					start = i + 1;
+				}
+			}
+			return layouter.Finish();
+		}
+	};
+}
+
+std::optional<TypeSize> BuiltinSize(std::string_view type) {
+	// the words, one space apart
+	std::string words;
+	for (size_t i = 0; i < type.size();) {
+		while (i < type.size() && (type[i] == ' ' || type[i] == '\t'))
+			i++;
+		auto start = i;
+		while (i < type.size() && type[i] != ' ' && type[i] != '\t')
+			i++;
+		if (i > start)
+			words += (words.empty() ? "" : " ") + std::string(type.substr(start, i - start));
+	}
+	auto sized = [](uint64_t size) { return TypeSize{ size, static_cast<uint32_t>(std::min<uint64_t>(size, 8)) }; };
+	// signed and unsigned don't change the size
+	for (auto sign : { std::string_view("unsigned "), std::string_view("signed ") })
+		if (words.starts_with(sign))
+			words.erase(0, sign.size());
+	if (words == "unsigned" || words == "signed")
+		return sized(4);
+	static const std::unordered_map<std::string_view, uint64_t> sizes{
+		{ "char", 1 }, { "short", 2 }, { "short int", 2 }, { "int", 4 }, { "long", 8 }, { "long int", 8 }, { "long long", 8 },
+		{ "long long int", 8 }, { "float", 4 }, { "double", 8 }, { "_Bool", 1 }, { "bool", 1 },
+		{ "u8", 1 }, { "s8", 1 }, { "__u8", 1 }, { "__s8", 1 }, { "uint8_t", 1 }, { "int8_t", 1 }, { "u_int8_t", 1 },
+		{ "u16", 2 }, { "s16", 2 }, { "__u16", 2 }, { "__s16", 2 }, { "uint16_t", 2 }, { "int16_t", 2 }, { "__le16", 2 }, { "__be16", 2 },
+		{ "u32", 4 }, { "s32", 4 }, { "__u32", 4 }, { "__s32", 4 }, { "uint32_t", 4 }, { "int32_t", 4 }, { "__le32", 4 }, { "__be32", 4 },
+		{ "u64", 8 }, { "s64", 8 }, { "__u64", 8 }, { "__s64", 8 }, { "uint64_t", 8 }, { "int64_t", 8 }, { "__le64", 8 }, { "__be64", 8 },
+		{ "size_t", 8 }, { "ssize_t", 8 }, { "ptrdiff_t", 8 }, { "uintptr_t", 8 }, { "intptr_t", 8 }, { "loff_t", 8 }, { "off_t", 8 },
+		{ "pgoff_t", 8 }, { "sector_t", 8 }, { "blkcnt_t", 8 }, { "phys_addr_t", 8 }, { "dma_addr_t", 8 }, { "resource_size_t", 8 },
+		{ "ktime_t", 8 }, { "time64_t", 8 }, { "ulong", 8 }, { "vm_flags_t", 8 }, { "atomic64_t", 8 }, { "atomic_long_t", 8 },
+		{ "pid_t", 4 }, { "uid_t", 4 }, { "gid_t", 4 }, { "dev_t", 4 }, { "gfp_t", 4 }, { "fmode_t", 4 }, { "mode_t", 4 },
+		{ "umode_t", 2 }, { "slab_flags_t", 4 }, { "atomic_t", 4 }, { "refcount_t", 4 }, { "kuid_t", 4 }, { "kgid_t", 4 },
+		{ "blk_opf_t", 4 }, { "__poll_t", 4 }, { "uint", 4 }, { "u_int", 4 }, { "ushort", 2 }, { "unchar", 1 }, { "__wsum", 4 },
+		{ "__sum16", 2 }, { "irqreturn_t", 4 }, { "nodemask_t", 8 }, { "fl_owner_t", 8 }, { "pteval_t", 8 },
+		{ "spinlock_t", 4 }, { "raw_spinlock_t", 4 }, { "arch_spinlock_t", 4 }, { "rwlock_t", 8 }, { "seqcount_t", 4 },
+	};
+	if (auto it = sizes.find(words); it != sizes.end())
+		return sized(it->second);
+	if (words == "long double")
+		return TypeSize{ 16, 16 };
+	return std::nullopt;
+}
+
+std::optional<int64_t> EvaluateConstant(std::string_view expression, std::function<std::optional<int64_t>(std::string const&)> const& valueOf) {
+	return Evaluator(Trim(expression), valueOf).Run();
+}
+
+StructLayout LayOut(std::string_view body, bool isUnion, LayoutOracle const& oracle, bool packed) {
+	// comments, strings and the preprocessor's lines out; the lines the #if's leave out too
+	auto blanked = BlankCommentsAndStrings(body);
+	uint32_t line = 0;
+	bool directive = false;
+	// with no word on the #if's, the first branch of each counts (both of an #ifdef / #else would be too many)
+	std::vector<bool> elseBranch;
+	for (size_t i = 0, lineStart = 0; i <= blanked.size(); i++) {
+		if (i == blanked.size() || blanked[i] == '\n') {
+			auto text = std::string_view(blanked).substr(lineStart, i - lineStart);
+			auto first = text.find_first_not_of(" \t");
+			bool startsDirective = first != std::string_view::npos && text[first] == '#';
+			if (startsDirective && !directive && !oracle.Active) {
+				auto word = text.substr(first + 1);
+				word = word.substr(word.find_first_not_of(" \t") == std::string_view::npos ? word.size() : word.find_first_not_of(" \t"));
+				if (word.starts_with("if"))
+					elseBranch.push_back(false);
+				else if ((word.starts_with("el")) && !elseBranch.empty())
+					elseBranch.back() = true;
+				else if (word.starts_with("endif") && !elseBranch.empty())
+					elseBranch.pop_back();
+			}
+			bool inactive = oracle.Active ? !oracle.Active(line) : std::ranges::find(elseBranch, true) != elseBranch.end();
+			if (directive || startsDirective || inactive)
+				std::fill(blanked.begin() + lineStart, blanked.begin() + i, ' ');
+			// a directive goes on while its lines end with '\'
+			auto last = text.find_last_not_of(" \t\r");
+			directive = (directive || startsDirective) && last != std::string_view::npos && text[last] == '\\';
+			line++;
+			lineStart = i + 1;
+		}
+	}
+	return Layouter::LayOutText(blanked, isUnion, packed, oracle);
+}

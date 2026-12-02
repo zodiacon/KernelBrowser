@@ -44,6 +44,7 @@ void CResultsView::Begin(std::wstring title, Classifier classify) {
 	m_Status = L"Searching...";
 	m_Classify = std::move(classify);
 	m_Rows.clear();
+	m_Generation++;
 	m_List.SetItemCount(0);
 	m_List.SetColumnWidth(ColumnKind, m_Classify ? Scale(90) : 0);
 	Invalidate();
@@ -56,6 +57,7 @@ void CResultsView::Add(std::vector<SearchHit>&& hits) {
 		m_Rows.push_back({ std::move(hit), std::move(rowClass) });
 	}
 	m_List.SetItemCountEx(static_cast<int>(m_Rows.size()), LVSICF_NOSCROLL | LVSICF_NOINVALIDATEALL);
+	m_Generation++;
 }
 
 void CResultsView::SetStatus(std::wstring status) {

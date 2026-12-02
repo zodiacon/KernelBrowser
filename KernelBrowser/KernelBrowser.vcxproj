@@ -113,6 +113,7 @@
     <ClInclude Include="Interfaces.h" />
     <ClInclude Include="MainFrm.h" />
     <ClInclude Include="OutlineView.h" />
+    <ClInclude Include="OverviewRuler.h" />
     <ClInclude Include="ResultsView.h" />
     <ClInclude Include="SourceView.h" />
     <ClInclude Include="ToolPanel.h" />

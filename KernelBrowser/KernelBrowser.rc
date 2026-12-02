@@ -149,6 +149,7 @@ BEGIN
     POPUP "&Window"
     BEGIN
         MENUITEM "&Close\tCtrl+W",              ID_WINDOW_CLOSE_TAB
+        MENUITEM "Close &Others",               ID_WINDOW_CLOSE_OTHERS
         MENUITEM "Close &All",                  ID_WINDOW_CLOSE_ALL_TABS
         MENUITEM SEPARATOR
         MENUITEM "&Split Editor\tCtrl+\\",     ID_WINDOW_SPLIT_EDITOR

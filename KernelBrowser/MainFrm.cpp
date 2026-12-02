@@ -106,6 +106,10 @@ BOOL CMainFrame::PreTranslateMessage(MSG* pMsg) {
 }
 
 BOOL CMainFrame::OnIdle() {
+	if (m_Results.Generation() != m_ResultMarks) {
+		m_ResultMarks = m_Results.Generation();
+		UpdateResultMarks();
+	}
 	if (m_OutlinePending)
 		RefreshOutline();
 	auto view = ActiveView();
@@ -127,6 +131,7 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_INDEX_CANCEL, m_Indexing);
 	UIEnable(ID_WINDOW_CLOSE_TAB, view != nullptr);
 	UIEnable(ID_WINDOW_CLOSE_ALL_TABS, view != nullptr);
+	UIEnable(ID_WINDOW_CLOSE_OTHERS, Tabs().GetPageCount() > 1);
 	UISetCheck(ID_VIEW_DARKMODE, WTLHelper::IsDarkMode());
 	UISetCheck(ID_VIEW_STATUS_BAR, ::IsWindowVisible(m_hWndStatusBar));
 	UIEnable(ID_SEARCH_FIND, view != nullptr);
@@ -202,6 +207,7 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 	m_LeftSplitter.Create(m_Splitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
 	m_LeftSplitter.SetSplitterExtendedStyle(SPLIT_BOTTOMALIGNED);   // the outline keeps its height
 	m_FileTree.Create(m_LeftSplitter, IDC_FILE_TREE);
+	m_TreeHook.SubclassWindow(m_FileTree.Tree());
 	m_Outline.Create(m_LeftSplitter, m_UIFont, [this](SymbolDef const& def, bool focusEditor) {
 		if (auto view = ActiveView()) {
 			auto length = def.Kind == SymbolKind::Config && def.Name.starts_with("CONFIG_") ? def.Name.size() - 7 : def.Name.size();
@@ -237,6 +243,9 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 		NavigateTo(hit.Path, static_cast<int>(hit.Line), static_cast<int>(hit.Column), static_cast<int>(hit.Length));
 		});
 	m_CallTree.Create(m_BottomPane, m_UIFont, this);
+	m_Results.OnContextMenu = [this](POINT pt) { ShowResultsMenu(pt); };
+	m_CallTree.OnContextMenu = [this](POINT pt) { ShowCallTreeMenu(pt); };
+	m_History.OnContextMenu = [this](POINT pt) { ShowHistoryMenu(pt); };
 	m_BottomPane.AddPage(m_Results, L"Results");
 	m_BottomPane.AddPage(m_CallTree, L"Call Hierarchy");
 	m_History.Create(m_BottomPane, m_UIFont, [this](std::string const& path, FileChange const& change) {
@@ -948,6 +957,7 @@ CSourceView* CMainFrame::OpenFile(std::string const& path) {
 	view->SetText(*text);
 	ApplyConfig(view);
 	ApplyBookmarks(view);
+	view->SetResultLines(m_TreeDiff ? std::vector<uint32_t>() : m_Results.LinesOf(path));
 	Tabs().AddPage(view->m_hWnd, FileName(path).c_str(), TabImageFor(path), view);
 	UpdateOutline();
 	return view;
@@ -984,7 +994,8 @@ void CMainFrame::OpenLocation(std::string const& path, int line, int column, int
 }
 
 void CMainFrame::ToSideIfCtrl() {
-	if (::GetKeyState(VK_CONTROL) >= 0)
+	bool force = std::exchange(m_ForceSide, false);
+	if (!force && ::GetKeyState(VK_CONTROL) >= 0)
 		return;
 	// the group that isn't active: the right one when there's only the left
 	int other = SideVisible() ? 1 - m_Group : 1;
@@ -1579,8 +1590,42 @@ std::string CMainFrame::DescribeDefinition(DefinitionLocation const& d, size_t o
 	if ((d.Kind == SymbolKind::Struct || d.Kind == SymbolKind::Union || d.Kind == SymbolKind::Enum ||
 		d.Kind == SymbolKind::Typedef || d.Kind == SymbolKind::Config) && last < d.EndLine)
 		out += "\t...\n";
+	// a struct's or union's layout, as pahole would show it
+	if (d.Kind == SymbolKind::Struct || d.Kind == SymbolKind::Union) {
+		if (auto resolver = Resolver()) {
+			if (auto layout = resolver->Layout(d))
+				out += "\n" + FormatLayout(*layout);
+		}
+	}
 	while (!out.empty() && out.back() == '\n')
 		out.pop_back();
+	return out;
+}
+
+std::string CMainFrame::FormatLayout(StructLayout const& layout) const {
+	auto counted = m_Config ? std::string("#ifs per the .config") : std::string("no .config: each #if's first branch");
+	std::string out;
+	if (layout.Complete) {
+		out = std::format("layout (x86-64, {}): {} bytes", counted, layout.Size);
+		if (layout.Holes)
+			out += std::format(", {} hole{} ({} bytes)", layout.Holes, layout.Holes == 1 ? "" : "s", layout.HoleBytes);
+		if (layout.Padding)
+			out += std::format(", {} bytes of padding at the end", layout.Padding);
+	}
+	else
+		out = std::format("layout (x86-64, {}): stops at {} (its size isn't known)", counted, layout.Unknown);
+	out += "\n  offset  size\n";
+	size_t shown = 0;
+	for (auto const& field : layout.Fields) {
+		if (shown++ == 60) {
+			out += std::format("  ... {} more\n", layout.Fields.size() - 60);
+			break;
+		}
+		std::string what = field.Hole ? "/* hole */" : field.Type + " " + field.Name;
+		if (field.Bits)
+			what += std::format(" :{}", field.Bits);
+		out += std::format("{:>8}{:>6}  {}{}\n", field.Offset, field.Size, std::string(field.Depth * 2, ' '), what);
+	}
 	return out;
 }
 
@@ -1599,6 +1644,16 @@ MemberResolver* CMainFrame::Resolver() {
 					return *text;
 				return std::nullopt;
 			}, m_PreferredArch);
+	if (!m_Resolver->InactiveLines && m_Config) {
+		// the lines the .config leaves out of a header (for layouts): its #if's evaluated
+		m_Resolver->InactiveLines = [this](std::string const&, std::string_view text) {
+			std::vector<std::pair<uint32_t, uint32_t>> ranges;
+			if (m_Config)
+				for (auto const& r : FindInactiveLines(text, *m_Config))
+					ranges.emplace_back(r.First, r.Last);
+			return ranges;
+		};
+	}
 	m_Resolver->TrimCaches();
 	return m_Resolver.get();
 }
@@ -1758,6 +1813,221 @@ void CMainFrame::ShowCommitChange(CSourceView* view, std::string const& commit, 
 	auto shortId = commit.substr(0, 12);
 	ToSideIfCtrl();
 	OpenDiff(path, shortId + "^", shortId);
+}
+
+void CMainFrame::UpdateResultMarks() {
+	// a tree comparison's results are files, not lines
+	ForEachPage([&](CSourceView* view, CDiffPage*) {
+		if (view && view->IsLoaded())
+			view->SetResultLines(m_TreeDiff ? std::vector<uint32_t>() : m_Results.LinesOf(view->Path()));
+		});
+}
+
+UINT CMainFrame::TrackMenu(std::vector<MenuItem> const& items, POINT screen) {
+	CMenu menu;
+	menu.CreatePopupMenu();
+	for (auto const& item : items) {
+		if (item.Id == 0) {
+			menu.AppendMenu(MF_SEPARATOR);
+			continue;
+		}
+		menu.AppendMenu(MF_STRING | (item.Enabled ? 0 : MF_GRAYED) | (item.Checked ? MF_CHECKED : 0), static_cast<UINT_PTR>(item.Id), item.Text.c_str());
+		if (auto it = m_CommandBitmaps.find(item.Id); it != m_CommandBitmaps.end()) {
+			MENUITEMINFOW info{ sizeof(info) };
+			info.fMask = MIIM_BITMAP;
+			info.hbmpItem = it->second;
+			menu.SetMenuItemInfo(item.Id, FALSE, &info);
+		}
+	}
+	SetForegroundWindow(m_hWnd);
+	return menu.TrackPopupMenu(TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN, screen.x, screen.y, m_hWnd);
+}
+
+LRESULT CMainFrame::OnTreeRightClick(int, LPNMHDR, BOOL&) {
+	// the item under the mouse, selected
+	auto& tree = m_FileTree.Tree();
+	POINT pt;
+	::GetCursorPos(&pt);
+	auto client = pt;
+	tree.ScreenToClient(&client);
+	UINT flags = 0;
+	auto item = tree.HitTest(client, &flags);
+	if (!item || !(flags & TVHT_ONITEM))
+		return FALSE;   // not on an item (or from the keyboard): the tree goes on to send WM_CONTEXTMENU
+	ShowTreeMenu(item, pt);
+	return TRUE;    // no WM_CONTEXTMENU after it
+}
+
+LRESULT CMainFrame::OnContextMenu(UINT, WPARAM, LPARAM lParam, BOOL& handled) {
+	// from the keyboard (Shift+F10, the menu key) in the file tree: its selected item's, under it
+	auto& tree = m_FileTree.Tree();
+	if (lParam != -1) {
+		handled = FALSE;
+		return 0;
+	}
+	if (auto item = tree.GetSelectedItem()) {
+		tree.EnsureVisible(item);
+		CRect rc;
+		tree.GetItemRect(item, &rc, TRUE);
+		POINT pt{ rc.left, rc.bottom };
+		tree.ClientToScreen(&pt);
+		ShowTreeMenu(item, pt);
+	}
+	return 0;
+}
+
+void CMainFrame::ShowTreeMenu(HTREEITEM item, POINT pt) {
+	auto& tree = m_FileTree.Tree();
+	tree.SelectItem(item);
+	enum : UINT { Open = 1, OpenSide, Toggle, CopyPath, History, Compare };
+	auto file = m_FileTree.FileAt(item);
+	auto folder = m_FileTree.FolderAt(item);
+	std::vector<MenuItem> items;
+	if (file) {
+		items = { { Open, L"&Open\tEnter" }, { OpenSide, L"Open to the &Side\tCtrl+Enter" }, {},
+			{ CopyPath, L"Copy &Path" } };
+		if (HasHistory())
+			items.push_back({ History, L"File &History" });
+	}
+	else if (folder) {
+		bool expanded = (tree.GetItemState(item, TVIS_EXPANDED) & TVIS_EXPANDED) != 0;
+		items = { { Toggle, expanded ? L"&Collapse" : L"&Expand" }, {}, { CopyPath, L"Copy &Path" } };
+		if (HasHistory())
+			items.push_back({ Compare, L"Compare Folder with &Version..." });
+	}
+	else
+		return;
+	switch (TrackMenu(items, pt)) {
+		case OpenSide:
+			m_ForceSide = true;
+			[[fallthrough]];
+		case Open:
+			ToSideIfCtrl();
+			PushHistory();
+			if (auto view = OpenFile(*file))
+				view->SetFocus();
+			break;
+		case Toggle:
+			tree.Expand(item, TVE_TOGGLE);
+			break;
+		case CopyPath:
+			CopyToClipboard(m_hWnd, ToWide(file ? *file : *folder));
+			break;
+		case History:
+			if (auto view = OpenFile(*file)) {
+				view->SetFocus();
+				SendMessage(WM_COMMAND, ID_HISTORY_FILE);
+			}
+			break;
+		case Compare:
+			CompareTree(*folder);
+			break;
+	}
+}
+
+LRESULT CMainFrame::OnTabContextMenu(int, LPNMHDR hdr, BOOL&) {
+	// the tab clicked becomes its group's active one: the commands work on it
+	auto info = reinterpret_cast<TBVCONTEXTMENUINFO*>(hdr);
+	if (SideVisible() && (hdr->hwndFrom == m_SideTabs.m_hWnd || hdr->hwndFrom == m_Tabs.m_hWnd))
+		SetGroup(hdr->hwndFrom == m_SideTabs.m_hWnd ? 1 : 0);
+	auto page = static_cast<int>(hdr->idFrom);
+	if (page < 0 || page >= Tabs().GetPageCount())
+		return 0;
+	Tabs().SetActivePage(page);
+	auto view = ViewAt(page);
+	std::vector<MenuItem> items{ { ID_WINDOW_CLOSE_TAB, L"&Close\tCtrl+W" },
+		{ ID_WINDOW_CLOSE_OTHERS, L"Close &Others", Tabs().GetPageCount() > 1 }, { ID_WINDOW_CLOSE_ALL_TABS, L"Close &All" } };
+	if (view) {
+		items.push_back({});
+		items.push_back({ ID_EDIT_COPY_PATH, L"Copy &Path" });
+		items.push_back({ ID_WINDOW_MOVE_TO_GROUP, L"&Move to Other Group" });
+		auto const& path = view->Path();
+		if (path.ends_with(".c") || path.ends_with(".h") || path.ends_with(".S"))
+			items.push_back({ ID_GO_HEADER_SOURCE, L"Header/Source &File\tAlt+O" });
+		if (HasHistory())
+			items.push_back({ ID_HISTORY_FILE, L"File &History\tCtrl+Shift+H" });
+	}
+	if (auto id = TrackMenu(items, info->pt))
+		SendMessage(WM_COMMAND, id);
+	return 0;
+}
+
+LRESULT CMainFrame::OnCloseOtherTabs(WORD, WORD, HWND, BOOL&) {
+	// every tab of the active group but its active one
+	auto& tabs = Tabs();
+	auto active = tabs.GetActivePage();
+	if (active < 0)
+		return 0;
+	auto keep = tabs.GetPageData(active);
+	for (int i = tabs.GetPageCount() - 1; i >= 0; i--)
+		if (tabs.GetPageData(i) != keep)
+			tabs.RemovePage(i);
+	UpdateOutline();
+	return 0;
+}
+
+void CMainFrame::ShowResultsMenu(POINT screen) {
+	enum : UINT { Open = 1, OpenSide, CopyOne, CopyAll };
+	bool selected = m_Results.HasSelection();
+	std::vector<MenuItem> items{ { Open, L"&Open\tEnter", selected }, { OpenSide, L"Open to the &Side\tCtrl+Enter", selected }, {},
+		{ CopyOne, L"&Copy\tCtrl+C", selected }, { CopyAll, L"Copy &All", m_Results.Count() > 0 },
+		{ ID_SEARCH_EXPORT, L"&Export Results...", m_Results.Count() > 0 } };
+	switch (auto id = TrackMenu(items, screen)) {
+		case OpenSide:
+			m_ForceSide = true;
+			[[fallthrough]];
+		case Open:
+			m_Results.ActivateSelected();
+			m_ForceSide = false;
+			break;
+		case CopyOne:
+			CopyToClipboard(m_hWnd, ToWide(m_Results.Text(true)));
+			break;
+		case CopyAll:
+			CopyToClipboard(m_hWnd, ToWide(m_Results.Text(false)));
+			break;
+		default:
+			if (id)
+				SendMessage(WM_COMMAND, id);
+	}
+}
+
+void CMainFrame::ShowCallTreeMenu(POINT screen) {
+	enum : UINT { Open = 1, OpenSide, CopyOne };
+	bool location = m_CallTree.HasLocation();
+	std::vector<MenuItem> items{ { Open, L"&Open\tEnter", location }, { OpenSide, L"Open to the &Side\tCtrl+Enter", location }, {},
+		{ CopyOne, L"&Copy" } };
+	switch (TrackMenu(items, screen)) {
+		case OpenSide:
+			m_ForceSide = true;
+			[[fallthrough]];
+		case Open:
+			m_CallTree.ActivateSelected();
+			m_ForceSide = false;
+			break;
+		case CopyOne:
+			CopyToClipboard(m_hWnd, m_CallTree.SelectedText());
+			break;
+	}
+}
+
+void CMainFrame::ShowHistoryMenu(POINT screen) {
+	enum : UINT { Open = 1, OpenSide, CopyOne };
+	bool selected = m_History.HasSelection();
+	std::vector<MenuItem> items{ { Open, L"&Show Change\tEnter", selected }, { OpenSide, L"Show Change to the &Side\tCtrl+Enter", selected },
+		{}, { CopyOne, L"&Copy", selected } };
+	switch (TrackMenu(items, screen)) {
+		case OpenSide:
+			m_ForceSide = true;
+			[[fallthrough]];
+		case Open:
+			m_History.ActivateSelected();
+			m_ForceSide = false;
+			break;
+		case CopyOne:
+			CopyToClipboard(m_hWnd, m_History.SelectedText());
+			break;
+	}
 }
 
 void CMainFrame::ShowContextMenu(CSourceView* view, POINT screen) {
@@ -2456,6 +2726,7 @@ std::vector<CCallTreeView::Node> CMainFrame::FindCallees(CCallTreeView::Node con
 }
 
 bool CMainFrame::LoadConfig(std::wstring const& path) {
+	m_Resolver.reset();     // its layouts count the #if's per the .config
 	auto config = KernelConfig::Load(std::filesystem::path(path));
 	if (!config)
 		return false;
@@ -2517,6 +2788,7 @@ void CMainFrame::EnsureLoaded(CSourceView* view) {
 	view->SetText(text.value_or(std::string()));
 	ApplyConfig(view);
 	ApplyBookmarks(view);
+	view->SetResultLines(m_TreeDiff ? std::vector<uint32_t>() : m_Results.LinesOf(view->Path()));
 	view->RestorePosition(line, first);
 	UpdateOutline();
 }
@@ -2587,6 +2859,7 @@ LRESULT CMainFrame::OnLoadConfig(WORD, WORD, HWND, BOOL&) {
 }
 
 LRESULT CMainFrame::OnClearConfig(WORD, WORD, HWND, BOOL&) {
+	m_Resolver.reset();
 	m_ConfigPath.clear();
 	m_Config.reset();
 	ForEachPage([&](CSourceView* view, CDiffPage*) {
@@ -3755,11 +4028,19 @@ LRESULT CMainFrame::OnCompareTree(WORD, WORD, HWND, BOOL&) {
 	if (!HasHistory())
 		return 0;
 	// the folder selected in the file tree when it has the focus, else the whole tree
-	m_CompareFolder.clear();
+	std::string folder;
 	if (::GetFocus() == m_FileTree.Tree().m_hWnd) {
-		if (auto folder = m_FileTree.FolderAt(m_FileTree.Tree().GetSelectedItem()))
-			m_CompareFolder = *folder;
+		if (auto selected = m_FileTree.FolderAt(m_FileTree.Tree().GetSelectedItem()))
+			folder = *selected;
 	}
+	CompareTree(folder);
+	return 0;
+}
+
+void CMainFrame::CompareTree(std::string folder) {
+	if (!HasHistory())
+		return;
+	m_CompareFolder = std::move(folder);
 	m_CompareTree = true;
 	m_VersionItems.clear();
 	for (auto const& version : m_Source->Versions()) {
@@ -3768,7 +4049,6 @@ LRESULT CMainFrame::OnCompareTree(WORD, WORD, HWND, BOOL&) {
 	}
 	m_Palette.Palette().SetProviderItemCount(m_VersionsProvider, m_VersionItems.size());
 	ShowPalette(L"~");
-	return 0;
 }
 
 void CMainFrame::StartTreeDiff(std::string const& other) {

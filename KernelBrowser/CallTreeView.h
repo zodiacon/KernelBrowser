@@ -54,7 +54,14 @@ public:
 		NOTIFY_CODE_HANDLER(TVN_ITEMEXPANDING, OnItemExpanding)
 		NOTIFY_CODE_HANDLER(NM_DBLCLK, OnActivate)
 		NOTIFY_CODE_HANDLER(TVN_KEYDOWN, OnKeyDown)
+		NOTIFY_CODE_HANDLER(NM_RCLICK, OnRightClick)
 	END_MSG_MAP()
+
+	// a right-click: the item under it selected first (screen coordinates); opening it, its text
+	std::function<void(POINT)> OnContextMenu;
+	void ActivateSelected() { Activate(m_Tree.GetSelectedItem()); }
+	bool HasLocation() const;
+	std::wstring SelectedText() const;
 
 private:
 	static constexpr LPARAM NoNode = -1;
@@ -69,6 +76,7 @@ private:
 	void InsertMessage(HTREEITEM parent, PCWSTR text);
 	void Load(HTREEITEM item);
 	void Activate(HTREEITEM item);
+	LRESULT OnRightClick(int, LPNMHDR, BOOL&);
 	static std::wstring NodeText(Node const& node);
 
 	CTreeViewCtrl m_Tree;

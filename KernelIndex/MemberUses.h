@@ -4,6 +4,7 @@
 #include "SourceProvider.h"
 #include "SymbolDb.h"
 #include "Symbols.h"
+#include "StructLayout.h"
 #include <functional>
 #include <memory>
 #include <optional>
@@ -69,6 +70,11 @@ public:
 	// a long-lived one's caches kept to a size (between lookups only: the files' texts go)
 	void TrimCaches();
 
+	// a struct's or union's layout from its definition (x86-64; see StructLayout.h); the lines a .config leaves out
+	// of a file, when one's loaded (each #if's counted otherwise)
+	std::optional<StructLayout> Layout(DefinitionLocation const& definition);
+	std::function<std::vector<std::pair<uint32_t, uint32_t>>(std::string const& path, std::string_view text)> InactiveLines;
+
 	// the member's definition, nullopt when a type along the way isn't known
 	std::optional<DefinitionLocation> Resolve(MemberUse const& use);
 	using Locals = std::vector<std::pair<std::string, TypeName>>;
@@ -92,6 +98,11 @@ private:
 	std::optional<DefinitionLocation> FindMember(std::vector<DefinitionLocation> const& containers, std::string const& member);
 	std::vector<DefinitionLocation> MemberContainers(DefinitionLocation const& member);
 	std::string MacroText(DefinitionLocation const& macro);
+	std::optional<TypeSize> SizeOf(std::string const& name, bool tag, int depth);
+	std::optional<int64_t> MacroValue(std::string const& name, int depth);
+	std::optional<StructLayout> Layout(DefinitionLocation const& definition, int depth);
+	std::unordered_map<std::string, std::optional<TypeSize>> m_Sizes;
+	std::unordered_map<std::string, std::optional<int64_t>> m_Values;
 	std::optional<TypeName> MacroType(DefinitionLocation const& macro, int depth);
 	std::string TextBeforeName(DefinitionLocation const& d);
 

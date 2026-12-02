@@ -30,6 +30,17 @@ public:
 	void Finish();
 
 	size_t Count() const noexcept { return m_Rows.size(); }
+	// the hits' lines in a file (each once, in order), and a count that changes whenever the hits do
+	std::vector<uint32_t> LinesOf(std::string const& path) const {
+		std::vector<uint32_t> lines;
+		for (auto const& row : m_Rows)
+			if (row.Hit.Path == path)
+				lines.push_back(row.Hit.Line);
+		std::ranges::sort(lines);
+		lines.erase(std::unique(lines.begin(), lines.end()), lines.end());
+		return lines;
+	}
+	uint64_t Generation() const noexcept { return m_Generation; }
 	// selects the next (1) or previous (-1) hit and goes there; false if there's none
 	bool Step(int direction);
 	CListViewCtrl& List() noexcept { return m_List; }
@@ -52,7 +63,13 @@ public:
 		NOTIFY_CODE_HANDLER(LVN_GETDISPINFO, OnGetDispInfo)
 		NOTIFY_CODE_HANDLER(LVN_ITEMACTIVATE, OnItemActivate)
 		NOTIFY_CODE_HANDLER(NM_CUSTOMDRAW, OnCustomDraw)
+		NOTIFY_CODE_HANDLER(NM_RCLICK, OnRightClick)
 	END_MSG_MAP()
+
+	// a right-click: the row under it selected first (screen coordinates); opening the selected row
+	std::function<void(POINT)> OnContextMenu;
+	void ActivateSelected() { Activate(m_List.GetSelectedIndex()); }
+	bool HasSelection() const { return m_List.GetSelectedIndex() >= 0; }
 
 private:
 	struct Row {
@@ -69,6 +86,18 @@ private:
 	LRESULT OnThemeChanged(UINT, WPARAM, LPARAM, BOOL&);
 	LRESULT OnGetDispInfo(int, LPNMHDR, BOOL&);
 	LRESULT OnItemActivate(int, LPNMHDR, BOOL&);
+	LRESULT OnRightClick(int, LPNMHDR hdr, BOOL&) {
+		auto item = reinterpret_cast<NMITEMACTIVATE*>(hdr)->iItem;
+		if (item >= 0) {
+			m_List.SetItemState(-1, 0, LVIS_SELECTED);
+			m_List.SetItemState(item, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+		}
+		POINT pt;
+		::GetCursorPos(&pt);
+		if (OnContextMenu)
+			OnContextMenu(pt);
+		return TRUE;
+	}
 	LRESULT OnCustomDraw(int, LPNMHDR, BOOL&);
 
 	// the Text column as shown (no indentation, tabs as spaces) and where the match is in it
@@ -87,6 +116,7 @@ private:
 	HFONT m_Font{ nullptr };
 	ActivateHandler m_OnActivate;
 	Classifier m_Classify;
+	uint64_t m_Generation{ 0 };
 	std::vector<Row> m_Rows;
 	std::wstring m_Title, m_Status;
 	std::wstring m_Buffer;      // LVN_GETDISPINFO's text

@@ -88,6 +88,7 @@
     <ClCompile Include="Resolver.cpp" />
     <ClCompile Include="Rst.cpp" />
     <ClCompile Include="SourceProvider.cpp" />
+    <ClCompile Include="StructLayout.cpp" />
     <ClCompile Include="SymbolDb.cpp" />
     <ClCompile Include="Symbols.cpp" />
     <ClCompile Include="TextSearch.cpp" />
@@ -112,6 +113,7 @@
     <ClInclude Include="Resolver.h" />
     <ClInclude Include="Rst.h" />
     <ClInclude Include="SourceProvider.h" />
+    <ClInclude Include="StructLayout.h" />
     <ClInclude Include="SymbolDb.h" />
     <ClInclude Include="Symbols.h" />
     <ClInclude Include="TextSearch.h" />

@@ -126,6 +126,34 @@ void CCallTreeView::Activate(HTREEITEM item) {
 		m_Host->OpenLocation(node.Path, static_cast<int>(node.Line), static_cast<int>(node.Column), length);
 }
 
+LRESULT CCallTreeView::OnRightClick(int, LPNMHDR, BOOL&) {
+	POINT pt;
+	::GetCursorPos(&pt);
+	auto client = pt;
+	m_Tree.ScreenToClient(&client);
+	UINT flags = 0;
+	if (auto item = m_Tree.HitTest(client, &flags); item && (flags & TVHT_ONITEM))
+		m_Tree.SelectItem(item);
+	if (OnContextMenu)
+		OnContextMenu(pt);
+	return TRUE;
+}
+
+bool CCallTreeView::HasLocation() const {
+	auto item = m_Tree.GetSelectedItem();
+	if (!item)
+		return false;
+	auto index = m_Tree.GetItemData(item);
+	return index != static_cast<DWORD_PTR>(NoNode) && index < m_Nodes.size();
+}
+
+std::wstring CCallTreeView::SelectedText() const {
+	CString text;
+	if (auto item = m_Tree.GetSelectedItem())
+		m_Tree.GetItemText(item, text);
+	return std::wstring(text);
+}
+
 LRESULT CCallTreeView::OnItemExpanding(int, LPNMHDR hdr, BOOL&) {
 	auto tv = reinterpret_cast<NMTREEVIEW*>(hdr);
 	if (tv->action & TVE_EXPAND)

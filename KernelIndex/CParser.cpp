@@ -382,6 +382,21 @@ CParser::PrescanResult CParser::Prescan(std::string_view src) {
 			paren++;
 		bool call = paren < n && src[paren] == '(';
 
+		if (call && ident == "context_lock_struct") {
+			// 7.x's locks: context_lock_struct(mutex) { ... } is struct mutex { ... } (with the context analysis's
+			// attributes): "struct", the name where it is, the rest blanked
+			std::vector<std::pair<size_t, size_t>> args;
+			auto end = MatchParens(src, paren, &args);
+			if (!args.empty()) {
+				auto [from, to] = args[0];
+				auto name = Trim(src.substr(from, to - from));
+				auto nameStart = static_cast<size_t>(name.data() - src.data());
+				Blank(text, start, nameStart);
+				text.replace(start, 6, "struct");
+				Blank(text, nameStart + name.size(), end);
+			}
+			continue;
+		}
 		if (call) {
 			if (auto rule = KernelMacros::FindDefiner(ident); rule && (!rule->FileScopeOnly || depth == 0)) {
 				std::vector<std::pair<size_t, size_t>> args;

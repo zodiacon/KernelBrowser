@@ -216,7 +216,41 @@ bool CSourceView::CreateEditor() {
 	Sci(SCI_INDICSETSTYLE, IndicatorInactive, INDIC_TEXTFORE);
 
 	ApplyColors();
+
+	// the overview ruler, right of the editor: a click scrolls the editor there (the caret stays)
+	m_Ruler.Create(m_hWnd, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS);
+	m_Ruler.SetBackground(static_cast<COLORREF>(Sci(SCI_STYLEGETBACK, STYLE_DEFAULT)));
+	m_Ruler.OnScrollTo = [this](uint32_t line) {
+		auto visible = Sci(SCI_VISIBLEFROMDOCLINE, line);
+		Sci(SCI_SETFIRSTVISIBLELINE, std::max<sptr_t>(0, visible - Sci(SCI_LINESONSCREEN) / 2));
+	};
 	return true;
+}
+
+void CSourceView::UpdateLayout(BOOL resizeBars) {
+	BaseFrame::UpdateLayout(resizeBars);
+	if (!m_Ruler.IsWindow() || !m_hWndClient)
+		return;
+	CRect rc;
+	::GetWindowRect(m_hWndClient, &rc);
+	ScreenToClient(&rc);
+	auto width = COverviewRuler::Width(m_hWnd);
+	::SetWindowPos(m_hWndClient, nullptr, rc.left, rc.top, std::max(0, rc.Width() - width), rc.Height(), SWP_NOZORDER | SWP_NOACTIVATE);
+	m_Ruler.SetWindowPos(nullptr, rc.right - width, rc.top, width, rc.Height(), SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void CSourceView::UpdateRulerView() {
+	if (!m_Ruler.IsWindow())
+		return;
+	auto caret = Sci(SCI_LINEFROMPOSITION, Sci(SCI_GETCURRENTPOS));
+	auto first = Sci(SCI_DOCLINEFROMVISIBLE, Sci(SCI_GETFIRSTVISIBLELINE));
+	auto last = Sci(SCI_DOCLINEFROMVISIBLE, Sci(SCI_GETFIRSTVISIBLELINE) + Sci(SCI_LINESONSCREEN));
+	m_Ruler.SetView(static_cast<uint32_t>(caret), static_cast<uint32_t>(first), static_cast<uint32_t>(std::max<sptr_t>(last - first, 1)));
+}
+
+void CSourceView::SetResultLines(std::vector<uint32_t> lines) {
+	if (m_Ruler.IsWindow())
+		m_Ruler.SetMarks(COverviewRuler::Lane::Results, std::move(lines));
 }
 
 void CSourceView::ApplyColors() {
@@ -226,6 +260,8 @@ void CSourceView::ApplyColors() {
 	Sci(SCI_STYLESETSIZEFRACTIONAL, STYLE_DEFAULT, s_CodeFontSize * 10);   // hundredths of a point
 	Sci(SCI_STYLESETFORE, STYLE_DEFAULT, p.Fore);
 	Sci(SCI_STYLESETBACK, STYLE_DEFAULT, p.Back);
+	if (m_Ruler.IsWindow())
+		m_Ruler.SetBackground(p.Back);
 	Sci(SCI_STYLECLEARALL);
 
 	auto style = [&](int id, COLORREF fore, bool bold = false, bool italic = false) {
@@ -439,6 +475,11 @@ void CSourceView::SetText(std::string const& text) {
 	Sci(SCI_SETREADONLY, 1);
 	Sci(SCI_GOTOPOS, 0);
 	UpdateLineNumberMargin();
+	if (m_Ruler.IsWindow()) {
+		m_Ruler.SetLineCount(static_cast<uint32_t>(Sci(SCI_GETLINECOUNT)));
+		m_Ruler.SetMarks(COverviewRuler::Lane::Find, {});
+		UpdateRulerView();
+	}
 	m_FindValid = false;
 	m_LastLine = -1;
 	m_Blame.clear();
@@ -750,6 +791,8 @@ void CSourceView::SetBookmarks(std::vector<uint32_t> const& lines) {
 	// the spacer widens to show them
 	auto dpi = static_cast<int>(::GetDpiForWindow(m_hWnd));
 	Sci(SCI_SETMARGINWIDTHN, MarginSpacer, lines.empty() ? 4 : ::MulDiv(14, dpi, 96));
+	if (m_Ruler.IsWindow())
+		m_Ruler.SetMarks(COverviewRuler::Lane::Bookmarks, lines);
 }
 
 std::optional<MemberAccess> CSourceView::MemberAccessAtCaret() const {
@@ -1093,6 +1136,7 @@ LRESULT CSourceView::OnThemeChanged(UINT, WPARAM, LPARAM, BOOL&) {
 
 LRESULT CSourceView::OnUpdateUI(int, LPNMHDR hdr, BOOL&) {
 	auto scn = reinterpret_cast<SCNotification*>(hdr);
+	UpdateRulerView();   // the caret and the visible lines
 	if (scn->updated & SC_UPDATE_SELECTION) {
 		auto pos = Sci(SCI_GETCURRENTPOS);
 		auto line = Sci(SCI_LINEFROMPOSITION, pos);
@@ -1275,6 +1319,8 @@ void CSourceView::OnFindClose() {
 void CSourceView::ClearFindHighlights() {
 	Sci(SCI_SETINDICATORCURRENT, IndicatorFind);
 	Sci(SCI_INDICATORCLEARRANGE, 0, Sci(SCI_GETLENGTH));
+	if (m_Ruler.IsWindow())
+		m_Ruler.SetMarks(COverviewRuler::Lane::Find, {});
 }
 
 void CSourceView::RunFind(int direction) {
@@ -1303,8 +1349,15 @@ void CSourceView::RunFind(int direction) {
 			return m_FindMatches.size() < 100'000;
 			});
 		Sci(SCI_SETINDICATORCURRENT, IndicatorFind);
-		for (auto [start, size] : m_FindMatches)
+		std::vector<uint32_t> lines;
+		for (auto [start, size] : m_FindMatches) {
 			Sci(SCI_INDICATORFILLRANGE, start, size);
+			auto line = static_cast<uint32_t>(Sci(SCI_LINEFROMPOSITION, start));
+			if (lines.empty() || lines.back() != line)
+				lines.push_back(line);
+		}
+		if (m_Ruler.IsWindow())
+			m_Ruler.SetMarks(COverviewRuler::Lane::Find, std::move(lines));
 	}
 	if (m_FindMatches.empty()) {
 		m_FindBar.SetStatus(L"No results");

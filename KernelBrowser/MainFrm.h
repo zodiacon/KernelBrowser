@@ -58,6 +58,29 @@ public:
 	void SetStatusText(int pane, PCWSTR text) override;
 	HFONT UIFont() const override { return m_UIFont.m_hFont; }
 	void ShowContextMenu(CSourceView* view, POINT screen) override;
+	// the other right-click menus: the file tree's, a tab's, the bottom panes'
+	LRESULT OnTreeRightClick(int, LPNMHDR, BOOL&);
+	LRESULT OnTabContextMenu(int, LPNMHDR hdr, BOOL&);
+	LRESULT OnCloseOtherTabs(WORD, WORD, HWND, BOOL&);
+	void ShowResultsMenu(POINT screen);
+	void ShowCallTreeMenu(POINT screen);
+	void ShowHistoryMenu(POINT screen);
+	// a menu's items: an app command (its icon too) or a local choice; what's chosen (0 for nothing)
+	struct MenuItem {
+		UINT Id{ 0 };           // 0: a separator
+		std::wstring Text;
+		bool Enabled{ true };
+		bool Checked{ false };
+	};
+	UINT TrackMenu(std::vector<MenuItem> const& items, POINT screen);
+	void CompareTree(std::string folder);
+	void ShowTreeMenu(HTREEITEM item, POINT screen);
+	CContainedWindow m_TreeHook{ this, 1 };
+	LRESULT OnContextMenu(UINT, WPARAM wParam, LPARAM lParam, BOOL& handled);
+	bool m_ForceSide{ false };
+	// the results' lines in each editor's overview ruler: again when the results change (OnIdle)
+	void UpdateResultMarks();
+	uint64_t m_ResultMarks{ 0 };      // the next list item opened goes to the other group (a menu's Open to the Side)
 	void ShowCommit(CSourceView* view, std::string const& commit, int line) override;
 	void ShowCommitChange(CSourceView* view, std::string const& commit, std::string const& path) override;
 	LRESULT OnLineChange(WORD, WORD, HWND, BOOL&);
@@ -123,6 +146,9 @@ public:
 		NOTIFY_HANDLER(IDC_FILE_TREE, NM_DBLCLK, OnTreeOpen)
 		NOTIFY_HANDLER(IDC_FILE_TREE, NM_RETURN, OnTreeOpen)
 		NOTIFY_CODE_HANDLER(TBVN_PAGEACTIVATED, OnPageActivated)
+		NOTIFY_CODE_HANDLER(TBVN_CONTEXTMENU, OnTabContextMenu)
+		NOTIFY_HANDLER(IDC_FILE_TREE, NM_RCLICK, OnTreeRightClick)
+		COMMAND_ID_HANDLER(ID_WINDOW_CLOSE_OTHERS, OnCloseOtherTabs)
 		COMMAND_HANDLER(IDC_VERSION_COMBO, CBN_SELCHANGE, OnVersionChanged)
 		COMMAND_HANDLER(IDC_ARCH_COMBO, CBN_SELCHANGE, OnArchChanged)
 		COMMAND_ID_HANDLER(ID_FILE_OPEN_SOURCE, OnOpenSource)
@@ -189,6 +215,8 @@ public:
 		COMMAND_ID_HANDLER(ID_APP_ABOUT, OnAbout)
 		CHAIN_MSG_MAP(CAutoUpdateUI<CMainFrame>)
 		CHAIN_MSG_MAP(CFrameWindowImpl<CMainFrame>)
+	ALT_MSG_MAP(1)      // the file tree (m_TreeHook): its menu from the keyboard
+		MESSAGE_HANDLER(WM_CONTEXTMENU, OnContextMenu)
 	END_MSG_MAP()
 
 private:
@@ -344,6 +372,7 @@ private:
 	std::vector<std::string_view> FileLines(std::string const& path);
 	// following p->a.b to its struct's member: the library's resolver (the open version's; null without an index)
 	MemberResolver* Resolver();
+	std::string FormatLayout(StructLayout const& layout) const;
 	std::unique_ptr<MemberResolver> m_Resolver;
 	void SaveSession();
 	void RestoreSession();

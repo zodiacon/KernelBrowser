@@ -3,6 +3,7 @@
 #include <CallHierarchy.h>
 #include <CParser.h>
 #include <MemberUses.h>
+#include <StructLayout.h>
 
 TEST(Types, FromDeclaration) {
 	EXPECT_EQ(TypeFromDeclaration("\tstruct task_struct __rcu\t*"), (TypeName{ "task_struct", true }));
@@ -254,4 +255,78 @@ TEST(Types, DeclarationAtItsName) {
 	auto uses = FindTypeUsesInText(header, "h.h", "s", parser.Parse(header));
 	ASSERT_EQ(uses.size(), 1u);
 	EXPECT_EQ(uses[0].Member, "member");
+}
+
+TEST(Layout, Struct) {
+	LayoutOracle oracle;
+	oracle.SizeOf = [](std::string const& name, bool tag) -> std::optional<TypeSize> {
+		if (tag && name == "list_head")
+			return TypeSize{ 16, 8 };
+		return std::nullopt;
+	};
+	oracle.ValueOf = [](std::string const& name) -> std::optional<int64_t> {
+		return name == "TASK_COMM_LEN" ? std::optional<int64_t>(16) : std::nullopt;
+	};
+	std::string_view body =
+		"\n"                                    // 0
+		"\tint a;\n"                            // 1
+		"\tvoid *p;\n"                          // 2: after a 4-byte hole
+		"\tchar comm[TASK_COMM_LEN];\n"         // 3
+		"#ifdef CONFIG_X\n"                     // 4
+		"\tlong x;\n"                           // 5
+		"#endif\n"                              // 6
+		"\tstruct list_head list; /* a list */\n" // 7
+		"\tunsigned int f1:3, f2:5;\n"          // 8: one unit
+		"\tu8 tail;\n";                         // 9
+	auto layout = LayOut(body, false, oracle);
+	ASSERT_TRUE(layout.Complete);
+	ASSERT_EQ(layout.Fields.size(), 9u);
+	EXPECT_TRUE(layout.Fields[1].Hole);
+	EXPECT_EQ(layout.Fields[1].Size, 4u);
+	EXPECT_EQ(layout.Fields[2].Offset, 8u);
+	EXPECT_EQ(layout.Fields[3].Size, 16u);
+	EXPECT_EQ(layout.Fields[4].Name, "x");
+	EXPECT_EQ(layout.Fields[4].Offset, 32u);
+	EXPECT_EQ(layout.Fields[5].Offset, 40u);
+	EXPECT_EQ(layout.Fields[6].Offset, 56u);
+	EXPECT_EQ(layout.Fields[7].Offset, 56u);   // the same unit as f1
+	EXPECT_EQ(layout.Fields[8].Offset, 60u);
+	EXPECT_EQ(layout.Size, 64u);
+	EXPECT_EQ(layout.Padding, 3u);
+	EXPECT_EQ(layout.Holes, 1u);
+
+	// the #ifdef left out (its line inactive)
+	oracle.Active = [](uint32_t line) { return line != 5; };
+	auto without = LayOut(body, false, oracle);
+	EXPECT_EQ(without.Size, 56u);
+
+	// an anonymous union's members a level in, a named struct as one member, a function pointer
+	LayoutOracle none;
+	auto nested = LayOut("\tunion {\n\t\tint i;\n\t\tlong l;\n\t};\n\tchar c;\n\tstruct {\n\t\tshort s;\n\t} named;\n"
+		"\tint (*open)(struct inode *, struct file *);\n", false, none);
+	ASSERT_TRUE(nested.Complete);
+	ASSERT_GE(nested.Fields.size(), 5u);
+	EXPECT_EQ(nested.Fields[0].Name, "i");
+	EXPECT_EQ(nested.Fields[0].Depth, 1);
+	EXPECT_EQ(nested.Fields[1].Name, "l");
+	EXPECT_EQ(nested.Fields[2].Name, "c");
+	EXPECT_EQ(nested.Fields[2].Offset, 8u);
+	EXPECT_TRUE(nested.Fields[3].Hole);
+	EXPECT_EQ(nested.Fields[4].Name, "named");
+	EXPECT_EQ(nested.Fields[4].Offset, 10u);
+	EXPECT_EQ(nested.Fields.back().Name, "open");
+	EXPECT_EQ(nested.Fields.back().Offset, 16u);
+	EXPECT_EQ(nested.Size, 24u);
+
+	// no .config: an #if's first branch, not its #else
+	auto branches = LayOut("#ifdef CONFIG_64BIT\n\tlong a;\n#else\n\tint a;\n\tint b;\n#endif\n\tchar c;\n", false, none);
+	ASSERT_EQ(branches.Fields.size(), 2u);
+	EXPECT_EQ(branches.Fields[1].Offset, 8u);
+	EXPECT_EQ(branches.Size, 16u);
+
+	// a type it can't size: what's known, and what stopped it
+	auto unknown = LayOut("\tint a;\n\tstruct mystery m;\n\tint after;\n", false, none);
+	EXPECT_FALSE(unknown.Complete);
+	EXPECT_EQ(unknown.Unknown, "struct mystery");
+	EXPECT_EQ(unknown.Fields.size(), 1u);
 }

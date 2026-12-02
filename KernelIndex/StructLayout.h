@@ -1,0 +1,56 @@
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+//
+// A struct's (or union's) layout on x86-64 (LP64), as pahole would show it, worked out from its source: each member's
+// offset and size, the holes alignment leaves, the size. Nested and anonymous structs and unions, arrays (sized by
+// numbers or macros), bitfields, function pointers, __packed and __aligned(n) are followed; other types' sizes come
+// from the caller. It's an approximation: no compiler, and the #if's that are counted are those the caller says are.
+//
+struct TypeSize {
+	uint64_t Size{ 0 };
+	uint32_t Align{ 1 };
+};
+
+struct LayoutField {
+	std::string Name;           // "" for a hole
+	std::string Type;           // the declaration's type as written (a hole's: "")
+	uint64_t Offset{ 0 }, Size{ 0 };
+	uint32_t Bits{ 0 };         // a bitfield's width (Offset is its storage unit's)
+	int Depth{ 0 };             // within a nested anonymous struct or union
+	bool Hole{ false };
+};
+
+struct StructLayout {
+	std::vector<LayoutField> Fields;
+	uint64_t Size{ 0 };
+	uint32_t Align{ 1 };
+	bool Complete{ true };      // false: a member's size wasn't known (Unknown); the fields stop before it
+	std::string Unknown;
+	uint64_t Holes{ 0 }, HoleBytes{ 0 }, Padding{ 0 };
+};
+
+struct LayoutOracle {
+	// a type's size: a struct, union or enum (tag) or a typedef by name; nullopt if not known
+	std::function<std::optional<TypeSize>(std::string const& name, bool tag)> SizeOf;
+	// a macro's value (an array's size); nullopt if not a number
+	std::function<std::optional<int64_t>(std::string const& name)> ValueOf;
+	// whether a line of the body (0-based, from the body's first line) is compiled (#if's); when not set, each #if's
+	// first branch is (#else and #elif ones aren't)
+	std::function<bool(uint32_t line)> Active;
+};
+
+// body: the text between the struct's braces; packed: } __packed; after them
+StructLayout LayOut(std::string_view body, bool isUnion, LayoutOracle const& oracle, bool packed = false);
+
+// a constant expression's value: numbers (16, 0x10, 16UL), names (macros, through valueOf), + - * / and parentheses
+std::optional<int64_t> EvaluateConstant(std::string_view expression, std::function<std::optional<int64_t>(std::string const&)> const& valueOf);
+
+// a C type's size by itself (int, unsigned long, a pointer, u32, spinlock_t...); nullopt for one it doesn't know
+std::optional<TypeSize> BuiltinSize(std::string_view type);
