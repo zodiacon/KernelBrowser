@@ -33,7 +33,8 @@ public:
 	};
 
 	struct IHost {
-		virtual void NavigateTo(std::string const& path, int line, int column, int length) = 0;
+		// a node activated: Enter or a double click (with Ctrl: in the other tab group)
+		virtual void OpenLocation(std::string const& path, int line, int column, int length) = 0;
 		// a node's children found in the background (a function's callers, a pointer's callers or the functions
 		// stored in it), then given with AddChildren(request, ...)
 		virtual void RequestChildren(UINT_PTR request, Node const& node) = 0;

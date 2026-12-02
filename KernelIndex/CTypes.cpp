@@ -411,3 +411,148 @@ std::vector<std::string> FindCallees(std::string_view body) {
 	}
 	return callees;
 }
+
+std::optional<std::string> ExpandMacro(std::string_view definition, std::string_view arguments) {
+	// #define NAME(params) body: the continuations go, the name and its parameters are read
+	std::string text;
+	text.reserve(definition.size());
+	for (size_t i = 0; i < definition.size(); i++) {
+		if (definition[i] == '\\' && i + 1 < definition.size() && (definition[i + 1] == '\n' || definition[i + 1] == '\r')) {
+			while (i + 1 < definition.size() && (definition[i + 1] == '\n' || definition[i + 1] == '\r'))
+				i++;
+			text += ' ';
+			continue;
+		}
+		text += definition[i] == '\n' || definition[i] == '\r' || definition[i] == '\t' ? ' ' : definition[i];
+	}
+	auto define = text.find("define");
+	if (define == std::string::npos)
+		return std::nullopt;
+	size_t i = define + 6;
+	while (i < text.size() && text[i] == ' ')
+		i++;
+	while (i < text.size() && IsIdentChar(text[i]))
+		i++;
+	if (i >= text.size() || text[i] != '(')
+		return std::nullopt;     // object-like: nothing to fill in
+	auto close = text.find(')', i);
+	if (close == std::string::npos)
+		return std::nullopt;
+	auto parameters = SplitArguments(std::string_view(text).substr(i + 1, close - i - 1));
+	if (parameters.size() == 1 && parameters[0].empty())
+		parameters.clear();
+	std::string variadic;     // the name the rest of the arguments go by
+	if (!parameters.empty() && parameters.back().ends_with("...")) {
+		variadic = parameters.back() == "..." ? "__VA_ARGS__" : parameters.back().substr(0, parameters.back().size() - 3);
+		parameters.pop_back();
+	}
+	auto values = SplitArguments(arguments);
+	if (values.size() == 1 && values[0].empty())
+		values.clear();
+	if (values.size() < parameters.size() || (variadic.empty() && values.size() > parameters.size()))
+		return std::nullopt;
+	std::string rest;
+	for (size_t v = parameters.size(); v < values.size(); v++)
+		rest += (v > parameters.size() ? ", " : "") + values[v];
+	auto valueOf = [&](std::string_view name) -> std::optional<std::string> {
+		for (size_t p = 0; p < parameters.size(); p++)
+			if (parameters[p] == name)
+				return values[p];
+		if (!variadic.empty() && name == variadic)
+			return rest;
+		return std::nullopt;
+	};
+
+	// the body, a token at a time: names replaced, #name quoted, ## joining what's on either side
+	std::string_view body = std::string_view(text).substr(close + 1);
+	std::string out;
+	bool paste = false;
+	auto append = [&](std::string const& piece) {
+		if (paste) {
+			while (!out.empty() && out.back() == ' ')
+				out.pop_back();
+			auto start = piece.find_first_not_of(' ');
+			out += start == std::string::npos ? std::string() : piece.substr(start);
+			paste = false;
+		}
+		else
+			out += piece;
+	};
+	for (size_t j = 0; j < body.size();) {
+		char c = body[j];
+		if (c == '"' || c == '\'') {
+			auto end = j + 1;
+			while (end < body.size() && body[end] != c)
+				end += body[end] == '\\' ? 2 : 1;
+			end = std::min(end + 1, body.size());
+			append(std::string(body.substr(j, end - j)));
+			j = end;
+		}
+		else if (c == '#' && j + 1 < body.size() && body[j + 1] == '#') {
+			while (!out.empty() && out.back() == ' ')
+				out.pop_back();
+			paste = true;
+			j += 2;
+			while (j < body.size() && body[j] == ' ')
+				j++;
+		}
+		else if (c == '#') {
+			// #param: the argument as a string
+			auto k = j + 1;
+			while (k < body.size() && body[k] == ' ')
+				k++;
+			auto start = k;
+			while (k < body.size() && IsIdentChar(body[k]))
+				k++;
+			if (auto value = valueOf(body.substr(start, k - start))) {
+				std::string quoted = "\"";
+				for (char ch : *value) {
+					if (ch == '"' || ch == '\\')
+						quoted += '\\';
+					quoted += ch;
+				}
+				append(quoted + "\"");
+				j = k;
+			}
+			else {
+				append("#");
+				j++;
+			}
+		}
+		else if (IsIdentStart(c)) {
+			auto k = j;
+			while (k < body.size() && IsIdentChar(body[k]))
+				k++;
+			auto name = body.substr(j, k - j);
+			auto value = valueOf(name);
+			if (paste && !variadic.empty() && name == variadic) {
+				// GNU's ", ## __VA_ARGS__": the comma stays when there are more arguments, else it goes
+				while (!out.empty() && out.back() == ' ')
+					out.pop_back();
+				if (!out.empty() && out.back() == ',') {
+					if (rest.empty())
+						out.pop_back();
+					else
+						out += ' ' + rest;
+					paste = false;
+					j = k;
+					continue;
+				}
+			}
+			append(value ? *value : std::string(name));
+			j = k;
+		}
+		else {
+			if (c == ' ' && (out.empty() || out.back() == ' ')) {
+				j++;
+				continue;
+			}
+			append(std::string(1, c));
+			j++;
+		}
+	}
+	while (!out.empty() && out.back() == ' ')
+		out.pop_back();
+	auto start = out.find_first_not_of(' ');
+	return start == std::string::npos ? std::string() : out.substr(start);
+}

@@ -77,3 +77,9 @@ bool IsMemberAccess(std::string_view text, size_t start);
 
 // The functions (and function-like macros) a body calls, each once, in order of their first call
 std::vector<std::string> FindCallees(std::string_view body);
+
+// A function-like macro's call expanded one level: definition is the #define's text (continuation lines joined or
+// not), arguments the text between the call's parentheses. Parameters are replaced by the arguments, #param by the
+// argument quoted, a ## b pasted, ... and name... by the rest of the arguments (__VA_ARGS__ or name); white space
+// is collapsed. nullopt when the macro takes no parameters or the arguments don't fit.
+std::optional<std::string> ExpandMacro(std::string_view definition, std::string_view arguments);

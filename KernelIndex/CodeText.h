@@ -25,3 +25,10 @@ std::string BlankCommentsAndStrings(std::string_view text);
 std::vector<std::string_view> CollectIdentifiers(std::string_view blanked);
 
 bool IsCKeyword(std::string_view word) noexcept;
+
+// A line's text without the spaces around it
+std::string_view TrimLine(std::string_view line) noexcept;
+
+// Where a line with the given (trimmed) text is now: the line itself if it still has it, else the nearest line that
+// does, else the line (within the file). For a bookmark set on another version's text.
+uint32_t FollowLine(std::vector<std::string_view> const& lines, uint32_t line, std::string_view text);

@@ -116,3 +116,29 @@ std::vector<std::string_view> CollectIdentifiers(std::string_view blanked) {
 	}
 	return { seen.begin(), seen.end() };
 }
+
+std::string_view TrimLine(std::string_view line) noexcept {
+	constexpr std::string_view spaces = " \t\r\n";
+	auto start = line.find_first_not_of(spaces);
+	if (start == std::string_view::npos)
+		return {};
+	return line.substr(start, line.find_last_not_of(spaces) + 1 - start);
+}
+
+uint32_t FollowLine(std::vector<std::string_view> const& lines, uint32_t line, std::string_view text) {
+	if (lines.empty())
+		return 0;
+	auto last = static_cast<uint32_t>(lines.size() - 1);
+	if (text.empty())
+		return std::min(line, last);
+	auto matches = [&](int64_t i) { return i >= 0 && i <= last && TrimLine(lines[static_cast<size_t>(i)]) == text; };
+	for (int64_t distance = 0; distance <= last; distance++) {
+		if (matches(int64_t(line) + distance))
+			return static_cast<uint32_t>(int64_t(line) + distance);
+		if (distance > 0 && matches(int64_t(line) - distance))
+			return static_cast<uint32_t>(int64_t(line) - distance);
+		if (int64_t(line) - distance < 0 && int64_t(line) + distance > last)
+			break;
+	}
+	return std::min(line, last);
+}

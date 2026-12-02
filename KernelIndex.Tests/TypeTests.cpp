@@ -179,3 +179,17 @@ TEST(Types, Calls) {
 	auto callees = FindCallees(text.substr(text.find('{')));
 	EXPECT_EQ(callees, (std::vector<std::string>{ "g", "h" }));   // not if/return, not ops->g, not the #define
 }
+
+TEST(Types, ExpandMacro) {
+	EXPECT_EQ(ExpandMacro("#define max(a, b) ((a) > (b) ? (a) : (b))", "x, y + 1"), "((x) > (y + 1) ? (x) : (y + 1))");
+	EXPECT_EQ(ExpandMacro("#define list_entry(ptr, type, member) \\\n\tcontainer_of(ptr, type, member)", "p, struct foo, node"),
+		"container_of(p, struct foo, node)");
+	EXPECT_EQ(ExpandMacro("#define STR(x) #x", "a \"b\""), "\"a \\\"b\\\"\"");
+	EXPECT_EQ(ExpandMacro("#define CAT(a, b) a ## b", "foo, _bar"), "foo_bar");
+	EXPECT_EQ(ExpandMacro("#define pr_err(fmt, ...) printk(KERN_ERR pr_fmt(fmt), ##__VA_ARGS__)", "\"x %d\", n, m"),
+		"printk(KERN_ERR pr_fmt(\"x %d\"), n, m)");
+	EXPECT_EQ(ExpandMacro("#define dbg(fmt, args...) printk(fmt, ## args)", "\"y\""), "printk(\"y\")");   // no more arguments: the comma goes
+	EXPECT_EQ(ExpandMacro("#define ONE() 1", ""), "1");
+	EXPECT_FALSE(ExpandMacro("#define VALUE 42", "x").has_value());       // object-like
+	EXPECT_FALSE(ExpandMacro("#define two(a, b) a + b", "x").has_value());  // too few
+}

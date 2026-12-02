@@ -221,6 +221,7 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 	// under the editors: the search results and the call hierarchy, as tabs
 	m_BottomPane.Create(m_EditorSplitter, m_UIFont);
 	m_Results.Create(m_BottomPane, m_UIFont, [this](SearchHit const& hit) {
+		ToSideIfCtrl();
 		if (m_TreeDiff) {
 			auto old = m_TreeDiff->OldPaths.find(hit.Path);
 			OpenDiff(hit.Path, m_TreeDiff->Older, m_TreeDiff->Newer, old == m_TreeDiff->OldPaths.end() ? std::string() : old->second);
@@ -232,6 +233,7 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 	m_BottomPane.AddPage(m_Results, L"Results");
 	m_BottomPane.AddPage(m_CallTree, L"Call Hierarchy");
 	m_History.Create(m_BottomPane, m_UIFont, [this](std::string const& path, FileChange const& change) {
+		ToSideIfCtrl();
 		OpenDiff(path, change.Previous, change.Version);
 		});
 	m_BottomPane.AddPage(m_History, L"History");
@@ -456,6 +458,7 @@ bool CMainFrame::SwitchVersion(std::string const& version) {
 				auto line = view->CurrentLine(), first = view->FirstVisibleLine();
 				view->SetText(*text);
 				ApplyConfig(view);
+				ApplyBookmarks(view);   // where their lines are in this version
 				view->RestorePosition(line, first);
 			}
 			else {
@@ -951,6 +954,20 @@ void CMainFrame::NavigateTo(std::string const& path, int line, int column, int l
 	}
 }
 
+void CMainFrame::OpenLocation(std::string const& path, int line, int column, int length) {
+	ToSideIfCtrl();
+	NavigateTo(path, line, column, length);
+}
+
+void CMainFrame::ToSideIfCtrl() {
+	if (::GetKeyState(VK_CONTROL) >= 0)
+		return;
+	// the group that isn't active: the right one when there's only the left
+	int other = SideVisible() ? 1 - m_Group : 1;
+	ShowSide(true);
+	SetGroup(other);
+}
+
 void CMainFrame::GoToLocation(Location const& location) {
 	if (auto view = OpenFile(location.Path)) {
 		view->RestorePosition(location.Line, location.FirstVisible);
@@ -1082,6 +1099,7 @@ LRESULT CMainFrame::OnTreeItemExpanding(int, LPNMHDR hdr, BOOL&) {
 
 LRESULT CMainFrame::OnTreeOpen(int, LPNMHDR, BOOL&) {
 	if (auto path = m_FileTree.FileAt(m_FileTree.Tree().GetSelectedItem())) {
+		ToSideIfCtrl();
 		PushHistory();
 		if (auto view = OpenFile(*path))
 			view->SetFocus();
@@ -1357,14 +1375,46 @@ void CMainFrame::OpenRelatedPath(CSourceView* view, std::string const& target) {
 		ToWide(candidates.empty() ? std::string() : candidates.front())).c_str());
 }
 
-std::string CMainFrame::DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint) {
+std::string CMainFrame::DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint,
+	std::optional<std::string> const& callArguments) {
 	if (!m_Source || !m_Db.IsOpen() || word.empty())
 		return {};
 	LookupContext context{ word, view ? view->Path() : std::string(), hint, m_PreferredArch };
 	auto ranked = RankDefinitions(m_Db.FindDefinitions(m_Source->Version(), word), context);
 	if (ranked.empty())
 		return {};
-	return DescribeDefinition(ranked.front().Location, ranked.size() - 1);
+	auto const& d = ranked.front().Location;
+	auto text = DescribeDefinition(d, ranked.size() - 1);
+	if (callArguments && d.Kind == SymbolKind::Macro) {
+		// a macro's call: what it expands to here, one level
+		auto lines = FileLines(d.Path);
+		std::string definition;
+		for (auto i = d.Line; i < lines.size() && i < d.Line + 80; i++) {
+			definition += lines[i];
+			definition += '\n';
+			auto line = TrimLine(lines[i]);
+			if (line.empty() || line.back() != '\\')
+				break;
+		}
+		if (auto expansion = ExpandMacro(definition, *callArguments); expansion && !expansion->empty()) {
+			// at most some 1200 characters, in lines of about 100 (broken after a comma or a space)
+			std::string wrapped;
+			size_t column = 0;
+			for (size_t i = 0; i < expansion->size() && wrapped.size() < 1200; i++) {
+				char c = (*expansion)[i];
+				wrapped += c;
+				column++;
+				if (column >= 100 && (c == ',' || c == ' ' || c == ';')) {
+					wrapped += "\n    ";
+					column = 4;
+				}
+			}
+			if (wrapped.size() < expansion->size())
+				wrapped += " ...";
+			text += "\n\nExpands to:\n" + wrapped;
+		}
+	}
+	return text;
 }
 
 std::string const* CMainFrame::FileText(std::string const& path) {
@@ -1761,7 +1811,7 @@ void CMainFrame::OpenDiff(std::string const& path, std::string const& leftVersio
 	auto left = read(leftVersion, leftPath.empty() ? path : leftPath), right = read(rightVersion, path);
 	auto page = new CDiffPage;
 	page->OnDestroyed = [this](CDiffPage* p) { m_DiffPages.erase(p); };
-	page->Create(Tabs(), path, leftVersion, rightVersion, left, right, m_CodeFont, CSourceView::TabWidth());
+	page->Create(Tabs(), path, leftVersion, rightVersion, left, right, m_CodeFont, CSourceView::TabWidth(), leftPath);
 	m_DiffPages.insert(page);
 	Tabs().AddPage(page->m_hWnd, page->Title().c_str(), TabImageFor(path), page);
 	auto [removed, added] = page->Counts();
@@ -2923,6 +2973,7 @@ LRESULT CMainFrame::OnPaletteExecute(int, LPNMHDR hdr, BOOL&) {
 	}
 	if (item->provider == m_FilesProvider) {
 		if (item->index < m_AllFiles.size()) {
+			ToSideIfCtrl();
 			PushHistory();
 			if (auto view = OpenFile(m_AllFiles[item->index].Path))
 				view->SetFocus();
@@ -2933,7 +2984,7 @@ LRESULT CMainFrame::OnPaletteExecute(int, LPNMHDR hdr, BOOL&) {
 		item->provider == m_FileSymbolsProvider ? &m_FileSymbolItems : item->provider == m_LineProvider ? &m_LineItems : nullptr;
 	if (items && item->index < items->size()) {
 		auto target = (*items)[item->index];   // a copy: navigating may change the lists
-		NavigateTo(target.Path, target.Line, target.Column, target.Length);
+		OpenLocation(target.Path, target.Line, target.Column, target.Length);
 	}
 	return 1;
 }
@@ -3170,7 +3221,7 @@ namespace {
 }
 
 void CMainFrame::LoadBookmarks() {
-	// a value per tree: "path\tline" strings
+	// a value per tree: "path\tline\ttext" strings (the text since bookmarks follow it; "path\tline" before)
 	m_Bookmarks.clear();
 	CRegKey key;
 	if (m_LastLocation.empty() || key.Open(HKEY_CURRENT_USER, BookmarksKey, KEY_READ) != ERROR_SUCCESS)
@@ -3183,10 +3234,12 @@ void CMainFrame::LoadBookmarks() {
 		return;
 	for (auto p = buffer.c_str(); *p; p += wcslen(p) + 1) {
 		std::wstring_view entry(p);
-		auto tab = entry.rfind(L'\t');
+		auto tab = entry.find(L'\t');
 		if (tab == std::wstring_view::npos)
 			continue;
-		m_Bookmarks[ToUtf8(entry.substr(0, tab))].insert(static_cast<uint32_t>(_wtoi(p + tab + 1)));
+		auto textTab = entry.find(L'\t', tab + 1);
+		auto text = textTab == std::wstring_view::npos ? std::string() : ToUtf8(entry.substr(textTab + 1));
+		m_Bookmarks[ToUtf8(entry.substr(0, tab))][static_cast<uint32_t>(_wtoi(p + tab + 1))] = std::move(text);
 	}
 }
 
@@ -3200,16 +3253,39 @@ void CMainFrame::SaveBookmarks() const {
 	}
 	std::wstring buffer;
 	for (auto const& [path, lines] : m_Bookmarks)
-		for (auto line : lines)
-			buffer += std::format(L"{}\t{}", ToWide(path), line) + L'\0';
+		for (auto const& [line, text] : lines)
+			buffer += std::format(L"{}\t{}\t{}", ToWide(path), line, ToWide(text)) + L'\0';
 	buffer += L'\0';
 	key.SetMultiStringValue(m_LastLocation.c_str(), buffer.c_str());
 }
 
-void CMainFrame::ApplyBookmarks(CSourceView* view) const {
+bool CMainFrame::FollowBookmarks(std::string const& path) {
+	auto it = m_Bookmarks.find(path);
+	if (it == m_Bookmarks.end())
+		return false;
+	auto lines = FileLines(path);
+	if (lines.empty())
+		return false;
+	std::map<uint32_t, std::string> followed;
+	for (auto& [line, text] : it->second) {
+		auto now = FollowLine(lines, line, text);
+		if (text.empty())
+			text = std::string(TrimLine(lines[now]));     // set before the text was kept: it's this version's
+		followed.try_emplace(now, std::move(text));   // two on one line: one
+	}
+	bool moved = followed != it->second;
+	it->second = std::move(followed);
+	if (moved)
+		SaveBookmarks();
+	return moved;
+}
+
+void CMainFrame::ApplyBookmarks(CSourceView* view) {
+	FollowBookmarks(view->Path());
 	std::vector<uint32_t> lines;
 	if (auto it = m_Bookmarks.find(view->Path()); it != m_Bookmarks.end())
-		lines.assign(it->second.begin(), it->second.end());
+		for (auto const& [line, text] : it->second)
+			lines.push_back(line);
 	view->SetBookmarks(lines);
 }
 
@@ -3219,7 +3295,8 @@ LRESULT CMainFrame::OnToggleBookmark(WORD, WORD, HWND, BOOL&) {
 		return 0;
 	auto line = static_cast<uint32_t>(view->CurrentLine());
 	auto& lines = m_Bookmarks[view->Path()];
-	bool added = lines.insert(line).second;
+	auto text = FileLines(view->Path());
+	bool added = lines.try_emplace(line, line < text.size() ? std::string(TrimLine(text[line])) : std::string()).second;
 	if (!added)
 		lines.erase(line);
 	if (lines.empty())
@@ -3231,10 +3308,13 @@ LRESULT CMainFrame::OnToggleBookmark(WORD, WORD, HWND, BOOL&) {
 }
 
 LRESULT CMainFrame::OnNextBookmark(WORD, WORD id, HWND, BOOL&) {
-	// every bookmark by path and line; the next (or previous) after the caret's, round to the first (or last)
+	// every bookmark by path and line (where its text is in this version); the next (or previous) after the caret's,
+	// round to the first (or last)
+	for (auto const& path : std::views::keys(m_Bookmarks) | std::ranges::to<std::vector>())
+		FollowBookmarks(path);
 	std::vector<std::pair<std::string, uint32_t>> all;
 	for (auto const& [path, lines] : m_Bookmarks)
-		for (auto line : lines)
+		for (auto const& [line, text] : lines)
 			all.emplace_back(path, line);
 	if (all.empty())
 		return 0;
@@ -3264,9 +3344,11 @@ LRESULT CMainFrame::OnListBookmarks(WORD, WORD, HWND, BOOL&) {
 	m_TreeDiff.reset();
 	m_Results.Begin(L"Bookmarks");
 	std::vector<SearchHit> hits;
+	for (auto const& path : std::views::keys(m_Bookmarks) | std::ranges::to<std::vector>())
+		FollowBookmarks(path);
 	for (auto const& [path, lines] : m_Bookmarks) {
 		auto text = FileLines(path);
-		for (auto line : lines) {
+		for (auto const& [line, kept] : lines) {
 			SearchHit hit{ path, line, 0, 0 };
 			if (line < text.size())
 				hit.Text = std::string(text[line].substr(0, 512));

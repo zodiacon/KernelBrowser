@@ -121,9 +121,9 @@ void CCallTreeView::Activate(HTREEITEM item) {
 	auto const& node = m_Nodes[index];
 	auto length = static_cast<int>(node.Name.size());
 	if (node.HasSite)
-		m_Host->NavigateTo(node.Path, static_cast<int>(node.SiteLine), static_cast<int>(node.SiteColumn), 0);
+		m_Host->OpenLocation(node.Path, static_cast<int>(node.SiteLine), static_cast<int>(node.SiteColumn), 0);
 	else
-		m_Host->NavigateTo(node.Path, static_cast<int>(node.Line), static_cast<int>(node.Column), length);
+		m_Host->OpenLocation(node.Path, static_cast<int>(node.Line), static_cast<int>(node.Column), length);
 }
 
 LRESULT CCallTreeView::OnItemExpanding(int, LPNMHDR hdr, BOOL&) {

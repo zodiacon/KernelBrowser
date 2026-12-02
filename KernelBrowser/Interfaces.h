@@ -32,7 +32,9 @@ struct IMainFrame {
 	// a Makefile's foo.o or dir/, a Kconfig's source "path" ("./path" is relative to the view's file)
 	virtual void OpenRelatedPath(CSourceView* view, std::string const& target) = 0;
 	// the hover's text: where the best definition is and what it looks like; "" for none
-	virtual std::string DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint) = 0;
+	// the hover's text; callArguments: the word is called (word(...)), with these (a macro's expansion is added)
+	virtual std::string DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint,
+		std::optional<std::string> const& callArguments = {}) = 0;
 	virtual void CaretLineChanged(CSourceView* view, int line) = 0;
 	// opens the file (if it isn't) and selects there, with a history entry
 	virtual void NavigateTo(std::string const& path, int line, int column, int length) = 0;

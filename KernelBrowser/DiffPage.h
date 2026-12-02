@@ -14,7 +14,7 @@ public:
 	std::function<void(CDiffPage*)> OnDestroyed;
 
 	HWND Create(HWND parent, std::string path, std::string leftVersion, std::string rightVersion,
-		std::string const& left, std::string const& right, HFONT font, int tabSize) {
+		std::string const& left, std::string const& right, HFONT font, int tabSize, std::string const& leftPath = {}) {
 		m_Path = std::move(path);
 		m_Left = std::move(leftVersion);
 		m_Right = std::move(rightVersion);
@@ -23,7 +23,8 @@ public:
 		if (font)
 			m_Diff.SetFont(font);
 		m_Diff.SetTabSize(tabSize);
-		auto leftTitle = ToWide(std::format("{} ({})", m_Path, m_Left.empty() ? "none" : m_Left));
+		// a renamed file: the left side is its old path's
+		auto leftTitle = ToWide(std::format("{} ({})", leftPath.empty() ? m_Path : leftPath, m_Left.empty() ? "none" : m_Left));
 		auto rightTitle = ToWide(std::format("{} ({})", m_Path, m_Right.empty() ? "none" : m_Right));
 		m_Diff.SetTitles(leftTitle.c_str(), rightTitle.c_str());
 		auto l = ToWide(left), r = ToWide(right);

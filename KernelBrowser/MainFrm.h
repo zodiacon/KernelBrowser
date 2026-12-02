@@ -58,9 +58,13 @@ public:
 	HFONT UIFont() const override { return m_UIFont.m_hFont; }
 	void ShowCommit(CSourceView* view, std::string const& commit, int line) override;
 	void OpenRelatedPath(CSourceView* view, std::string const& target) override;
-	std::string DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint) override;
+	std::string DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint,
+		std::optional<std::string> const& callArguments = {}) override;
 	void CaretLineChanged(CSourceView* view, int line) override;
-	void NavigateTo(std::string const& path, int line, int column, int length) override;
+	void NavigateTo(std::string const& path, int line, int column, int length);
+	void OpenLocation(std::string const& path, int line, int column, int length) override;
+	// a list's item opened with Ctrl held (Ctrl+Enter, Ctrl+double click): the other tab group, shown if it isn't
+	void ToSideIfCtrl();
 	std::optional<DefinitionLocation> ResolveMember(CSourceView* view, MemberAccess const& access) override;
 	std::string DescribeDefinition(DefinitionLocation const& definition, size_t others) override;
 
@@ -76,7 +80,9 @@ public:
 	LRESULT OnNextBookmark(WORD, WORD id, HWND, BOOL&);
 	LRESULT OnListBookmarks(WORD, WORD, HWND, BOOL&);
 	LRESULT OnClearBookmarks(WORD, WORD, HWND, BOOL&);
-	void ApplyBookmarks(CSourceView* view) const;
+	void ApplyBookmarks(CSourceView* view);
+	// moves a file's bookmarks to where their lines' text is in this version's file; true if any moved
+	bool FollowBookmarks(std::string const& path);
 	void LoadBookmarks();
 	void SaveBookmarks() const;
 	std::move_only_function<void(std::vector<MemberUse>& uses, std::stop_token stop)> MemberUseResolver();
@@ -462,7 +468,8 @@ private:
 	bool m_OutlinePending{ false };                           // UpdateOutline asked for it: rebuilt when idle
 	std::pair<void const*, void const*> m_OutlineShown{};    // the view and the definitions the outline shows
 	std::vector<std::wstring> m_Recent;                         // repositories and folders opened, the last first
-	std::map<std::string, std::set<uint32_t>> m_Bookmarks;     // this tree's: path -> 0-based lines
+	// this tree's: path -> 0-based line -> its text (trimmed), which another version's file is searched for
+	std::map<std::string, std::map<uint32_t, std::string>> m_Bookmarks;
 	CToolPanel m_ToolPanel;
 	CToolBarCtrl m_ToolBar;
 	std::vector<HBITMAP> m_MenuBitmaps;

@@ -155,3 +155,14 @@ TEST(SymbolDb, ReferencesAndSymbolSearch) {
 	EXPECT_EQ(found[1].Name, "SCHED_FIFO");
 	EXPECT_EQ(db.SearchSymbols("v1", "edu", 10).size(), 1u);   // a substring
 }
+
+TEST(Text, FollowLine) {
+	std::vector<std::string_view> lines{ "a", "\tint x;", "b", "", "\tint x;  ", "c" };
+	EXPECT_EQ(FollowLine(lines, 1, "int x;"), 1u);       // still there
+	EXPECT_EQ(FollowLine(lines, 3, "int x;"), 4u);       // the nearest: 4 is one away, 1 two
+	EXPECT_EQ(FollowLine(lines, 0, "c"), 5u);
+	EXPECT_EQ(FollowLine(lines, 2, "gone"), 2u);         // nowhere: it stays
+	EXPECT_EQ(FollowLine(lines, 40, "gone"), 5u);        // within the file
+	EXPECT_EQ(FollowLine(lines, 2, ""), 2u);
+	EXPECT_EQ(TrimLine("  x y \r"), "x y");
+}

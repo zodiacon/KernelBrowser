@@ -1092,7 +1092,27 @@ bool CSourceView::ShowSymbolTip(Sci_Position pos) {
 	else {
 		return false;
 	}
-	auto text = Frame()->DescribeSymbol(this, query, hint);
+	// word(...): its arguments, for a macro's expansion
+	std::optional<std::string> callArguments;
+	if (IsCLike()) {
+		auto open = end;
+		while (open < Sci(SCI_GETLENGTH) && (Sci(SCI_GETCHARAT, open) == ' ' || Sci(SCI_GETCHARAT, open) == '\t'))
+			open++;
+		if (Sci(SCI_GETCHARAT, open) == '(') {
+			auto raw = TextRange(open, std::min<Sci_Position>(open + 4000, Sci(SCI_GETLENGTH)));
+			auto blanked = BlankCommentsAndStrings(raw);    // the parentheses that count: not in strings
+			int depth = 0;
+			for (size_t i = 0; i < blanked.size(); i++) {
+				if (blanked[i] == '(')
+					depth++;
+				else if (blanked[i] == ')' && --depth == 0) {
+					callArguments = raw.substr(1, i - 1);
+					break;
+				}
+			}
+		}
+	}
+	auto text = Frame()->DescribeSymbol(this, query, hint, callArguments);
 	if (text.empty())
 		return false;
 	Sci(SCI_CALLTIPSHOW, start, reinterpret_cast<sptr_t>(text.c_str()));
