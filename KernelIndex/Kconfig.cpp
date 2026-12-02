@@ -96,13 +96,14 @@ namespace {
 		return rest.substr(0, end);
 	}
 
-	// each line, trimmed, outside help texts: a help text goes on while its lines are indented at least as its first
-	// (or are empty)
+	// each line, trimmed, outside help texts (with its number, 0-based): a help text goes on while its lines are
+	// indented at least as its first (or are empty)
 	template<typename F>
-	void ForEachLine(std::string_view text, F&& f) {
+	void ForEachNumberedLine(std::string_view text, F&& f) {
 		bool help = false;
 		int helpIndent = -1;
-		for (size_t start = 0; start < text.size();) {
+		uint32_t number = 0;
+		for (size_t start = 0; start < text.size(); number++) {
 			auto end = text.find('\n', start);
 			if (end == std::string_view::npos)
 				end = text.size();
@@ -132,9 +133,221 @@ namespace {
 				helpIndent = -1;
 				continue;
 			}
-			f(line);
+			if (!f(line, number))
+				return;
 		}
 	}
+
+	template<typename F>
+	void ForEachLine(std::string_view text, F&& f) {
+		ForEachNumberedLine(text, [&](std::string_view line, uint32_t) { f(line); return true; });
+	}
+
+	bool StartsWithWord(std::string_view line, std::string_view word) {
+		return line.starts_with(word) && (line.size() == word.size() || line[word.size()] == ' ' || line[word.size()] == '\t');
+	}
+
+	// a quoted prompt: "Foo bar" -> Foo bar
+	std::string Quoted(std::string_view rest) {
+		auto open = rest.find('"');
+		auto close = open == std::string_view::npos ? open : rest.find('"', open + 1);
+		return close == std::string_view::npos ? std::string(TrimKconfig(rest)) : std::string(rest.substr(open + 1, close - open - 1));
+	}
+
+	class KconfigEvaluator {
+	public:
+		KconfigEvaluator(std::string_view text, std::function<std::string(std::string const&)> const& value) : m_Text(text), m_Value(value) {}
+		std::optional<int> Run() {
+			auto v = Or();
+			Skip();
+			if (!v || m_Pos != m_Text.size())
+				return std::nullopt;
+			return v->Tristate;
+		}
+	private:
+		struct Value {
+			std::string Text;
+			int Tristate;
+		};
+		static int Tristate(std::string const& text) {
+			return text == "y" ? 2 : text == "m" ? 1 : 0;
+		}
+		void Skip() {
+			while (m_Pos < m_Text.size() && (m_Text[m_Pos] == ' ' || m_Text[m_Pos] == '\t'))
+				m_Pos++;
+		}
+		bool Eat(std::string_view token) {
+			Skip();
+			if (m_Text.substr(m_Pos).starts_with(token)) {
+				m_Pos += token.size();
+				return true;
+			}
+			return false;
+		}
+		std::optional<Value> Or() {
+			auto left = And();
+			while (left && Eat("||")) {
+				auto right = And();
+				if (!right)
+					return std::nullopt;
+				left = Value{ "", std::max(left->Tristate, right->Tristate) };
+			}
+			return left;
+		}
+		std::optional<Value> And() {
+			auto left = Not();
+			while (left && Eat("&&")) {
+				auto right = Not();
+				if (!right)
+					return std::nullopt;
+				left = Value{ "", std::min(left->Tristate, right->Tristate) };
+			}
+			return left;
+		}
+		std::optional<Value> Not() {
+			Skip();
+			if (m_Pos < m_Text.size() && m_Text[m_Pos] == '!' && (m_Pos + 1 >= m_Text.size() || m_Text[m_Pos + 1] != '=')) {
+				m_Pos++;
+				auto v = Not();
+				if (!v)
+					return std::nullopt;
+				return Value{ "", 2 - v->Tristate };
+			}
+			return Compare();
+		}
+		std::optional<Value> Compare() {
+			auto left = Primary();
+			if (!left)
+				return std::nullopt;
+			for (auto op : { std::string_view("!="), std::string_view("<="), std::string_view(">="), std::string_view("="),
+				std::string_view("<"), std::string_view(">") }) {
+				if (!Eat(op))
+					continue;
+				auto right = Primary();
+				if (!right)
+					return std::nullopt;
+				// numbers compare as numbers (decimal or hex), anything else as text
+				auto number = [](std::string const& s) -> std::optional<long long> {
+					if (s.empty())
+						return std::nullopt;
+					char* end = nullptr;
+					auto v = std::strtoll(s.c_str(), &end, 0);
+					return *end == 0 ? std::optional<long long>(v) : std::nullopt;
+				};
+				int order;
+				auto a = number(left->Text), b = number(right->Text);
+				if (a && b)
+					order = *a < *b ? -1 : *a > *b ? 1 : 0;
+				else
+					order = left->Text < right->Text ? -1 : left->Text > right->Text ? 1 : 0;
+				bool result = op == "=" ? order == 0 : op == "!=" ? order != 0 : op == "<" ? order < 0 : op == ">" ? order > 0
+					: op == "<=" ? order <= 0 : order >= 0;
+				return Value{ "", result ? 2 : 0 };
+			}
+			return left;
+		}
+		std::optional<Value> Primary() {
+			Skip();
+			if (m_Pos >= m_Text.size())
+				return std::nullopt;
+			if (m_Text[m_Pos] == '(') {
+				m_Pos++;
+				auto v = Or();
+				if (!v || !Eat(")"))
+					return std::nullopt;
+				return v;
+			}
+			if (m_Text[m_Pos] == '"') {
+				auto close = m_Text.find('"', m_Pos + 1);
+				if (close == std::string_view::npos)
+					return std::nullopt;
+				std::string text(m_Text.substr(m_Pos + 1, close - m_Pos - 1));
+				m_Pos = close + 1;
+				return Value{ text, Tristate(text) };
+			}
+			auto start = m_Pos;
+			while (m_Pos < m_Text.size() && (IsIdentChar(m_Text[m_Pos]) || m_Text[m_Pos] == '-'))
+				m_Pos++;
+			if (start == m_Pos)
+				return std::nullopt;
+			std::string word(m_Text.substr(start, m_Pos - start));
+			if (word == "y" || word == "m" || word == "n")
+				return Value{ word, Tristate(word) };
+			if (word[0] >= '0' && word[0] <= '9' || word[0] == '-')
+				return Value{ word, 0 };
+			auto value = m_Value ? m_Value(word) : std::string();
+			return Value{ value.empty() ? std::string("n") : value, Tristate(value) };
+		}
+
+		std::string_view m_Text;
+		std::function<std::string(std::string const&)> const& m_Value;
+		size_t m_Pos{ 0 };
+	};
+}
+
+KconfigScope KconfigEnclosing(std::string_view text, uint32_t line) {
+	struct Block {
+		std::string Kind, Description;
+		std::vector<std::string> Conditions;
+		bool Header;            // a menu's or choice's attributes are still coming
+	};
+	std::vector<Block> stack;
+	ForEachNumberedLine(text, [&](std::string_view l, uint32_t number) {
+		if (number >= line)
+			return false;
+		if (l.starts_with('#'))
+			return true;
+		auto header = !stack.empty() && stack.back().Header ? &stack.back() : nullptr;
+		if (StartsWithWord(l, "if")) {
+			auto condition = std::string(TrimKconfig(l.substr(2)));
+			stack.push_back({ "if", "if " + condition, { condition }, false });
+		}
+		else if (StartsWithWord(l, "endif")) {
+			if (!stack.empty() && stack.back().Kind == "if")
+				stack.pop_back();
+		}
+		else if (StartsWithWord(l, "menu"))
+			stack.push_back({ "menu", "menu \"" + Quoted(l.substr(4)) + "\"", {}, true });
+		else if (StartsWithWord(l, "endmenu")) {
+			if (!stack.empty() && stack.back().Kind == "menu")
+				stack.pop_back();
+		}
+		else if (StartsWithWord(l, "choice"))
+			stack.push_back({ "choice", "choice", {}, true });
+		else if (StartsWithWord(l, "endchoice")) {
+			if (!stack.empty() && stack.back().Kind == "choice")
+				stack.pop_back();
+		}
+		else if (header && l.starts_with("depends on"))
+			header->Conditions.emplace_back(TrimKconfig(l.substr(10)));
+		else if (header && header->Kind == "choice" && (StartsWithWord(l, "prompt") || StartsWithWord(l, "bool") || StartsWithWord(l, "tristate")) &&
+			l.find('"') != std::string_view::npos)
+			header->Description = "choice \"" + Quoted(l.substr(l.find('"'))) + "\"";
+		else if (header && (StartsWithWord(l, "config") || StartsWithWord(l, "menuconfig") || StartsWithWord(l, "source") ||
+			StartsWithWord(l, "comment")))
+			header->Header = false;
+		return true;
+		});
+	KconfigScope scope;
+	for (auto const& block : stack) {
+		for (auto const& condition : block.Conditions)
+			scope.Conditions.push_back(condition);
+		auto description = block.Description;
+		if (block.Kind != "if" && !block.Conditions.empty()) {
+			std::string all;
+			for (auto const& c : block.Conditions)
+				all += (all.empty() ? "" : " && ") + c;
+			description += " (depends on " + all + ")";
+		}
+		scope.Blocks.push_back(std::move(description));
+		if (block.Kind == "choice")
+			scope.Choice = block.Description;
+	}
+	return scope;
+}
+
+std::optional<int> EvaluateKconfig(std::string_view expression, std::function<std::string(std::string const&)> const& value) {
+	return KconfigEvaluator(TrimKconfig(expression), value).Run();
 }
 
 KconfigEntry ParseKconfigEntry(std::string_view lines) {
@@ -144,6 +357,16 @@ KconfigEntry ParseKconfigEntry(std::string_view lines) {
 			return;
 		if (line.starts_with("depends on"))
 			entry.DependsOn.emplace_back(TrimKconfig(line.substr(10)));
+		else if (StartsWithWord(line, "bool") || StartsWithWord(line, "tristate") || StartsWithWord(line, "int") ||
+			StartsWithWord(line, "hex") || StartsWithWord(line, "string"))
+			entry.Type = std::string(line.substr(0, line.find_first_of(" \t")));
+		else if (StartsWithWord(line, "def_bool") || StartsWithWord(line, "def_tristate")) {
+			auto space = line.find_first_of(" \t");
+			entry.Type = line.starts_with("def_bool") ? "bool" : "tristate";
+			entry.Defaults.emplace_back(TrimKconfig(line.substr(space)));
+		}
+		else if (StartsWithWord(line, "default"))
+			entry.Defaults.emplace_back(TrimKconfig(line.substr(7)));
 		else if (line.starts_with("select ") || line.starts_with("select\t"))
 			entry.Selects.emplace_back(Target(line.substr(6)));
 		else if (line.starts_with("imply ") || line.starts_with("imply\t"))
@@ -200,8 +423,14 @@ std::vector<KconfigSelect> KconfigSelects(std::string_view text) {
 		auto rest = line.substr(imply ? 5 : 6);
 		if (rest.empty() || (rest[0] != ' ' && rest[0] != '\t'))
 			return;
-		if (auto target = Target(rest); !target.empty())
-			selects.push_back({ std::string(current), std::string(target), imply });
+		if (auto target = Target(rest); !target.empty()) {
+			std::string condition;
+			auto after = TrimKconfig(rest);
+			after = TrimKconfig(after.substr(target.size()));
+			if (after.starts_with("if") && (after.size() == 2 || after[2] == ' ' || after[2] == '\t'))
+				condition = std::string(TrimKconfig(after.substr(2)));
+			selects.push_back({ std::string(current), std::string(target), imply, std::move(condition) });
+		}
 		});
 	return selects;
 }

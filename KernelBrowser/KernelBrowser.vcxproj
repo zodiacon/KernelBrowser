@@ -116,6 +116,7 @@
     <ClInclude Include="OverviewRuler.h" />
     <ClInclude Include="ResultsView.h" />
     <ClInclude Include="SourceView.h" />
+    <ClInclude Include="SyscallsPage.h" />
     <ClInclude Include="ToolPanel.h" />
     <ClInclude Include="Utf8.h" />
     <ClInclude Include="pch.h" />

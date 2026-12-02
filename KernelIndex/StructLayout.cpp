@@ -116,7 +116,8 @@ namespace {
 	bool IsQualifier(std::string_view word) {
 		static constexpr std::string_view words[] = { "const", "volatile", "static", "register", "__rcu", "__user", "__iomem",
 			"__percpu", "__private", "__randomize_layout", "__no_randomize_layout", "__force", "__bitwise", "__data_racy",
-			"__must_check", "__maybe_unused", "__used", "__nonstring", "__attribute_const__", "__deprecated", "signed_char" };
+			"__must_check", "__maybe_unused", "__used", "__nonstring", "__attribute_const__", "__deprecated", "signed_char",
+			"randomized_struct_fields_start", "randomized_struct_fields_end" };     // (randstruct is off: no struct { })
 		return std::ranges::find(words, word) != std::end(words);
 	}
 	bool TakesArguments(std::string_view word) {
@@ -235,7 +236,8 @@ namespace {
 					auto close = Matching(d, nameEnd);
 					count = static_cast<uint64_t>(Evaluator(d.substr(nameEnd + 1, close - nameEnd - 1), m_Oracle.ValueOf).Run().value_or(1));
 				}
-				Place(name, std::string(Trim(d.substr(0, star))) + " (*)(...)", { 8 * count, forcedAlign ? forcedAlign : 8u }, 0, packed);
+				auto pointer = m_Oracle.Model.Pointer;
+				Place(name, std::string(Trim(d.substr(0, star))) + " (*)(...)", { pointer * count, forcedAlign ? forcedAlign : pointer }, 0, packed);
 				return;
 			}
 			// type declarator, declarator...: the type is what comes before the first declarator's name
@@ -246,6 +248,17 @@ namespace {
 			if (auto colon = FindTopLevel(first, ':'); colon != std::string_view::npos)
 				end = colon;
 			auto core = Trim(first.substr(0, end));
+			// an unnamed bitfield (unsigned :0; int :3;): the type alone before the colon; :0 closes the unit open
+			if (end < first.size() && comma == std::string_view::npos) {
+				if (auto unnamed = BuiltinSize(core, m_Oracle.Model)) {
+					auto bits = static_cast<uint32_t>(Evaluator(Trim(first.substr(end + 1)), m_Oracle.ValueOf).Run().value_or(0));
+					if (bits == 0)
+						m_BitUnitSize = 0;
+					else
+						Place("", std::string(core), *unnamed, bits, packed);
+					return;
+				}
+			}
 			while (!core.empty() && core.back() == ']') {
 				auto open = core.rfind('[');
 				if (open == std::string_view::npos)
@@ -303,8 +316,8 @@ namespace {
 		// a type by its text: a pointer is 8; built in; a struct, union or enum's tag; a typedef
 		std::optional<TypeSize> TypeOf(std::string_view type) {
 			if (type.find('*') != std::string_view::npos)
-				return TypeSize{ 8, 8 };
-			if (auto size = BuiltinSize(type))
+				return TypeSize{ m_Oracle.Model.Pointer, m_Oracle.Model.Pointer };
+			if (auto size = BuiltinSize(type, m_Oracle.Model))
 				return size;
 			for (auto keyword : { std::string_view("struct "), std::string_view("union "), std::string_view("enum ") }) {
 				if (type.starts_with(keyword)) {
@@ -360,7 +373,7 @@ namespace {
 					}
 					count *= static_cast<uint64_t>(*n);
 				}
-				auto element = pointer ? std::optional<TypeSize>(TypeSize{ 8, 8 }) : base;
+				auto element = pointer ? std::optional<TypeSize>(TypeSize{ m_Oracle.Model.Pointer, m_Oracle.Model.Pointer }) : base;
 				if (!element) {
 					Unknown(type);
 					return;
@@ -443,7 +456,7 @@ namespace {
 	};
 }
 
-std::optional<TypeSize> BuiltinSize(std::string_view type) {
+std::optional<TypeSize> BuiltinSize(std::string_view type, DataModel const& model) {
 	// the words, one space apart
 	std::string words;
 	for (size_t i = 0; i < type.size();) {
@@ -455,28 +468,37 @@ std::optional<TypeSize> BuiltinSize(std::string_view type) {
 		if (i > start)
 			words += (words.empty() ? "" : " ") + std::string(type.substr(start, i - start));
 	}
-	auto sized = [](uint64_t size) { return TypeSize{ size, static_cast<uint32_t>(std::min<uint64_t>(size, 8)) }; };
+	// the table's sizes: Long and Pointer stand for the model's
+	constexpr int64_t Long = -1, Pointer = -2;
+	auto sized = [&](int64_t size) {
+		if (size == Long)
+			return TypeSize{ model.Long, model.Long };
+		if (size == Pointer)
+			return TypeSize{ model.Pointer, model.Pointer };
+		return TypeSize{ static_cast<uint64_t>(size), size == 8 ? model.Align64 : static_cast<uint32_t>(std::min<int64_t>(size, 8)) };
+	};
 	// signed and unsigned don't change the size
 	for (auto sign : { std::string_view("unsigned "), std::string_view("signed ") })
 		if (words.starts_with(sign))
 			words.erase(0, sign.size());
 	if (words == "unsigned" || words == "signed")
 		return sized(4);
-	static const std::unordered_map<std::string_view, uint64_t> sizes{
-		{ "char", 1 }, { "short", 2 }, { "short int", 2 }, { "int", 4 }, { "long", 8 }, { "long int", 8 }, { "long long", 8 },
+	// (the lock types aren't here: the index has them, and a .config's debugging options make them bigger)
+	static const std::unordered_map<std::string_view, int64_t> sizes{
+		{ "char", 1 }, { "short", 2 }, { "short int", 2 }, { "int", 4 }, { "long", Long }, { "long int", Long }, { "long long", 8 },
 		{ "long long int", 8 }, { "float", 4 }, { "double", 8 }, { "_Bool", 1 }, { "bool", 1 },
 		{ "u8", 1 }, { "s8", 1 }, { "__u8", 1 }, { "__s8", 1 }, { "uint8_t", 1 }, { "int8_t", 1 }, { "u_int8_t", 1 },
 		{ "u16", 2 }, { "s16", 2 }, { "__u16", 2 }, { "__s16", 2 }, { "uint16_t", 2 }, { "int16_t", 2 }, { "__le16", 2 }, { "__be16", 2 },
 		{ "u32", 4 }, { "s32", 4 }, { "__u32", 4 }, { "__s32", 4 }, { "uint32_t", 4 }, { "int32_t", 4 }, { "__le32", 4 }, { "__be32", 4 },
 		{ "u64", 8 }, { "s64", 8 }, { "__u64", 8 }, { "__s64", 8 }, { "uint64_t", 8 }, { "int64_t", 8 }, { "__le64", 8 }, { "__be64", 8 },
-		{ "size_t", 8 }, { "ssize_t", 8 }, { "ptrdiff_t", 8 }, { "uintptr_t", 8 }, { "intptr_t", 8 }, { "loff_t", 8 }, { "off_t", 8 },
-		{ "pgoff_t", 8 }, { "sector_t", 8 }, { "blkcnt_t", 8 }, { "phys_addr_t", 8 }, { "dma_addr_t", 8 }, { "resource_size_t", 8 },
-		{ "ktime_t", 8 }, { "time64_t", 8 }, { "ulong", 8 }, { "vm_flags_t", 8 }, { "atomic64_t", 8 }, { "atomic_long_t", 8 },
+		{ "size_t", Long }, { "ssize_t", Long }, { "ptrdiff_t", Long }, { "uintptr_t", Pointer }, { "intptr_t", Pointer },
+		{ "loff_t", 8 }, { "off_t", Long }, { "pgoff_t", Long }, { "sector_t", 8 }, { "blkcnt_t", 8 }, { "phys_addr_t", Long },
+		{ "dma_addr_t", Long }, { "resource_size_t", Long }, { "ktime_t", 8 }, { "time64_t", 8 }, { "ulong", Long },
+		{ "vm_flags_t", Long }, { "atomic64_t", 8 }, { "atomic_long_t", Long },
 		{ "pid_t", 4 }, { "uid_t", 4 }, { "gid_t", 4 }, { "dev_t", 4 }, { "gfp_t", 4 }, { "fmode_t", 4 }, { "mode_t", 4 },
 		{ "umode_t", 2 }, { "slab_flags_t", 4 }, { "atomic_t", 4 }, { "refcount_t", 4 }, { "kuid_t", 4 }, { "kgid_t", 4 },
 		{ "blk_opf_t", 4 }, { "__poll_t", 4 }, { "uint", 4 }, { "u_int", 4 }, { "ushort", 2 }, { "unchar", 1 }, { "__wsum", 4 },
-		{ "__sum16", 2 }, { "irqreturn_t", 4 }, { "nodemask_t", 8 }, { "fl_owner_t", 8 }, { "pteval_t", 8 },
-		{ "spinlock_t", 4 }, { "raw_spinlock_t", 4 }, { "arch_spinlock_t", 4 }, { "rwlock_t", 8 }, { "seqcount_t", 4 },
+		{ "__sum16", 2 }, { "irqreturn_t", 4 }, { "fl_owner_t", Pointer },
 	};
 	if (auto it = sizes.find(words); it != sizes.end())
 		return sized(it->second);

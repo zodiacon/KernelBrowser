@@ -41,6 +41,9 @@ public:
 		return m_Tab.GetCurSel();
 	}
 
+	// a page the user switched to (a tab clicked)
+	std::function<void(int page)> OnPageShown;
+
 	BEGIN_MSG_MAP(CBottomPane)
 		MESSAGE_HANDLER(WM_SIZE, OnSize)
 		MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBkgnd)
@@ -91,6 +94,8 @@ private:
 
 	LRESULT OnSelChange(int, LPNMHDR, BOOL&) {
 		Select(m_Tab.GetCurSel());
+		if (OnPageShown)
+			OnPageShown(m_Tab.GetCurSel());
 		return 0;
 	}
 

@@ -5,8 +5,9 @@
 
 //
 // The pane under the editors with a search's results: a caption ("References to schedule: 820 in 449 files") over a
-// virtual list of the hits (kind, file, line, text). Hits come in batches while the search runs, in no order; when
-// it's done they're sorted: the classified ones (definitions) first, then by file and line.
+// virtual list of the hits (kind, file, line, text; a number first for lists that have one, as the syscalls). Hits
+// come in batches while the search runs, in no order; when it's done they're sorted: the classified ones (definitions)
+// first, then by file and line. Clicking a column's header sorts by it (again: the other way).
 //
 class CResultsView : public CWindowImpl<CResultsView> {
 public:
@@ -17,14 +18,18 @@ public:
 	struct Class {
 		std::wstring Kind;
 		int Rank{ INT_MAX };
+		std::optional<int64_t> Number;      // the Number column's (Begin's numberHeader names it)
 	};
 	using Classifier = std::function<Class(SearchHit const& hit)>;
 
 	HWND Create(HWND parent, HFONT font, ActivateHandler onActivate);
 
-	// a new search: the list is emptied
-	void Begin(std::wstring title, Classifier classify = {});
+	// a new search: the list is emptied; numberHeader: the Number column's title, shown when not empty (shown also
+	// when a classifier isn't given, for Kind)
+	void Begin(std::wstring title, Classifier classify = {}, std::wstring numberHeader = {});
 	void Add(std::vector<SearchHit>&& hits);
+	// hits with their classes given (a list made all at once, not a search's)
+	void Add(std::vector<std::pair<SearchHit, Class>>&& rows);
 	void SetStatus(std::wstring status);
 	// the search is done: sorted, nothing selected
 	void Finish();
@@ -64,6 +69,7 @@ public:
 		NOTIFY_CODE_HANDLER(LVN_ITEMACTIVATE, OnItemActivate)
 		NOTIFY_CODE_HANDLER(NM_CUSTOMDRAW, OnCustomDraw)
 		NOTIFY_CODE_HANDLER(NM_RCLICK, OnRightClick)
+		NOTIFY_CODE_HANDLER(LVN_COLUMNCLICK, OnColumnClick)
 	END_MSG_MAP()
 
 	// a right-click: the row under it selected first (screen coordinates); opening the selected row
@@ -77,7 +83,13 @@ private:
 		Class Info;
 	};
 
-	enum Column { ColumnKind, ColumnFile, ColumnLine, ColumnText };
+	enum Column { ColumnNumber, ColumnKind, ColumnFile, ColumnLine, ColumnText };
+	// the order chosen by clicking a header (-1: the default one)
+	int m_SortColumn{ -1 };
+	bool m_SortAscending{ true };
+	void SortRows();
+	void ShowSortArrow();
+	LRESULT OnColumnClick(int, LPNMHDR hdr, BOOL&);
 
 	LRESULT OnPaint(UINT, WPARAM, LPARAM, BOOL&);
 	LRESULT OnEraseBkgnd(UINT, WPARAM, LPARAM, BOOL&);

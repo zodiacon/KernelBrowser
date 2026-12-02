@@ -871,8 +871,10 @@ std::optional<StructLayout> MemberResolver::Layout(DefinitionLocation const& def
 }
 
 std::optional<StructLayout> MemberResolver::Layout(DefinitionLocation const& definition, int depth) {
-	if (depth > 8)
+	if (depth > MaxTypeDepth) {
+		m_DepthLimited = true;
 		return std::nullopt;
+	}
 	auto file = File(definition.Path);
 	if (!file || definition.Line >= file->Lines.size())
 		return std::nullopt;
@@ -909,6 +911,7 @@ std::optional<StructLayout> MemberResolver::Layout(DefinitionLocation const& def
 	bool packed = after.find("packed") != std::string_view::npos;
 
 	LayoutOracle oracle;
+	oracle.Model = Model;
 	oracle.SizeOf = [&](std::string const& name, bool tag) { return SizeOf(name, tag, depth + 1); };
 	oracle.ValueOf = [&](std::string const& name) { return MacroValue(name, 0); };
 	std::vector<std::pair<uint32_t, uint32_t>> inactive;
@@ -928,23 +931,32 @@ std::optional<TypeSize> MemberResolver::SizeOf(std::string const& name, bool tag
 	auto key = (tag ? "s:" : "t:") + name;
 	if (auto it = m_Sizes.find(key); it != m_Sizes.end())
 		return it->second;
-	if (depth > 8)
+	if (depth > MaxTypeDepth) {
+		m_DepthLimited = true;
 		return std::nullopt;
+	}
+	// a failure because of the depth limit isn't this type's: not kept (asked less deep, it may be known)
+	bool outerLimited = std::exchange(m_DepthLimited, false);
 	m_Sizes[key] = std::nullopt;   // while it's worked out: a struct containing itself (through a pointer, it isn't asked)
 	std::optional<TypeSize> size;
 	auto const& defs = Definitions(name);
+	bool defined = false;           // a struct or union of the name with a body: its size or none (no other's)
 	if (tag && std::ranges::any_of(defs, [](DefinitionLocation const& d) { return d.Kind == SymbolKind::Enum; }))
 		size = TypeSize{ 4, 4 };
+	else if (!tag && IsPointerTypedef(name))
+		size = TypeSize{ Model.Pointer, Model.Pointer };   // typedef struct foo *(*fn_t)(...): not struct foo's
 	else {
-		// a struct or union (a typedef's too, an anonymous one's)
+		// a struct or union (a typedef's too, an anonymous one's): the best-ranked with a body
 		for (auto const& container : Containers(TypeName{ name, tag })) {
-			if (auto layout = Layout(container, depth); layout && layout->Complete) {
-				size = TypeSize{ layout->Size, layout->Align };
+			if (auto layout = Layout(container, depth)) {
+				if (layout->Complete)
+					size = TypeSize{ layout->Size, layout->Align };
+				defined = true;
 				break;
 			}
 		}
 		// a typedef of something else: typedef unsigned long foo_t; typedef u32 bar_t;
-		if (!size && !tag) {
+		if (!size && !tag && !defined) {
 			for (auto const& d : defs) {
 				if (d.Kind != SymbolKind::Typedef)
 					continue;
@@ -959,10 +971,10 @@ std::optional<TypeSize> MemberResolver::SizeOf(std::string const& name, bool tag
 				auto type = std::string(line.substr(start + 7, end - start - 7));
 				std::erase(type, '\t');
 				if (type.find('(') != std::string::npos || type.find('*') != std::string::npos) {
-					size = TypeSize{ 8, 8 };   // a pointer, or a function pointer
+					size = TypeSize{ Model.Pointer, Model.Pointer };   // a pointer, or a function pointer
 					break;
 				}
-				if ((size = BuiltinSize(type)))
+				if ((size = BuiltinSize(type, Model)))
 					break;
 				auto words = std::string_view(type);
 				while (!words.empty() && words.back() == ' ')
@@ -973,8 +985,8 @@ std::optional<TypeSize> MemberResolver::SizeOf(std::string const& name, bool tag
 					break;
 			}
 		}
-		// a macro naming another type: #define rcu_head callback_head
-		if (!size) {
+		// a macro naming another type: #define rcu_head callback_head; #define __aligned_u64 __u64 __attribute__((aligned(8)))
+		if (!size && !defined) {
 			for (auto const& d : defs) {
 				if (d.Kind != SymbolKind::Macro)
 					continue;
@@ -982,23 +994,54 @@ std::optional<TypeSize> MemberResolver::SizeOf(std::string const& name, bool tag
 				auto at = text.find(name);
 				if (at == std::string::npos || text.compare(at + name.size(), 1, "(") == 0)
 					continue;
-				auto body = std::string_view(text).substr(at + name.size());
-				auto start = body.find_first_not_of(" \t");
-				if (start == std::string_view::npos)
+				std::string body;
+				for (char c : std::string_view(text).substr(at + name.size()))
+					if (c != '\\' && c != '\n' && c != '\r')
+						body += c;
+				// its __attribute__((aligned(n))) aside
+				uint32_t aligned = 0;
+				if (auto attribute = body.find("__attribute__"); attribute != std::string::npos) {
+					if (auto a = body.find("aligned(", attribute); a != std::string::npos) {
+						auto close = body.find(')', a);
+						if (close != std::string::npos)
+							aligned = static_cast<uint32_t>(EvaluateConstant(body.substr(a + 8, close - a - 8),
+								[&](std::string const& n) { return MacroValue(n, 0); }).value_or(0));
+					}
+					body = body.substr(0, attribute);
+				}
+				auto type = std::string_view(body);
+				while (!type.empty() && (type.front() == ' ' || type.front() == '\t'))
+					type.remove_prefix(1);
+				while (!type.empty() && (type.back() == ' ' || type.back() == '\t'))
+					type.remove_suffix(1);
+				if (type.empty() || type == name)
 					continue;
-				body = body.substr(start);
-				auto end = 0u;
-				while (end < body.size() && IsIdentChar(body[end]))
-					end++;
-				if (end == 0 || body.substr(end).find_first_not_of(" \t\r\n") != std::string_view::npos)
-					continue;
-				auto alias = std::string(body.substr(0, end));
-				if (alias != name && (size = SizeOf(alias, tag, depth + 1)))
+				std::optional<TypeSize> found;
+				if (type.find('*') != std::string_view::npos)
+					found = TypeSize{ Model.Pointer, Model.Pointer };
+				else if (auto builtin = BuiltinSize(type, Model))
+					found = builtin;
+				else {
+					bool aliasTag = type.starts_with("struct ") || type.starts_with("union ");
+					auto alias = std::string(aliasTag ? type.substr(type.find(' ') + 1) : type);
+					if (std::ranges::all_of(alias, [](char c) { return IsIdentChar(c); }) && alias != name)
+						found = SizeOf(alias, aliasTag || tag, depth + 1);
+				}
+				if (found) {
+					if (aligned)
+						found->Align = aligned;
+					size = found;
 					break;
+				}
 			}
 		}
 	}
-	return m_Sizes[key] = size;
+	if (!size && m_DepthLimited)
+		m_Sizes.erase(key);
+	else
+		m_Sizes[key] = size;
+	m_DepthLimited = outerLimited || m_DepthLimited;
+	return size;
 }
 
 std::optional<int64_t> MemberResolver::MacroValue(std::string const& name, int depth) {
@@ -1009,6 +1052,11 @@ std::optional<int64_t> MemberResolver::MacroValue(std::string const& name, int d
 	m_Values[name] = std::nullopt;
 	std::optional<int64_t> value;
 	for (auto const& d : Definitions(name)) {
+		if (d.Kind == SymbolKind::Enumerator) {
+			if ((value = EnumeratorValue(d, depth)))
+				break;
+			continue;
+		}
 		if (d.Kind != SymbolKind::Macro)
 			continue;
 		// #define NAME value (not a function-like one)
@@ -1029,16 +1077,97 @@ std::optional<int64_t> MemberResolver::MacroValue(std::string const& name, int d
 	return m_Values[name] = value;
 }
 
+std::optional<TypeSize> MemberResolver::TypeSizeOf(TypeName const& type) {
+	if (!type.Tag)
+		if (auto size = BuiltinSize(type.Name, Model))
+			return size;
+	return SizeOf(type.Name, type.Tag, 0);
+}
+
 std::optional<StructLayout> MemberResolver::TypeLayout(TypeName const& type) {
-	std::optional<StructLayout> first;
-	for (auto const& container : Containers(type)) {
-		auto layout = Layout(container);
-		if (layout && layout->Complete)
+	// the best-ranked with a body (another of the name, in tools/ say, is another struct); a pointer typedef has none
+	if (!type.Tag && IsPointerTypedef(type.Name))
+		return std::nullopt;
+	for (auto const& container : Containers(type))
+		if (auto layout = Layout(container))
 			return layout;
-		if (layout && !first)
-			first = std::move(layout);
+	return std::nullopt;
+}
+
+bool MemberResolver::IsPointerTypedef(std::string const& name) {
+	// the best-ranked typedef of the name: a '*' or '(' between "typedef" and the name
+	for (auto const& d : Definitions(name)) {
+		if (d.Kind != SymbolKind::Typedef)
+			continue;
+		auto file = File(d.Path);
+		if (!file || d.Line >= file->Lines.size())
+			continue;
+		auto line = file->Lines[d.Line];
+		auto start = line.find("typedef");
+		auto end = std::min<size_t>(d.Column, line.size());
+		if (start == std::string_view::npos || start > end)
+			continue;
+		auto between = line.substr(start, end - start);
+		return between.find('*') != std::string_view::npos || between.find('(') != std::string_view::npos;
 	}
-	return first;
+	return false;
+}
+
+std::optional<int64_t> MemberResolver::EnumeratorValue(DefinitionLocation const& enumerator, int depth) {
+	// the enum's text from its '{' to the enumerator: each one's value, the one before's + 1 when not given
+	auto file = File(enumerator.Path);
+	if (!file || enumerator.Line >= file->Lines.size())
+		return std::nullopt;
+	std::string text;
+	auto first = enumerator.Line;
+	for (uint32_t back = 0; back < 1000; back++) {
+		if (file->Lines[first].find('{') != std::string_view::npos)
+			break;
+		if (first == 0)
+			return std::nullopt;
+		first--;
+	}
+	for (auto i = first; i <= enumerator.Line; i++)
+		text += std::string(file->Lines[i]) + "\n";
+	text = BlankCommentsAndStrings(text);
+	text = text.substr(text.find('{') + 1);
+	// to the end of the enumerator's item
+	int64_t value = -1;
+	int nesting = 0;
+	size_t start = 0;
+	for (size_t i = 0; i <= text.size(); i++) {
+		char c = i < text.size() ? text[i] : ',';
+		if (c == '(')
+			nesting++;
+		else if (c == ')')
+			nesting--;
+		if ((c != ',' && c != '}') || nesting > 0)
+			continue;
+		auto item = std::string_view(text).substr(start, i - start);
+		start = i + 1;
+		auto name = item.find_first_not_of(" \t\r\n");
+		if (name == std::string_view::npos)
+			continue;
+		item = item.substr(name);
+		size_t end = 0;
+		while (end < item.size() && IsIdentChar(item[end]))
+			end++;
+		auto itemName = item.substr(0, end);
+		// preprocessor lines inside the enum aren't items
+		if (itemName.empty())
+			continue;
+		if (auto equals = item.find('=', end); equals != std::string_view::npos) {
+			auto given = EvaluateConstant(item.substr(equals + 1), [&](std::string const& n) { return MacroValue(n, depth + 1); });
+			if (!given)
+				return std::nullopt;
+			value = *given;
+		}
+		else
+			value++;
+		if (itemName == enumerator.Name)
+			return value;
+	}
+	return std::nullopt;
 }
 
 std::optional<MemberResolver::MemberPlacement> MemberResolver::PlaceMember(DefinitionLocation const& member) {

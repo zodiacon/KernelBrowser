@@ -1168,6 +1168,24 @@ void CSourceView::ShowQuickInfo() {
 		::MessageBeep(MB_OK);
 }
 
+std::optional<std::pair<std::string, Sci_Position>> CSourceView::CallArgumentsAfter(Sci_Position end) const {
+	auto open = end;
+	while (open < Sci(SCI_GETLENGTH) && (Sci(SCI_GETCHARAT, open) == ' ' || Sci(SCI_GETCHARAT, open) == '\t'))
+		open++;
+	if (Sci(SCI_GETCHARAT, open) != '(')
+		return std::nullopt;
+	auto raw = TextRange(open, std::min<Sci_Position>(open + 4000, Sci(SCI_GETLENGTH)));
+	auto blanked = BlankCommentsAndStrings(raw);    // the parentheses that count: not in strings
+	int depth = 0;
+	for (size_t i = 0; i < blanked.size(); i++) {
+		if (blanked[i] == '(')
+			depth++;
+		else if (blanked[i] == ')' && --depth == 0)
+			return std::pair{ raw.substr(1, i - 1), open + 1 };
+	}
+	return std::nullopt;
+}
+
 bool CSourceView::ShowSymbolTip(Sci_Position pos) {
 	auto start = Sci(SCI_WORDSTARTPOSITION, pos, 1);
 	auto end = Sci(SCI_WORDENDPOSITION, pos, 1);
@@ -1180,6 +1198,38 @@ bool CSourceView::ShowSymbolTip(Sci_Position pos) {
 	std::string query;
 	auto hint = LookupHint::None;
 	if (IsCLike()) {
+		// sizeof(...), offsetof(type, member) and the like: worked out
+		if (word == "sizeof" || word == "offsetof" || word == "offsetofend" || word == "sizeof_field") {
+			auto call = CallArgumentsAfter(end);
+			if (!call)
+				return false;
+			// sizeof(*p), sizeof(p): a local's declaration, unless it's an array (its size isn't in the text before it)
+			std::optional<std::string> localPrefix;
+			if (word == "sizeof") {
+				auto const& args = call->first;
+				auto first = args.find_first_not_of(" \t*(");
+				if (first != std::string::npos && IsIdentStart(args[first])) {
+					auto last = first;
+					while (last < args.size() && IsIdentChar(args[last]))
+						last++;
+					auto name = args.substr(first, last - first);
+					auto at = call->second + static_cast<Sci_Position>(first);
+					if (name != "struct" && name != "union" && name != "enum")
+						if (auto declaration = FindLocalDeclaration(at, name)) {
+							auto after = *declaration + static_cast<Sci_Position>(name.size());
+							while (Sci(SCI_GETCHARAT, after) == ' ')
+								after++;
+							if (Sci(SCI_GETCHARAT, after) != '[')
+								localPrefix = LocalDeclarationPrefix(at, name);
+						}
+				}
+			}
+			auto tip = Frame()->DescribeSize(this, word, call->first, localPrefix);
+			if (tip.empty())
+				return false;
+			Sci(SCI_CALLTIPSHOW, start, reinterpret_cast<sptr_t>(tip.c_str()));
+			return true;
+		}
 		if (!IsLinkableStyle(static_cast<int>(Sci(SCI_GETSTYLEAT, pos))))
 			return false;
 		// p->member: the member of p's struct
@@ -1229,24 +1279,9 @@ bool CSourceView::ShowSymbolTip(Sci_Position pos) {
 	}
 	// word(...): its arguments, for a macro's expansion
 	std::optional<std::string> callArguments;
-	if (IsCLike()) {
-		auto open = end;
-		while (open < Sci(SCI_GETLENGTH) && (Sci(SCI_GETCHARAT, open) == ' ' || Sci(SCI_GETCHARAT, open) == '\t'))
-			open++;
-		if (Sci(SCI_GETCHARAT, open) == '(') {
-			auto raw = TextRange(open, std::min<Sci_Position>(open + 4000, Sci(SCI_GETLENGTH)));
-			auto blanked = BlankCommentsAndStrings(raw);    // the parentheses that count: not in strings
-			int depth = 0;
-			for (size_t i = 0; i < blanked.size(); i++) {
-				if (blanked[i] == '(')
-					depth++;
-				else if (blanked[i] == ')' && --depth == 0) {
-					callArguments = raw.substr(1, i - 1);
-					break;
-				}
-			}
-		}
-	}
+	if (IsCLike())
+		if (auto call = CallArgumentsAfter(end))
+			callArguments = std::move(call->first);
 	auto text = Frame()->DescribeSymbol(this, query, hint, callArguments);
 	if (text.empty())
 		return false;

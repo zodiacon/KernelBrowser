@@ -1,5 +1,6 @@
 #include "pch.h"
 #include <Kconfig.h>
+#include <Syscalls.h>
 #include "MainFrm.h"
 #include "SourceView.h"
 #include "AboutDlg.h"
@@ -152,6 +153,9 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_HISTORY_LINE_CHANGE, view != nullptr && HasHistory());
 	UIEnable(ID_GO_TYPE_HIERARCHY, view != nullptr);
 	UIEnable(ID_EDIT_COPY_LAYOUT, view != nullptr);
+	UIEnable(ID_GO_SYSCALLS, m_Source != nullptr);
+	UIEnable(ID_GO_SYSCALLS_TAB, m_Source != nullptr);
+	UIEnable(ID_SEARCH_IOCTLS, m_Source != nullptr);
 	UISetCheck(ID_WINDOW_SPLIT_EDITOR, SideVisible());
 	UIEnable(ID_WINDOW_OTHER_GROUP, SideVisible());
 	UIEnable(ID_WINDOW_MOVE_TO_GROUP, view != nullptr);
@@ -256,6 +260,7 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 		OpenDiff(change.Path.empty() ? path : change.Path, change.Previous, change.Version, change.PreviousPath);
 		});
 	m_BottomPane.AddPage(m_History, L"History");
+	m_BottomPane.OnPageShown = [this](int page) { OnBottomPageShown(page); };
 	m_EditorSplitter.SetSplitterPanes(m_GroupSplitter, m_BottomPane);
 	m_EditorSplitter.SetSinglePaneMode(SPLIT_PANE_TOP);
 	m_Splitter.SetSplitterPanes(m_LeftSplitter, m_EditorSplitter);
@@ -478,8 +483,8 @@ bool CMainFrame::SwitchVersion(std::string const& version) {
 	for (auto tabs : { &m_Tabs, &m_SideTabs }) {
 		for (int i = tabs->GetPageCount() - 1; i >= 0; i--) {
 			auto data = tabs->GetPageData(i);
-			if (m_DiffPages.contains(data))
-				continue;   // a diff tab compares versions of its own
+			if (!IsViewData(data))
+				continue;   // a diff tab compares versions of its own (a list's isn't a file)
 			auto view = static_cast<CSourceView*>(data);
 			if (!view->IsLoaded())
 				continue;   // read (in this version) when it's shown
@@ -1251,6 +1256,8 @@ void CMainFrame::ApplyUIFont() {
 	m_Results.SetFont(font);
 	m_CallTree.SetFont(font);
 	m_History.SetFont(font);
+	for (auto page : m_SyscallPages)
+		page->SetFont(font);
 	m_BottomPane.SetFont(font);
 	m_Tabs.SetFont(font);
 	m_SideTabs.SetFont(font);
@@ -1418,6 +1425,138 @@ void CMainFrame::OpenRelatedPath(CSourceView* view, std::string const& target) {
 		ToWide(candidates.empty() ? std::string() : candidates.front())).c_str());
 }
 
+std::string CMainFrame::DescribeSize(CSourceView*, std::string const& word, std::string const& arguments,
+	std::optional<std::string> const& localPrefix) {
+	auto resolver = Resolver();
+	if (!resolver)
+		return {};
+	auto trim = [](std::string_view s) {
+		while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\n' || s.front() == '\r'))
+			s.remove_prefix(1);
+		while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\n' || s.back() == '\r'))
+			s.remove_suffix(1);
+		return std::string(s);
+	};
+	auto model = resolver->Model;
+	// a type's name (struct foo, union bar, foo_t, unsigned long, foo *) as a TypeName and pointer stars
+	auto typeOf = [&](std::string const& text) -> std::optional<std::pair<TypeName, int>> {
+		auto t = trim(text);
+		int stars = 0;
+		while (!t.empty() && t.back() == '*') {
+			stars++;
+			t = trim(t.substr(0, t.size() - 1));
+		}
+		for (auto qualifier : { "const ", "volatile " })
+			if (t.starts_with(qualifier))
+				t = trim(t.substr(strlen(qualifier)));
+		for (auto keyword : { std::string("struct "), std::string("union "), std::string("enum ") })
+			if (t.starts_with(keyword))
+				return std::pair{ TypeName{ trim(t.substr(keyword.size())), true }, stars };
+		if (t.empty())
+			return std::nullopt;
+		return std::pair{ TypeName{ t, false }, stars };
+	};
+	auto sizeOf = [&](TypeName const& type, int stars) -> std::optional<uint64_t> {
+		if (stars > 0)
+			return model.Pointer;
+		if (auto size = resolver->TypeSizeOf(type))
+			return size->Size;
+		return std::nullopt;
+	};
+	auto spelled = [](TypeName const& type) { return type.Tag ? "struct " + type.Name : type.Name; };
+	auto bytes = [&](std::string const& what, uint64_t size) {
+		return std::format("{} = {} (0x{:x})\n({})", what, size, size, LayoutAssumption());
+	};
+
+	if (word == "sizeof") {
+		auto argument = trim(arguments);
+		// sizeof(*p), sizeof(p): a local, typed by its declaration
+		if (localPrefix) {
+			int derefs = 0;
+			auto name = argument;
+			while (!name.empty() && (name.front() == '*' || name.front() == '(' || name.front() == ' ')) {
+				derefs += name.front() == '*';
+				name.erase(0, 1);
+			}
+			while (!name.empty() && (name.back() == ')' || name.back() == ' '))
+				name.pop_back();
+			if (!std::ranges::all_of(name, IsIdentChar))
+				return {};
+			auto type = TypeFromDeclaration(*localPrefix);
+			auto declared = static_cast<int>(std::ranges::count(*localPrefix, '*'));
+			if (!type || derefs > declared)
+				return {};
+			if (auto size = sizeOf(*type, declared - derefs))
+				return bytes(std::format("sizeof({}) ({}{})", argument, spelled(*type), std::string(declared - derefs, '*')), *size);
+			if (auto layout = resolver->TypeLayout(*type); layout && !layout->Complete)
+				return std::format("sizeof({}) ({}) can't be worked out: the size of {} isn't known\n({})", argument, spelled(*type),
+					layout->Unknown, LayoutAssumption());
+			return {};
+		}
+		auto type = typeOf(argument);
+		if (!type)
+			return {};
+		if (auto size = sizeOf(type->first, type->second))
+			return bytes(std::format("sizeof({})", argument), *size);
+		if (auto layout = resolver->TypeLayout(type->first); layout && !layout->Complete)
+			return std::format("sizeof({}) can't be worked out: the size of {} isn't known\n({})", argument, layout->Unknown, LayoutAssumption());
+		return {};
+	}
+
+	// offsetof(type, a.b.c), offsetofend(type, member), sizeof_field(type, member)
+	int depth = 0;
+	size_t comma = std::string::npos;
+	for (size_t i = 0; i < arguments.size(); i++) {
+		if (arguments[i] == '(')
+			depth++;
+		else if (arguments[i] == ')')
+			depth--;
+		else if (arguments[i] == ',' && depth == 0) {
+			comma = i;
+			break;
+		}
+	}
+	if (comma == std::string::npos)
+		return {};
+	auto type = typeOf(arguments.substr(0, comma));
+	auto path = trim(arguments.substr(comma + 1));
+	if (!type || type->second > 0 || path.empty())
+		return {};
+	auto layout = resolver->TypeLayout(type->first);
+	uint64_t offset = 0;
+	std::optional<LayoutField> field;
+	for (size_t start = 0; start <= path.size();) {
+		auto dot = path.find('.', start);
+		auto part = trim(path.substr(start, dot == std::string::npos ? std::string::npos : dot - start));
+		start = dot == std::string::npos ? path.size() + 1 : dot + 1;
+		if (!layout || part.empty() || part.find('[') != std::string::npos)
+			return {};      // an array element's isn't worked out
+		auto it = std::ranges::find_if(layout->Fields, [&](LayoutField const& f) { return !f.Hole && f.Name == part; });
+		if (it == layout->Fields.end()) {
+			if (!layout->Complete)
+				return std::format("{}({}, {}) can't be worked out: the size of {} isn't known\n({})", word, spelled(type->first), path,
+					layout->Unknown, LayoutAssumption());
+			return {};
+		}
+		field = *it;
+		offset += it->Offset;
+		if (dot != std::string::npos) {
+			auto inner = typeOf(it->Type);
+			if (!inner || inner->second > 0)
+				return {};
+			layout = resolver->TypeLayout(inner->first);
+		}
+	}
+	if (!field)
+		return {};
+	auto what = std::format("{}({}, {})", word, spelled(type->first), path);
+	if (word == "offsetof")
+		return bytes(what, offset);
+	if (word == "offsetofend")
+		return bytes(what, offset + field->Size);
+	return bytes(what, field->Size);
+}
+
 std::string CMainFrame::DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint,
 	std::optional<std::string> const& callArguments) {
 	if (!m_Source || !m_Db.IsOpen() || word.empty())
@@ -1504,6 +1643,18 @@ std::string CMainFrame::KconfigSummary(DefinitionLocation const& d) {
 		auto it = m_Config->Values.find("CONFIG_" + symbol);
 		return it == m_Config->Values.end() ? std::string(" (not set)") : " (=" + it->second + ")";
 	};
+	// a symbol's value in the .config as Kconfig compares it ("" when not set, a string without its quotes)
+	std::function<std::string(std::string const&)> configValue = [&](std::string const& symbol) {
+		if (!m_Config)
+			return std::string();
+		auto it = m_Config->Values.find("CONFIG_" + symbol);
+		if (it == m_Config->Values.end())
+			return std::string();
+		auto v = it->second;
+		if (v.size() >= 2 && v.front() == '"' && v.back() == '"')
+			v = v.substr(1, v.size() - 2);
+		return v;
+	};
 	std::string out = "\n\n";
 	if (m_Config) {
 		auto it = m_Config->Values.find(d.Name);
@@ -1513,18 +1664,53 @@ std::string CMainFrame::KconfigSummary(DefinitionLocation const& d) {
 	else
 		out += "no .config loaded (View > Load .config shows the values)";
 
-	// what it depends on, each symbol's value
+	// its type and defaults, and the if, menu and choice blocks around it (in its file)
 	auto lines = FileLines(d.Path);
 	std::string entryText;
 	for (auto i = d.Line; i <= d.EndLine && i < lines.size(); i++)
 		entryText += std::string(lines[i]) + "\n";
 	auto entry = ParseKconfigEntry(entryText);
-	if (m_Config && !entry.DependsOn.empty()) {
+	KconfigScope scope;
+	if (auto text = FileText(d.Path))
+		scope = KconfigEnclosing(*text, d.Line);
+	if (!entry.Type.empty() || !entry.Defaults.empty()) {
+		std::string defaults;
+		for (auto const& def : entry.Defaults)
+			defaults += (defaults.empty() ? "" : "; ") + def;
+		out += "\n" + (entry.Type.empty() ? std::string("type not given") : entry.Type) +
+			(defaults.empty() ? std::string(", no default") : ", default " + defaults);
+	}
+	if (!scope.Blocks.empty()) {
+		std::string blocks;
+		for (auto const& block : scope.Blocks)
+			blocks += (blocks.empty() ? "" : " > ") + block;
+		out += "\ninside " + blocks;
+	}
+
+	// what it depends on (its own and the blocks'), each symbol's value, and whether that allows it
+	auto conditions = entry.DependsOn;
+	conditions.insert(conditions.end(), scope.Conditions.begin(), scope.Conditions.end());
+	bool unmet = false;
+	if (m_Config && !conditions.empty()) {
 		std::string depends;
-		for (auto const& expression : entry.DependsOn)
+		std::vector<std::string> seen;
+		for (auto const& expression : conditions)
 			for (auto const& symbol : KconfigSymbols(expression))
-				depends += (depends.empty() ? "" : ", ") + symbol + value(symbol);
+				if (std::ranges::find(seen, symbol) == seen.end()) {
+					seen.push_back(symbol);
+					depends += (depends.empty() ? "" : ", ") + symbol + value(symbol);
+				}
 		out += "\ndepends on: " + depends;
+		std::string failing;
+		for (auto const& expression : conditions)
+			if (auto v = EvaluateKconfig(expression, configValue); v && *v == 0)
+				failing += (failing.empty() ? "" : ", ") + expression;
+		if (!failing.empty()) {
+			unmet = true;
+			out += "\ndependencies not met (" + failing + "): it can't be enabled, unless selected";
+		}
+		else
+			out += "\ndependencies met";
 	}
 
 	// the options selecting or implying it: every Kconfig file's selects, read once per version on a thread
@@ -1534,23 +1720,33 @@ std::string CMainFrame::KconfigSummary(DefinitionLocation const& d) {
 			out += "\nselected by: (reading the Kconfig files; hover again)";
 			return out;
 		}
-		static std::vector<std::pair<std::string, bool>> const none;
+		static std::vector<KconfigSelect> const none;
 		auto it = m_Selectors->find(name);
 		auto const& selectors = it == m_Selectors->end() ? none : it->second;
 		for (bool imply : { false, true }) {
 			std::string list;
 			size_t count = 0;
-			for (auto const& [selector, implies] : selectors) {
-				if (implies != imply)
+			for (auto const& s : selectors) {
+				if (s.Imply != imply)
 					continue;
 				if (count++ < 12)
-					list += (list.empty() ? "" : ", ") + selector + value(selector);
+					list += (list.empty() ? "" : ", ") + s.Selector + value(s.Selector) + (s.Condition.empty() ? "" : " if " + s.Condition);
 			}
 			if (count > 12)
 				list += std::format(" and {} more", count - 12);
 			if (!list.empty())
 				out += std::format("\n{} by: {}", imply ? "implied" : "selected", list);
 		}
+		// a select overrides the dependencies: an enabled option's, when its "if" holds
+		if (unmet && std::ranges::any_of(selectors, [&](KconfigSelect const& s) {
+			if (s.Imply)
+				return false;
+			auto selector = configValue(s.Selector);
+			if (selector != "y" && selector != "m")
+				return false;
+			return s.Condition.empty() || EvaluateKconfig(s.Condition, configValue).value_or(0) > 0;
+			}))
+			out += "\n(an enabled option selects it, so it's on anyway)";
 	}
 	return out;
 }
@@ -1575,9 +1771,9 @@ void CMainFrame::StartSelectors() {
 			if (auto text = reader->Read(file)) {
 				for (auto& s : KconfigSelects(*text)) {
 					auto& list = result->Map[s.Target];
-					std::pair<std::string, bool> entry{ std::move(s.Selector), s.Imply };
-					if (std::ranges::find(list, entry) == list.end())
-						list.push_back(std::move(entry));
+					if (std::ranges::none_of(list, [&](KconfigSelect const& e) {
+						return e.Selector == s.Selector && e.Imply == s.Imply && e.Condition == s.Condition; }))
+						list.push_back(std::move(s));
 				}
 			}
 		}
@@ -1725,7 +1921,7 @@ std::string CMainFrame::DescribeDefinition(DefinitionLocation const& d, size_t o
 				out += std::format(" in {} {}", place->Container.Kind == SymbolKind::Union ? "union" : "struct", place->Container.Name);
 				if (place->ContainerSize)
 					out += std::format(" ({} bytes)", place->ContainerSize);
-				out += std::format(", cacheline {} (x86-64, {})", place->Field.Offset / 64, LayoutAssumption());
+				out += std::format(", cacheline {} ({})", place->Field.Offset / 64, LayoutAssumption());
 			}
 		}
 		else if (auto layout = d.Kind == SymbolKind::Typedef ? resolver->TypeLayout({ d.Name, false }) : resolver->Layout(d))
@@ -1737,21 +1933,36 @@ std::string CMainFrame::DescribeDefinition(DefinitionLocation const& d, size_t o
 }
 
 std::string CMainFrame::LayoutAssumption() const {
-	return m_Config ? "#ifs per the .config" : "no .config: debugging options off, other #ifs' first branch";
+	return LayoutModel().Name + (m_Config ? ", #ifs per the .config" : ", no .config: debugging options off, other #ifs' first branch");
+}
+
+DataModel CMainFrame::LayoutModel() const {
+	// the architecture picked; 32 or 64 bits by the .config's CONFIG_64BIT, else by what the architecture usually is
+	static const std::set<std::string, std::less<>> only32{ "arc", "arm", "csky", "hexagon", "m68k", "microblaze", "nios2",
+		"openrisc", "xtensa", "sh", "parisc", "mips" };
+	auto const& arch = m_PreferredArch;
+	bool is64 = m_Config ? m_Config->Values.contains("CONFIG_64BIT") : !only32.contains(arch);
+	if (arch == "arm64" || arch == "alpha")     // 64-bit only
+		is64 = true;
+	if (is64)
+		return { 8, 8, 8, arch == "x86" ? std::string("x86-64") : arch + " 64-bit" };
+	if (arch == "x86")
+		return { 4, 4, 4, "i386" };
+	return { 4, 4, arch == "m68k" ? 2u : 8u, arch + " 32-bit" };
 }
 
 std::string CMainFrame::FormatLayout(StructLayout const& layout) const {
 	auto counted = LayoutAssumption();
 	std::string out;
 	if (layout.Complete) {
-		out = std::format("layout (x86-64, {}): {} bytes", counted, layout.Size);
+		out = std::format("layout ({}): {} bytes", counted, layout.Size);
 		if (layout.Holes)
 			out += std::format(", {} hole{} ({} bytes)", layout.Holes, layout.Holes == 1 ? "" : "s", layout.HoleBytes);
 		if (layout.Padding)
 			out += std::format(", {} bytes of padding at the end", layout.Padding);
 	}
 	else
-		out = std::format("layout (x86-64, {}): stops at {} (its size isn't known)", counted, layout.Unknown);
+		out = std::format("layout ({}): stops at {} (its size isn't known)", counted, layout.Unknown);
 	out += "\n  offset  size\n";
 	size_t shown = 0;
 	uint64_t cacheline = 1;
@@ -1789,6 +2000,8 @@ MemberResolver* CMainFrame::Resolver() {
 					return *text;
 				return std::nullopt;
 			}, m_PreferredArch);
+	if (m_Resolver->Model.Name != LayoutModel().Name)
+		m_Resolver->Model = LayoutModel();
 	if (!m_Resolver->InactiveLines && m_Config) {
 		// the lines the .config leaves out of a header (for layouts): its #if's evaluated
 		m_Resolver->InactiveLines = [this](std::string const&, std::string_view text) {
@@ -1844,7 +2057,7 @@ CSourceView* CMainFrame::ViewAt(int page) const {
 	if (page < 0 || page >= Tabs().GetPageCount())
 		return nullptr;
 	auto data = Tabs().GetPageData(page);
-	return m_DiffPages.contains(data) ? nullptr : static_cast<CSourceView*>(data);
+	return IsViewData(data) ? static_cast<CSourceView*>(data) : nullptr;
 }
 
 CDiffPage* CMainFrame::DiffAt(int page) const {
@@ -2264,6 +2477,153 @@ void CMainFrame::ShowContextMenu(CSourceView* view, POINT screen) {
 		SendMessage(WM_COMMAND, MAKEWPARAM(id, 0), 0);
 }
 
+std::optional<CMainFrame::SyscallList> CMainFrame::LoadSyscalls() {
+	// the architecture's syscall table, each call at its SYSCALL_DEFINE (else at its line in the table)
+	if (!m_Source)
+		return std::nullopt;
+	std::unordered_set<std::string> paths;
+	for (auto const& file : AllFiles())
+		paths.insert(file.Path);
+	SyscallList list;
+	for (auto const& candidate : SyscallTablePaths(m_PreferredArch))
+		if (paths.contains(candidate)) {
+			list.Table = candidate;
+			break;
+		}
+	auto text = list.Table.empty() ? nullptr : FileText(list.Table);
+	if (!text) {
+		::MessageBeep(MB_ICONWARNING);
+		SetStatusText(StatusMessage, std::format(L"System Calls: no syscall table for {}", ToWide(m_PreferredArch)).c_str());
+		return std::nullopt;
+	}
+	list.Indexed = m_Db.IsOpen() && m_Db.IsVersionIndexed(m_Source->Version());
+	for (auto& entry : ParseSyscallTable(*text)) {
+		SyscallList::Call call{ std::move(entry), list.Table };
+		call.Line = call.Entry.Line;
+		if (list.Indexed && !call.Entry.Entry.empty()) {
+			LookupContext context{ call.Entry.Entry, list.Table, LookupHint::None, m_PreferredArch };
+			auto ranked = RankDefinitions(m_Db.FindDefinitions(m_Source->Version(), call.Entry.Entry), context);
+			auto it = std::ranges::find_if(ranked, [](auto const& r) { return r.Location.Kind == SymbolKind::Function; });
+			if (it == ranked.end() && !ranked.empty())
+				it = ranked.begin();
+			if (it != ranked.end()) {
+				call.Path = it->Location.Path;
+				call.Line = it->Location.Line;
+				call.Column = it->Location.Column;
+				call.Found = true;
+				list.Found++;
+			}
+		}
+		list.Calls.push_back(std::move(call));
+	}
+	list.Status = std::format(L"{} system calls in {}, {} found in the code{}", list.Calls.size(), ToWide(list.Table), list.Found,
+		list.Indexed ? L"" : L" (the index isn't ready: each opens its line in the table)");
+	return list;
+}
+
+LRESULT CMainFrame::OnSyscalls(WORD, WORD, HWND, BOOL&) {
+	auto list = LoadSyscalls();
+	if (!list)
+		return 0;
+	StopSearch();
+	++m_SearchGeneration;
+	ShowResults(true);
+	m_BottomPane.ShowPage(0);
+	m_TreeDiff.reset();
+	// each row with its class (the ABI, the number): a classifier by hit would mix up two numbers with the same entry
+	// point (x86-64's getsockopt and x32's)
+	m_Results.Begin(std::format(L"System calls ({}, {})", ToWide(m_PreferredArch), ToWide(list->Table)), {}, L"Number");
+	std::vector<std::pair<SearchHit, CResultsView::Class>> hits;
+	for (auto const& call : list->Calls) {
+		auto const& entry = call.Entry;
+		SearchHit hit{ call.Path, call.Line, call.Column, 0 };
+		hit.Text = entry.Name;
+		if (!entry.Entry.empty()) {
+			hit.Text += "  -> " + entry.Entry;
+			if (!entry.Compat.empty())
+				hit.Text += ", compat " + entry.Compat;
+		}
+		else
+			hit.Text += "  (no entry point)";
+		hits.emplace_back(std::move(hit), CResultsView::Class{ ToWide(entry.Abi), static_cast<int>(entry.Number), entry.Number });
+	}
+	m_Results.Add(std::move(hits));
+	m_Results.Finish();
+	m_Results.SetStatus(list->Status);
+	SetStatusText(StatusMessage, list->Status.c_str());
+	return 0;
+}
+
+LRESULT CMainFrame::OnSyscallsTab(WORD, WORD, HWND, BOOL&) {
+	if (!m_Source)
+		return 0;
+	// one tab for a table and version: an open one is shown
+	auto key = m_Source->Version() + "|" + m_PreferredArch;
+	for (auto page : m_SyscallPages) {
+		if (page->Key != key)
+			continue;
+		for (auto tabs : { &m_Tabs, &m_SideTabs }) {
+			for (int i = 0; tabs->IsWindow() && i < tabs->GetPageCount(); i++)
+				if (tabs->GetPageData(i) == page) {
+					SetGroup(tabs == &m_Tabs ? 0 : 1);
+					tabs->SetActivePage(i);
+					page->SetFocus();
+					return 0;
+				}
+		}
+	}
+	auto list = LoadSyscalls();
+	if (!list)
+		return 0;
+	std::vector<CSyscallsPage::Row> rows;
+	for (auto const& call : list->Calls) {
+		auto const& entry = call.Entry;
+		CSyscallsPage::Row row{ entry.Number, ToWide(entry.Abi), ToWide(entry.Name) };
+		row.Entry = entry.Entry.empty() ? L"(none)" : ToWide(entry.Entry);
+		if (!entry.Compat.empty())
+			row.Entry += L", compat " + ToWide(entry.Compat);
+		row.Path = call.Path;
+		row.Line = call.Line;
+		row.Column = call.Column;
+		row.Location = std::format(L"{}:{}{}", ToWide(call.Path), call.Line + 1, call.Found ? L"" : L"  (the table)");
+		rows.push_back(std::move(row));
+	}
+	auto page = new CSyscallsPage;
+	page->Key = key;
+	page->OnDestroyed = [this](CSyscallsPage* p) { m_SyscallPages.erase(p); };
+	page->OnOpen = [this](CSyscallsPage::Row const& row) {
+		ToSideIfCtrl();
+		NavigateTo(row.Path, static_cast<int>(row.Line), static_cast<int>(row.Column), 0);
+	};
+	auto title = std::format(L"System calls ({})", ToWide(m_PreferredArch));
+	page->Create(Tabs(), title, std::move(rows), m_UIFont);
+	m_SyscallPages.insert(page);
+	Tabs().AddPage(page->m_hWnd, title.c_str(), TabImageFor(list->Table), page);
+	SetStatusText(StatusMessage, list->Status.c_str());
+	page->SetFocus();
+	return 0;
+}
+
+LRESULT CMainFrame::OnIoctls(WORD, WORD, HWND, BOOL&) {
+	// every _IO/_IOR/_IOW/_IOWR command defined in the user-space headers (include/uapi, arch/*/include/uapi)
+	if (!m_Source)
+		return 0;
+	std::vector<SourceFile> files;
+	for (auto const& file : AllFiles())
+		if (file.Path.ends_with(".h") && file.Path.find("/uapi/") != std::string::npos && !file.Path.starts_with("tools/"))
+			files.push_back(file);
+	SearchOptions options;
+	options.Pattern = IoctlDefinePattern;
+	options.Regex = true;
+	options.MatchCase = true;
+	m_TreeDiff.reset();
+	StartSearch(L"Ioctl commands (uapi headers)", std::move(files), options, [](SearchHit const& hit) {
+		auto define = ParseIoctlDefine(hit.Text);
+		return define ? CResultsView::Class{ ToWide(define->Direction), INT_MAX } : CResultsView::Class{};
+		});
+	return 0;
+}
+
 LRESULT CMainFrame::OnCopyLayout(WORD, WORD, HWND, BOOL&) {
 	auto view = ActiveView();
 	auto resolver = view ? Resolver() : nullptr;
@@ -2635,28 +2995,64 @@ LRESULT CMainFrame::OnExportResults(WORD, WORD, HWND, BOOL&) {
 //
 
 LRESULT CMainFrame::OnCallHierarchy(WORD, WORD, HWND, BOOL&) {
+	ShowCallHierarchyAtCaret(true);
+	return 0;
+}
+
+bool CMainFrame::ShowCallHierarchyAtCaret(bool beep) {
 	auto view = ActiveView();
 	if (!view || !m_Source || !m_Db.IsOpen())
-		return 0;
+		return false;
 	auto [word, hint] = view->WordAtCaret();
-	LookupContext context{ word, view->Path(), LookupHint::None, m_PreferredArch };
-	auto ranked = RankDefinitions(m_Db.FindDefinitions(m_Source->Version(), word), context);
-	// the function (or a function-like macro, or at least its prototype)
-	auto it = std::ranges::find_if(ranked, [](auto const& r) { return r.Location.Kind == SymbolKind::Function; });
-	if (it == ranked.end())
-		it = std::ranges::find_if(ranked, [](auto const& r) { return r.Location.Kind == SymbolKind::Macro || r.Location.Kind == SymbolKind::Declaration; });
-	if (it == ranked.end()) {
-		::MessageBeep(MB_ICONWARNING);
-		SetStatusText(StatusMessage, std::format(L"No function {} in the index", ToWide(word)).c_str());
-		return 0;
+	auto find = [&](std::string const& name) {
+		LookupContext context{ name, view->Path(), LookupHint::None, m_PreferredArch };
+		auto ranked = RankDefinitions(m_Db.FindDefinitions(m_Source->Version(), name), context);
+		// the function (or a function-like macro, or at least its prototype)
+		auto it = std::ranges::find_if(ranked, [](auto const& r) { return r.Location.Kind == SymbolKind::Function; });
+		if (it == ranked.end())
+			it = std::ranges::find_if(ranked, [](auto const& r) { return r.Location.Kind == SymbolKind::Macro || r.Location.Kind == SymbolKind::Declaration; });
+		return it == ranked.end() ? std::optional<DefinitionLocation>() : std::optional<DefinitionLocation>(it->Location);
+	};
+	auto found = word.empty() || !IsIdentStart(word[0]) ? std::nullopt : find(word);
+	if (!found) {
+		// not on a function's name: the function the caret is in
+		auto line = static_cast<uint32_t>(view->CurrentLine());
+		for (auto const& d : view->Definitions())
+			if (d.Kind == SymbolKind::Function && d.Line <= line && line <= d.EndLine)
+				found = DefinitionLocation{ view->Path(), d.Name, d.Kind, d.Line, d.Column, d.EndLine };
 	}
+	if (!found) {
+		if (beep) {
+			::MessageBeep(MB_ICONWARNING);
+			SetStatusText(StatusMessage, word.empty() ? L"Call Hierarchy: put the caret on a function, or in one"
+				: std::format(L"No function {} in the index", ToWide(word)).c_str());
+		}
+		return false;
+	}
+	auto it = &*found;
 	StopCallers();
-	auto const& d = it->Location;
+	auto const& d = *it;
 	CCallTreeView::Node root{ d.Name, d.Kind, d.Path, d.Line, d.Column };
 	ShowResults(true);
 	m_BottomPane.ShowPage(1);
 	m_CallTree.ShowRoot(std::move(root));
-	return 0;
+	return true;
+}
+
+void CMainFrame::OnBottomPageShown(int page) {
+	// a page shown empty: filled from the caret if it can be, else it says what fills it
+	if (page == 1 && m_CallTree.IsEmpty()) {
+		if (!ShowCallHierarchyAtCaret(false))
+			m_CallTree.ShowMessage(L"Put the caret on a function (or in one) and press Shift+Alt+H (Go > Call Hierarchy): its callers and callees show here");
+	}
+	else if (page == 2 && m_History.IsEmpty()) {
+		if (!HasHistory())
+			m_History.ShowMessage(L"History", L"needs a git repository: this tree is a folder (File > Clone Kernel Repository, or open a clone)");
+		else if (ActiveView())
+			SendMessage(WM_COMMAND, ID_HISTORY_FILE);
+		else
+			m_History.ShowMessage(L"History", L"open a file: File History (Ctrl+Shift+H) lists the releases that changed it");
+	}
 }
 
 CMainFrame::MemberUseResolve CMainFrame::MemberUseResolver() {
@@ -2938,7 +3334,7 @@ void CMainFrame::SaveSession() {
 	for (auto tabs : { &m_Tabs, &m_SideTabs }) {
 		for (int i = 0; i < tabs->GetPageCount(); i++) {
 			auto data = tabs->GetPageData(i);
-			if (m_DiffPages.contains(data))
+			if (!IsViewData(data))
 				continue;
 			auto view = static_cast<CSourceView*>(data);
 			auto [line, first] = view->IsLoaded() ? std::pair{ view->CurrentLine(), view->FirstVisibleLine() } : view->DeferredPosition();
@@ -3007,7 +3403,7 @@ void CMainFrame::RestoreSession() {
 	// the groups' shown tabs, read now
 	for (auto tabs : { &m_Tabs, &m_SideTabs }) {
 		auto page = tabs->IsWindow() ? tabs->GetActivePage() : -1;
-		if (page >= 0 && !m_DiffPages.contains(tabs->GetPageData(page)))
+		if (page >= 0 && IsViewData(tabs->GetPageData(page)))
 			EnsureLoaded(static_cast<CSourceView*>(tabs->GetPageData(page)));
 	}
 	if (auto view = ActiveView())
@@ -4051,7 +4447,7 @@ void CMainFrame::ForEachPage(std::function<void(CSourceView*, CDiffPage*)> const
 			auto data = tabs->GetPageData(i);
 			if (m_DiffPages.contains(data))
 				fn(nullptr, static_cast<CDiffPage*>(data));
-			else
+			else if (IsViewData(data))
 				fn(static_cast<CSourceView*>(data), nullptr);
 		}
 	}

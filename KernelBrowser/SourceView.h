@@ -178,6 +178,8 @@ private:
 	bool ShowSymbolTip(Sci_Position pos);
 	// where word (at wordStart) is declared as a parameter or local of the function it's in, if it is
 	std::optional<Sci_Position> FindLocalDeclaration(Sci_Position wordStart, std::string const& word) const;
+	// the text between the parentheses after end (a call's arguments), and where it starts
+	std::optional<std::pair<std::string, Sci_Position>> CallArgumentsAfter(Sci_Position end) const;
 	bool CreateEditor();
 	LRESULT OnSciContextMenu(UINT, WPARAM, LPARAM lParam, BOOL&);
 	void RunFind(int direction);

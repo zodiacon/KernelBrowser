@@ -18,6 +18,13 @@ struct TypeSize {
 	uint32_t Align{ 1 };
 };
 
+// The target's sizes: x86-64 and the other 64-bit architectures (LP64) by default; 32-bit ones are ILP32, i386
+// aligning 64-bit integers to 4 bytes (m68k to 2)
+struct DataModel {
+	uint32_t Pointer{ 8 }, Long{ 8 }, Align64{ 8 };
+	std::string Name{ "x86-64" };
+};
+
 struct LayoutField {
 	std::string Name;           // "" for a hole
 	std::string Type;           // the declaration's type as written (a hole's: "")
@@ -37,6 +44,7 @@ struct StructLayout {
 };
 
 struct LayoutOracle {
+	DataModel Model;
 	// a type's size: a struct, union or enum (tag) or a typedef by name; nullopt if not known
 	std::function<std::optional<TypeSize>(std::string const& name, bool tag)> SizeOf;
 	// a macro's value (an array's size); nullopt if not a number
@@ -59,4 +67,4 @@ bool IsDebugOption(std::string_view name);
 std::optional<bool> DebugOnlyCondition(std::string_view directive);
 
 // a C type's size by itself (int, unsigned long, a pointer, u32, spinlock_t...); nullopt for one it doesn't know
-std::optional<TypeSize> BuiltinSize(std::string_view type);
+std::optional<TypeSize> BuiltinSize(std::string_view type, DataModel const& model = {});

@@ -82,6 +82,9 @@ public:
 		uint64_t ContainerSize{ 0 };
 	};
 	std::optional<MemberPlacement> PlaceMember(DefinitionLocation const& member);
+	// a type's size (a tag, a typedef, built in), nullopt if not known
+	std::optional<TypeSize> TypeSizeOf(TypeName const& type);
+	DataModel Model;            // the target's sizes, for layouts (set before the first)
 	std::function<std::vector<std::pair<uint32_t, uint32_t>>(std::string const& path, std::string_view text)> InactiveLines;
 
 	// the member's definition, nullopt when a type along the way isn't known
@@ -112,6 +115,10 @@ private:
 	std::optional<StructLayout> Layout(DefinitionLocation const& definition, int depth);
 	std::unordered_map<std::string, std::optional<TypeSize>> m_Sizes;
 	std::unordered_map<std::string, std::optional<int64_t>> m_Values;
+	std::optional<int64_t> EnumeratorValue(DefinitionLocation const& enumerator, int depth);
+	bool IsPointerTypedef(std::string const& name);
+	static constexpr int MaxTypeDepth = 24;     // structs within structs, followed for sizes
+	bool m_DepthLimited{ false };
 	std::optional<TypeName> MacroType(DefinitionLocation const& macro, int depth);
 	std::string TextBeforeName(DefinitionLocation const& d);
 

@@ -45,6 +45,9 @@ public:
 	void ShowRoot(Node root);
 	void AddChildren(UINT_PTR request, std::vector<Node> children);
 	void Clear();
+	bool IsEmpty() const { return m_Nodes.empty(); }
+	// a line of text in place of a tree (what fills it)
+	void ShowMessage(PCWSTR text);
 	void SetFont(HFONT font) { m_Tree.SetFont(font); }
 	bool IsWaiting(UINT_PTR request) const { return m_Pending.contains(request); }
 

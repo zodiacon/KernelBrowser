@@ -64,6 +64,16 @@ public:
 	}
 
 	std::string const& Path() const noexcept { return m_Path; }
+	bool IsEmpty() const noexcept { return m_Path.empty(); }
+	// nothing to show: a title and what would fill it
+	void ShowMessage(std::wstring title, std::wstring status) {
+		m_Path.clear();
+		m_Changes.clear();
+		m_List.DeleteAllItems();
+		m_Title = std::move(title);
+		m_Status = std::move(status);
+		Invalidate();
+	}
 
 	BEGIN_MSG_MAP(CHistoryView)
 		MESSAGE_HANDLER(WM_PAINT, OnPaint)

@@ -2,6 +2,7 @@
 #include <StructLayout.h>
 #include <CodeText.h>
 #include <Kconfig.h>
+#include <Syscalls.h>
 #include <TextSearch.h>
 #include <SymbolDb.h>
 #include <set>
@@ -219,6 +220,11 @@ TEST(Kconfig, EntryAndSelectors) {
 	EXPECT_EQ(lib[1], (std::pair<std::string, bool>{ "OTHER", false }));
 	EXPECT_EQ(KconfigSelectors(text, "OPT"), (std::vector<std::pair<std::string, bool>>{ { "FOO", true } }));
 	EXPECT_TRUE(KconfigSelectors(text, "NOTREALLY").empty());
+	auto selects = KconfigSelects(text);
+	ASSERT_GE(selects.size(), 1u);
+	EXPECT_EQ(selects[0].Target, "LIB");
+	EXPECT_EQ(selects[0].Condition, "BAR");
+	EXPECT_TRUE(selects[1].Condition.empty());
 }
 
 TEST(Layout, DebugOptions) {
@@ -238,4 +244,76 @@ TEST(Layout, DebugOptions) {
 	auto mutex = LayOut("\tlong owner;\n#ifdef CONFIG_MUTEX_SPIN_ON_OWNER\n\tint osq;\n#endif\n#ifdef CONFIG_DEBUG_MUTEXES\n\tvoid *magic;\n#endif\n"
 		"#ifndef CONFIG_PREEMPT_RT\n\tint wait;\n#else\n\tlong rt[4];\n#endif\n", false, none);
 	EXPECT_EQ(mutex.Size, 16u);
+}
+
+TEST(Kconfig, EnclosingAndEvaluate) {
+	std::string_view text =
+		"menu \"Networking\"\n"           // 0
+		"\tdepends on NET\n"                 // 1
+		"\n"                                  // 2
+		"if INET\n"                           // 3
+		"choice\n"                            // 4
+		"\tprompt \"Congestion\"\n"       // 5
+		"\tdepends on TCP\n"                 // 6
+		"config CUBIC\n"                      // 7
+		"\tbool \"Cubic\"\n"             // 8
+		"\tdefault y if X86\n"               // 9
+		"endchoice\n"                         // 10
+		"endif\n"                             // 11
+		"config AFTER\n"                      // 12
+		"endmenu\n"                           // 13
+		"config OUTSIDE\n";                   // 14
+	auto scope = KconfigEnclosing(text, 7);
+	EXPECT_EQ(scope.Conditions, (std::vector<std::string>{ "NET", "INET", "TCP" }));
+	ASSERT_EQ(scope.Blocks.size(), 3u);
+	EXPECT_EQ(scope.Blocks[0], "menu \"Networking\" (depends on NET)");
+	EXPECT_EQ(scope.Blocks[1], "if INET");
+	EXPECT_EQ(scope.Choice, "choice \"Congestion\"");
+	EXPECT_EQ(KconfigEnclosing(text, 12).Conditions, std::vector<std::string>{ "NET" });
+	EXPECT_TRUE(KconfigEnclosing(text, 14).Conditions.empty());
+	auto entry = ParseKconfigEntry("config CUBIC\n\tbool \"Cubic\"\n\tdefault y if X86\n\tdefault m\n");
+	EXPECT_EQ(entry.Type, "bool");
+	EXPECT_EQ(entry.Defaults, (std::vector<std::string>{ "y if X86", "m" }));
+
+	std::unordered_map<std::string, std::string> values{ { "A", "y" }, { "B", "m" }, { "HZ", "250" }, { "ARCH", "x86" } };
+	auto value = [&](std::string const& s) { auto it = values.find(s); return it == values.end() ? std::string() : it->second; };
+	EXPECT_EQ(EvaluateKconfig("A && B", value), std::optional<int>(1));
+	EXPECT_EQ(EvaluateKconfig("A && !C", value), std::optional<int>(2));
+	EXPECT_EQ(EvaluateKconfig("C || (B && A)", value), std::optional<int>(1));
+	EXPECT_EQ(EvaluateKconfig("HZ >= 100 && ARCH = \"x86\"", value), std::optional<int>(2));
+	EXPECT_EQ(EvaluateKconfig("C != n", value), std::optional<int>(0));
+	EXPECT_FALSE(EvaluateKconfig("A &&", value).has_value());
+}
+
+TEST(Syscalls, TableAndIoctls) {
+	auto entries = ParseSyscallTable(
+		"# comment\n"
+		"0\tcommon\tread\t\t\tsys_read\n"
+		"\n"
+		"13\t64\trt_sigaction\t\tsys_rt_sigaction\n"
+		"15\t64\trt_sigreturn\t\tsys_rt_sigreturn/ptregs\n"
+		"335\tcommon\treserved\n"
+		"512\tx32\trt_sigaction\t\tcompat_sys_rt_sigaction\tcompat_sys_x\n");
+	ASSERT_EQ(entries.size(), 5u);
+	EXPECT_EQ(entries[0].Number, 0u);
+	EXPECT_EQ(entries[0].Name, "read");
+	EXPECT_EQ(entries[0].Entry, "sys_read");
+	EXPECT_EQ(entries[0].Line, 1u);
+	EXPECT_EQ(entries[2].Entry, "sys_rt_sigreturn");
+	EXPECT_TRUE(entries[3].Entry.empty());
+	EXPECT_EQ(entries[4].Abi, "x32");
+	EXPECT_EQ(entries[4].Compat, "compat_sys_x");
+	EXPECT_EQ(SyscallTablePaths("x86").front(), "arch/x86/entry/syscalls/syscall_64.tbl");
+
+	auto ioctl = ParseIoctlDefine("#define KVM_GET_REGS              _IOR(KVMIO,  0x81, struct kvm_regs)");
+	ASSERT_TRUE(ioctl.has_value());
+	EXPECT_EQ(ioctl->Name, "KVM_GET_REGS");
+	EXPECT_EQ(ioctl->Direction, "read");
+	EXPECT_EQ(ioctl->Type, "KVMIO");
+	EXPECT_EQ(ioctl->Number, "0x81");
+	EXPECT_EQ(ioctl->Argument, "struct kvm_regs");
+	EXPECT_EQ(ParseIoctlDefine("# define FOO _IOWR('f', 2, int)")->Direction, "read/write");
+	EXPECT_EQ(ParseIoctlDefine("#define BAR _IO(0xAE, 0x01)")->Direction, "none");
+	EXPECT_EQ(ParseIoctlDefine("#define BAZ _IOW(X, sizeof(int), __u32)")->Number, "sizeof(int)");
+	EXPECT_FALSE(ParseIoctlDefine("#define QUX 5").has_value());
 }

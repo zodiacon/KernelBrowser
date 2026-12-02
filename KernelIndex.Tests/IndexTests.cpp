@@ -1,5 +1,6 @@
 #include "pch.h"
 #include <GitHistory.h>
+#include <git2.h>
 #include <SourceProvider.h>
 #include <SymbolDb.h>
 #include <Resolver.h>
@@ -62,6 +63,84 @@ TEST(History, RenameSource) {
 	EXPECT_EQ(PickRenameSource("drivers/b/bar.c", "same", "", removed, textOf), std::optional<size_t>(3));
 	// nothing like it: none
 	EXPECT_FALSE(PickRenameSource("drivers/b/bar.c", "new", "completely\ndifferent\n", removed, textOf).has_value());
+}
+
+namespace {
+	// a throwaway bare repository: each commit the files given (path -> text), tagged, on the one before
+	class TestRepository {
+	public:
+		TestRepository() {
+			git_libgit2_init();
+			m_Path = std::filesystem::temp_directory_path() / std::format("kb-history-test-{}", std::chrono::steady_clock::now().time_since_epoch().count());
+			Remove();
+			git_repository_init(&m_Repo, m_Path.string().c_str(), 1);
+			git_signature_new(&m_Signature, "test", "test@example.invalid", 1700000000, 0);
+		}
+		~TestRepository() {
+			git_signature_free(m_Signature);
+			git_commit_free(m_Last);
+			git_repository_free(m_Repo);
+			Remove();
+		}
+		void Commit(std::vector<std::pair<std::string, std::string>> const& files, char const* tag) {
+			git_index* index = nullptr;
+			ASSERT_EQ(git_index_new(&index), 0);
+			for (auto const& [path, text] : files) {
+				git_index_entry entry{};
+				entry.mode = GIT_FILEMODE_BLOB;
+				entry.path = path.c_str();
+				ASSERT_EQ(git_blob_create_from_buffer(&entry.id, m_Repo, text.data(), text.size()), 0);
+				ASSERT_EQ(git_index_add(index, &entry), 0);
+			}
+			git_oid treeId, commitId;
+			ASSERT_EQ(git_index_write_tree_to(&treeId, index, m_Repo), 0);
+			git_index_free(index);
+			git_tree* tree = nullptr;
+			git_tree_lookup(&tree, m_Repo, &treeId);
+			git_commit const* parents[] = { m_Last };
+			ASSERT_EQ(git_commit_create(&commitId, m_Repo, nullptr, m_Signature, m_Signature, nullptr, tag, tree, m_Last ? 1 : 0, parents), 0);
+			git_tree_free(tree);
+			git_commit_free(m_Last);
+			m_Last = nullptr;
+			git_commit_lookup(&m_Last, m_Repo, &commitId);
+			git_oid tagId;
+			ASSERT_EQ(git_tag_create_lightweight(&tagId, m_Repo, tag, reinterpret_cast<git_object const*>(m_Last), 0), 0);
+		}
+		std::string Path() const { return m_Path.string(); }
+	private:
+		void Remove() {
+			// git's objects are read-only
+			std::error_code ec;
+			if (!std::filesystem::exists(m_Path, ec))
+				return;
+			for (auto const& entry : std::filesystem::recursive_directory_iterator(m_Path, ec))
+				std::filesystem::permissions(entry.path(), std::filesystem::perms::owner_write, std::filesystem::perm_options::add, ec);
+			std::filesystem::remove_all(m_Path, ec);
+		}
+		std::filesystem::path m_Path;
+		git_repository* m_Repo{ nullptr };
+		git_signature* m_Signature{ nullptr };
+		git_commit* m_Last{ nullptr };
+	};
+}
+
+TEST(History, FollowsMoveAndRename) {
+	std::string body;
+	for (int i = 0; i < 30; i++)
+		body += std::format("static int line{} = {};\n", i, i);
+	TestRepository repo;
+	repo.Commit({ { "drivers/a/foo.c", body + "int old;\n" }, { "drivers/a/other.c", "int other;\n" } }, "v1.0");
+	repo.Commit({ { "drivers/b/bar.c", body + "int new;\n" }, { "drivers/a/other.c", "int other;\n" } }, "v1.1");
+	repo.Commit({ { "drivers/b/bar.c", body + "int newer;\n" }, { "drivers/a/other.c", "int other;\n" } }, "v1.2");
+	auto versions = GitFileVersions(repo.Path(), { "v1.2", "v1.1", "v1.0" }, "drivers/b/bar.c");
+	ASSERT_EQ(versions.Paths.size(), 3u);
+	EXPECT_EQ(versions.Paths[0], "drivers/b/bar.c");
+	EXPECT_EQ(versions.Paths[1], "drivers/b/bar.c");
+	EXPECT_EQ(versions.Paths[2], "drivers/a/foo.c");    // moved and renamed in v1.1
+	auto changes = FileChanges({ "v1.2", "v1.1", "v1.0" }, versions.Keys, versions.Paths, true);
+	ASSERT_EQ(changes.size(), 3u);
+	EXPECT_EQ(changes[1].Type, FileChange::Kind::Renamed);
+	EXPECT_EQ(changes[1].PreviousPath, "drivers/a/foo.c");
 }
 
 TEST(Language, FromPath) {

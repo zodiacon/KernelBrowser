@@ -91,6 +91,7 @@
     <ClCompile Include="StructLayout.cpp" />
     <ClCompile Include="SymbolDb.cpp" />
     <ClCompile Include="Symbols.cpp" />
+    <ClCompile Include="Syscalls.cpp" />
     <ClCompile Include="TextSearch.cpp" />
     <ClCompile Include="pch.cpp">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Create</PrecompiledHeader>
@@ -116,6 +117,7 @@
     <ClInclude Include="StructLayout.h" />
     <ClInclude Include="SymbolDb.h" />
     <ClInclude Include="Symbols.h" />
+    <ClInclude Include="Syscalls.h" />
     <ClInclude Include="TextSearch.h" />
     <ClInclude Include="pch.h" />
   </ItemGroup>

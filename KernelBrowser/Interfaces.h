@@ -33,6 +33,10 @@ struct IMainFrame {
 	virtual void OpenRelatedPath(CSourceView* view, std::string const& target) = 0;
 	// the hover's text: where the best definition is and what it looks like; "" for none
 	// the hover's text; callArguments: the word is called (word(...)), with these (a macro's expansion is added)
+	// sizeof(...), offsetof(type, member), offsetofend, sizeof_field: the number; localPrefix: a local's declaration
+	// before its name, when the argument is one (sizeof(p), sizeof(*p))
+	virtual std::string DescribeSize(CSourceView* view, std::string const& word, std::string const& arguments,
+		std::optional<std::string> const& localPrefix) = 0;
 	virtual std::string DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint,
 		std::optional<std::string> const& callArguments = {}) = 0;
 	virtual void CaretLineChanged(CSourceView* view, int line) = 0;

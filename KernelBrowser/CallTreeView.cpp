@@ -34,6 +34,11 @@ void CCallTreeView::Clear() {
 	m_Pending.clear();
 }
 
+void CCallTreeView::ShowMessage(PCWSTR text) {
+	Clear();
+	InsertMessage(TVI_ROOT, text);
+}
+
 HTREEITEM CCallTreeView::Insert(HTREEITEM parent, Node node, std::wstring const& text, bool expandable) {
 	m_Nodes.push_back(std::move(node));
 	auto item = m_Tree.InsertItem(TVIF_TEXT | TVIF_PARAM | TVIF_CHILDREN, text.c_str(), 0, 0, 0, 0,

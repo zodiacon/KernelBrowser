@@ -8,6 +8,7 @@
 #include <Indexer.h>
 #include <TextSearch.h>
 #include <KernelConfig.h>
+#include <Kconfig.h>
 #include <CTypes.h>
 #include <map>
 #include <unordered_set>
@@ -20,6 +21,8 @@
 #include "CallTreeView.h"
 #include "DiffPage.h"
 #include "HistoryView.h"
+#include "SyscallsPage.h"
+#include <Syscalls.h>
 #include "CloneDlg.h"
 #include "IndexesDlg.h"
 #include <GitHistory.h>
@@ -87,6 +90,8 @@ public:
 	// Go > Type Hierarchy: what a struct contains, the structs embedding it and those pointing to it
 	LRESULT OnTypeHierarchy(WORD, WORD, HWND, BOOL&);
 	void OpenRelatedPath(CSourceView* view, std::string const& target) override;
+	std::string DescribeSize(CSourceView* view, std::string const& word, std::string const& arguments,
+		std::optional<std::string> const& localPrefix) override;
 	std::string DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint,
 		std::optional<std::string> const& callArguments = {}) override;
 	void CaretLineChanged(CSourceView* view, int line) override;
@@ -101,7 +106,7 @@ public:
 	std::unordered_map<std::string, std::optional<ExportInfo>> m_ExportCache;   // version|name
 	std::string KconfigSummary(DefinitionLocation const& d);
 	// what selects or implies each Kconfig option (FOO: (selector, imply)), for the version read (m_SelectorsVersion)
-	using SelectorMap = std::unordered_map<std::string, std::vector<std::pair<std::string, bool>>>;
+	using SelectorMap = std::unordered_map<std::string, std::vector<KconfigSelect>>;     // by the option selected
 	struct SelectorsResult {
 		std::string Version;
 		SelectorMap Map;
@@ -198,6 +203,9 @@ public:
 		COMMAND_ID_HANDLER(ID_HISTORY_LINE_CHANGE, OnLineChange)
 		COMMAND_ID_HANDLER(ID_GO_TYPE_HIERARCHY, OnTypeHierarchy)
 		COMMAND_ID_HANDLER(ID_EDIT_COPY_LAYOUT, OnCopyLayout)
+		COMMAND_ID_HANDLER(ID_GO_SYSCALLS, OnSyscalls)
+		COMMAND_ID_HANDLER(ID_GO_SYSCALLS_TAB, OnSyscallsTab)
+		COMMAND_ID_HANDLER(ID_SEARCH_IOCTLS, OnIoctls)
 		COMMAND_ID_HANDLER(ID_INDEX_MANAGE, OnManageIndexes)
 		COMMAND_ID_HANDLER(ID_HISTORY_COMPARE_TREE, OnCompareTree)
 		COMMAND_ID_HANDLER(ID_GO_HEADER_SOURCE, OnHeaderSource)
@@ -390,7 +398,34 @@ private:
 	MemberResolver* Resolver();
 	std::string FormatLayout(StructLayout const& layout) const;
 	std::string LayoutAssumption() const;
+	DataModel LayoutModel() const;
 	LRESULT OnCopyLayout(WORD, WORD, HWND, BOOL&);
+	LRESULT OnSyscalls(WORD, WORD, HWND, BOOL&);
+	LRESULT OnSyscallsTab(WORD, WORD, HWND, BOOL&);
+	// the architecture's syscall table with each call's definition (the table's line when not found)
+	struct SyscallList {
+		struct Call {
+			SyscallEntry Entry;
+			std::string Path;
+			uint32_t Line{ 0 }, Column{ 0 };
+			bool Found{ false };
+		};
+		std::string Table;
+		std::vector<Call> Calls;
+		size_t Found{ 0 };
+		bool Indexed{ false };
+		std::wstring Status;
+	};
+	std::optional<SyscallList> LoadSyscalls();
+	// tabs of system calls (not files: ViewAt and DiffAt say null for them)
+	std::unordered_set<CSyscallsPage*> m_SyscallPages;
+	bool IsViewData(void* data) const {
+		return !m_DiffPages.contains(data) && !m_SyscallPages.contains(static_cast<CSyscallsPage*>(data));
+	}
+	// the call hierarchy of the function at the caret (or the one it's in); false if there's none
+	bool ShowCallHierarchyAtCaret(bool beep);
+	void OnBottomPageShown(int page);
+	LRESULT OnIoctls(WORD, WORD, HWND, BOOL&);
 	std::unique_ptr<MemberResolver> m_Resolver;
 	void SaveSession();
 	void RestoreSession();

@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "ResultsView.h"
+#include <SortHelper.h>
 #include "Utf8.h"
 
 HWND CResultsView::Create(HWND parent, HFONT font, ActivateHandler onActivate) {
@@ -10,6 +11,7 @@ HWND CResultsView::Create(HWND parent, HFONT font, ActivateHandler onActivate) {
 		LVS_SINGLESEL | LVS_SHOWSELALWAYS);
 	m_List.SetExtendedListViewStyle(LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP);
 	m_List.SetFont(font);
+	m_List.InsertColumn(ColumnNumber, L"Number", LVCFMT_LEFT, 0);
 	m_List.InsertColumn(ColumnKind, L"Kind", LVCFMT_LEFT, 0);
 	m_List.InsertColumn(ColumnFile, L"File", LVCFMT_LEFT, Scale(340));
 	m_List.InsertColumn(ColumnLine, L"Line", LVCFMT_RIGHT, Scale(60));
@@ -39,15 +41,85 @@ void CResultsView::Layout() {
 	m_List.SetWindowPos(nullptr, &rc, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
-void CResultsView::Begin(std::wstring title, Classifier classify) {
+void CResultsView::Begin(std::wstring title, Classifier classify, std::wstring numberHeader) {
 	m_Title = std::move(title);
 	m_Status = L"Searching...";
 	m_Classify = std::move(classify);
 	m_Rows.clear();
 	m_Generation++;
 	m_List.SetItemCount(0);
-	m_List.SetColumnWidth(ColumnKind, m_Classify ? Scale(90) : 0);
+	m_List.SetColumnWidth(ColumnKind, m_Classify || !numberHeader.empty() ? Scale(90) : 0);
+	if (!numberHeader.empty()) {
+		LVCOLUMNW column{ LVCF_TEXT };
+		column.pszText = numberHeader.data();
+		m_List.SetColumn(ColumnNumber, &column);
+	}
+	m_List.SetColumnWidth(ColumnNumber, numberHeader.empty() ? 0 : Scale(70));
+	m_SortColumn = -1;
+	ShowSortArrow();
 	Invalidate();
+}
+
+void CResultsView::SortRows() {
+	if (m_SortColumn < 0)
+		return;
+	// the selected hit stays selected
+	auto selected = m_List.GetSelectedIndex();
+	std::optional<SearchHit> keep;
+	if (selected >= 0 && selected < static_cast<int>(m_Rows.size()))
+		keep = m_Rows[selected].Hit;
+	// SortHelper's comparisons (strings without case, numbers as numbers); a stable sort, so rows that compare equal
+	// keep their order (by file and line, from Finish)
+	auto column = m_SortColumn;
+	auto ascending = m_SortAscending;
+	std::ranges::stable_sort(m_Rows, [column, ascending](Row const& a, Row const& b) {
+		switch (column) {
+			case ColumnNumber:
+				return SortHelper::Sort(a.Info.Number.value_or(INT64_MAX), b.Info.Number.value_or(INT64_MAX), ascending);
+			case ColumnKind:
+				return SortHelper::Sort(a.Info.Kind, b.Info.Kind, ascending);
+			case ColumnFile:
+				return SortHelper::Sort(a.Hit.Path, b.Hit.Path, ascending);
+			case ColumnLine:
+				return SortHelper::Sort(a.Hit.Line, b.Hit.Line, ascending);
+			case ColumnText:
+				return SortHelper::Sort(a.Hit.Text, b.Hit.Text, ascending);
+			default:
+				return false;
+		}
+		});
+	m_List.SetItemState(-1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+	if (keep) {
+		auto it = std::ranges::find_if(m_Rows, [&](Row const& r) {
+			return r.Hit.Path == keep->Path && r.Hit.Line == keep->Line && r.Hit.Column == keep->Column && r.Hit.Text == keep->Text; });
+		if (it != m_Rows.end()) {
+			auto index = static_cast<int>(it - m_Rows.begin());
+			m_List.SetItemState(index, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+			m_List.EnsureVisible(index, FALSE);
+		}
+	}
+	m_List.Invalidate();
+}
+
+void CResultsView::ShowSortArrow() {
+	auto header = m_List.GetHeader();
+	for (int i = 0; i < header.GetItemCount(); i++) {
+		HDITEMW item{ HDI_FORMAT };
+		header.GetItem(i, &item);
+		item.fmt &= ~(HDF_SORTUP | HDF_SORTDOWN);
+		if (i == m_SortColumn)
+			item.fmt |= m_SortAscending ? HDF_SORTUP : HDF_SORTDOWN;
+		header.SetItem(i, &item);
+	}
+}
+
+LRESULT CResultsView::OnColumnClick(int, LPNMHDR hdr, BOOL&) {
+	auto column = reinterpret_cast<NMLISTVIEW*>(hdr)->iSubItem;
+	m_SortAscending = column == m_SortColumn ? !m_SortAscending : true;
+	m_SortColumn = column;
+	SortRows();
+	ShowSortArrow();
+	return 0;
 }
 
 void CResultsView::Add(std::vector<SearchHit>&& hits) {
@@ -56,6 +128,14 @@ void CResultsView::Add(std::vector<SearchHit>&& hits) {
 		auto rowClass = m_Classify ? m_Classify(hit) : Class{};
 		m_Rows.push_back({ std::move(hit), std::move(rowClass) });
 	}
+	m_List.SetItemCountEx(static_cast<int>(m_Rows.size()), LVSICF_NOSCROLL | LVSICF_NOINVALIDATEALL);
+	m_Generation++;
+}
+
+void CResultsView::Add(std::vector<std::pair<SearchHit, Class>>&& rows) {
+	m_Rows.reserve(m_Rows.size() + rows.size());
+	for (auto& [hit, rowClass] : rows)
+		m_Rows.push_back({ std::move(hit), std::move(rowClass) });
 	m_List.SetItemCountEx(static_cast<int>(m_Rows.size()), LVSICF_NOSCROLL | LVSICF_NOINVALIDATEALL);
 	m_Generation++;
 }
@@ -79,6 +159,7 @@ void CResultsView::Finish() {
 	m_List.SetItemCountEx(static_cast<int>(m_Rows.size()), LVSICF_NOSCROLL);
 	// nothing selected: F8 then goes to the first
 	m_List.SetItemState(-1, 0, LVIS_SELECTED | LVIS_FOCUSED);
+	SortRows();     // a header clicked while it ran
 	m_List.Invalidate();
 	if (!m_Rows.empty())
 		m_List.EnsureVisible(0, FALSE);
@@ -122,6 +203,9 @@ LRESULT CResultsView::OnGetDispInfo(int, LPNMHDR hdr, BOOL&) {
 		return 0;
 	auto const& row = m_Rows[item.iItem];
 	switch (item.iSubItem) {
+		case ColumnNumber:
+			m_Buffer = row.Info.Number ? std::to_wstring(*row.Info.Number) : std::wstring();
+			break;
 		case ColumnKind:
 			m_Buffer = row.Info.Kind;
 			break;

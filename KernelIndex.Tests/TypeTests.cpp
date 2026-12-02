@@ -330,3 +330,33 @@ TEST(Layout, Struct) {
 	EXPECT_EQ(unknown.Unknown, "struct mystery");
 	EXPECT_EQ(unknown.Fields.size(), 1u);
 }
+
+TEST(Layout, DataModels) {
+	std::string_view body = "\tchar c;\n\tlong l;\n\tvoid *p;\n\tu64 x;\n\tsize_t n;\n";
+	LayoutOracle lp64;
+	auto big = LayOut(body, false, lp64);
+	EXPECT_EQ(big.Size, 40u);
+	LayoutOracle arm;
+	arm.Model = { 4, 4, 8, "arm" };
+	auto small = LayOut(body, false, arm);
+	// c 0, l 4, p 8, x 16 (8-aligned), n 24; 28 rounded to 8
+	EXPECT_EQ(small.Fields[3].Offset, 8u);
+	EXPECT_EQ(small.Size, 32u);
+	LayoutOracle i386;
+	i386.Model = { 4, 4, 4, "i386" };
+	auto x86 = LayOut(body, false, i386);
+	EXPECT_EQ(x86.Size, 24u);        // u64 4-aligned: x at 12
+	EXPECT_EQ(BuiltinSize("unsigned long", i386.Model)->Size, 4u);
+}
+
+TEST(Layout, UnnamedBitfields) {
+	LayoutOracle none;
+	// a:1 in the first unit; :0 closes it, so b starts a new one; :3 takes bits of b's unit
+	auto layout = LayOut("\tunsigned a:1;\n\tunsigned :0;\n\tunsigned b:1;\n\tunsigned :3;\n\tunsigned c:2;\n", false, none);
+	ASSERT_TRUE(layout.Complete);
+	EXPECT_EQ(layout.Fields[1].Name, "b");
+	EXPECT_EQ(layout.Fields[1].Offset, 4u);
+	EXPECT_EQ(layout.Fields.back().Name, "c");
+	EXPECT_EQ(layout.Fields.back().Offset, 4u);
+	EXPECT_EQ(layout.Size, 8u);
+}
