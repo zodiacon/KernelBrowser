@@ -89,6 +89,9 @@
     <Image Include="res\Clone.ico">
       <Filter>Icons</Filter>
     </Image>
+    <Image Include="res\header-source.ico">
+      <Filter>Icons</Filter>
+    </Image>
     <Image Include="res\help.ico">
       <Filter>Icons</Filter>
     </Image>

@@ -140,6 +140,7 @@
     <Image Include="res\file_text.ico" />
     <Image Include="res\file_xml.ico" />
     <Image Include="res\goto.ico" />
+    <Image Include="res\header-source.ico" />
     <Image Include="res\help.ico" />
     <Image Include="res\history.ico" />
     <Image Include="res\reference.ico" />

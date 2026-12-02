@@ -22,6 +22,7 @@
 #define IDI_FILE_HELP                   216
 #define IDI_HISTORY                     217
 #define IDI_CLONE                       218
+#define IDI_HEADER_SOURCE               219
 #define IDD_CLONE                       102
 #define IDD_INDEXES                     103
 
@@ -109,7 +110,7 @@
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        219
+#define _APS_NEXT_RESOURCE_VALUE        220
 #define _APS_NEXT_COMMAND_VALUE         32839
 #define _APS_NEXT_CONTROL_VALUE         1019
 #define _APS_NEXT_SYMED_VALUE           101

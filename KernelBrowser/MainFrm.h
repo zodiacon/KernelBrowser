@@ -226,6 +226,7 @@ private:
 		{ ID_GO_FORWARD, IDI_FORWARD },
 		{ 0 },
 		{ ID_SEARCH_IN_FILES, IDI_FIND },
+		{ ID_GO_HEADER_SOURCE, IDI_HEADER_SOURCE },
 	};
 
 	struct Location {

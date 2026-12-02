@@ -32,6 +32,7 @@ IDI_OPEN                ICON                    "res\\Open.ico"
 IDI_FILE_HELP           ICON                    "res\\help.ico"
 IDI_HISTORY             ICON                    "res\\history.ico"
 IDI_CLONE               ICON                    "res\\Clone.ico"
+IDI_HEADER_SOURCE       ICON                    "res\\header-source.ico"
 
 /////////////////////////////////////////////////////////////////////////////
 // Menu
@@ -302,4 +303,5 @@ BEGIN
     ID_GO_FORWARD           "Go forward\nForward (Alt+Right)"
     ID_SEARCH_FIND            "Find in this file\nFind (Ctrl+F)"
     ID_SEARCH_IN_FILES      "Search the files of this version\nFind in Files (Ctrl+Shift+F)"
+    ID_GO_HEADER_SOURCE     "Switch between a source file and its header\nHeader/Source File (Alt+O)"
 END
