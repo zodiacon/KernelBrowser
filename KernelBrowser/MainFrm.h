@@ -8,11 +8,15 @@
 #include <Indexer.h>
 #include <TextSearch.h>
 #include <KernelConfig.h>
+#include <CTypes.h>
+#include <map>
 #include <CommandPalette.h>
 #include "Interfaces.h"
 #include "FileTree.h"
 #include "ResultsView.h"
 #include "OutlineView.h"
+#include "BottomPane.h"
+#include "CallTreeView.h"
 #include "ToolPanel.h"
 #include "resource.h"
 
@@ -23,7 +27,8 @@ class CMainFrame :
 	public CAutoUpdateUI<CMainFrame>,
 	public CMessageFilter,
 	public CIdleHandler,
-	public IMainFrame {
+	public IMainFrame,
+	public CCallTreeView::IHost {
 public:
 	DECLARE_FRAME_WND_CLASS(nullptr, IDR_MAINFRAME)
 
@@ -49,6 +54,12 @@ public:
 	std::string DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint) override;
 	void CaretLineChanged(CSourceView* view, int line) override;
 	void NavigateTo(std::string const& path, int line, int column, int length) override;
+	std::optional<DefinitionLocation> ResolveMember(CSourceView* view, MemberAccess const& access) override;
+	std::string DescribeDefinition(DefinitionLocation const& definition, size_t others) override;
+
+	// CCallTreeView::IHost (NavigateTo is IMainFrame's)
+	void RequestCallers(UINT_PTR request, std::string const& name) override;
+	std::vector<CCallTreeView::Node> FindCallees(CCallTreeView::Node const& node) override;
 
 	BEGIN_MSG_MAP(CMainFrame)
 		MESSAGE_HANDLER(WM_CREATE, OnCreate)
@@ -60,6 +71,7 @@ public:
 		MESSAGE_HANDLER(WM_SEARCH_HITS, OnSearchHits)
 		MESSAGE_HANDLER(WM_SEARCH_PROGRESS, OnSearchProgress)
 		MESSAGE_HANDLER(WM_SEARCH_DONE, OnSearchDone)
+		MESSAGE_HANDLER(WM_CALLERS_DONE, OnCallersDone)
 		MESSAGE_HANDLER(WM_TIMER, OnTimer)
 		NOTIFY_HANDLER(IDC_PALETTE, CMDPN_EXECUTE, OnPaletteExecute)
 		NOTIFY_HANDLER(IDC_PALETTE, CMDPN_QUERY, OnPaletteQuery)
@@ -84,6 +96,7 @@ public:
 		COMMAND_ID_HANDLER(ID_VIEW_RESULTS, OnViewResults)
 		COMMAND_ID_HANDLER(ID_VIEW_OUTLINE, OnViewOutline)
 		COMMAND_ID_HANDLER(ID_GO_QUICK_INFO, OnQuickInfo)
+		COMMAND_ID_HANDLER(ID_GO_CALL_HIERARCHY, OnCallHierarchy)
 		COMMAND_ID_HANDLER(ID_VIEW_LOAD_CONFIG, OnLoadConfig)
 		COMMAND_ID_HANDLER(ID_VIEW_CLEAR_CONFIG, OnClearConfig)
 		COMMAND_ID_HANDLER(ID_SEARCH_FIND, OnFind)
@@ -113,6 +126,7 @@ private:
 	static constexpr UINT WM_SEARCH_HITS = WM_APP + 11;       // lParam: std::vector<SearchHit>*
 	static constexpr UINT WM_SEARCH_PROGRESS = WM_APP + 12;   // lParam: per mille done
 	static constexpr UINT WM_SEARCH_DONE = WM_APP + 13;       // lParam: SearchStats*
+	static constexpr UINT WM_CALLERS_DONE = WM_APP + 14;      // wParam: the request, lParam: std::vector<CallerInfo>*
 	static constexpr UINT_PTR TimerSymbolSearch = 1;
 
 	static constexpr int ToolBarImageSize = 20;   // at 96 DPI
@@ -152,6 +166,9 @@ private:
 	LRESULT OnShowPalette(WORD, WORD, HWND, BOOL&);
 	LRESULT OnViewOutline(WORD, WORD, HWND, BOOL&);
 	LRESULT OnQuickInfo(WORD, WORD, HWND, BOOL&);
+	LRESULT OnCallHierarchy(WORD, WORD, HWND, BOOL&);
+	LRESULT OnCallersDone(UINT, WPARAM, LPARAM, BOOL&);
+	void StopCallers();
 	LRESULT OnLoadConfig(WORD, WORD, HWND, BOOL&);
 	LRESULT OnClearConfig(WORD, WORD, HWND, BOOL&);
 	LRESULT OnFind(WORD, WORD, HWND, BOOL&);
@@ -162,6 +179,13 @@ private:
 	bool LoadConfig(std::wstring const& path);
 	void ApplyConfig(CSourceView* view) const;
 	// the open tabs and their positions, saved for the next run / reopened
+	// the version's files, read through a small cache, and the helpers for following p->member
+	std::string const* FileText(std::string const& path);
+	std::vector<std::string_view> FileLines(std::string const& path);
+	std::string TextBeforeName(DefinitionLocation const& d);
+	std::vector<DefinitionLocation> TypeContainers(TypeName const& type, int depth);
+	std::optional<DefinitionLocation> FindMemberIn(std::vector<DefinitionLocation> const& containers, std::string const& member);
+	std::optional<TypeName> RootType(CSourceView* view, MemberAccess const& access);
 	void SaveSession();
 	void RestoreSession();
 	LRESULT OnTreeItemExpanding(int, LPNMHDR, BOOL&);
@@ -261,10 +285,13 @@ private:
 	std::optional<KernelConfig> m_Config;
 	std::wstring m_SessionLocation, m_Session;   // the tabs last open (path\tline\tfirst visible, one per line)
 	int m_SessionActive{ -1 };
-	std::string m_DescribeKey, m_DescribeText;   // the last file the hover read (version|path), and its text
+	std::deque<std::pair<std::string, std::string>> m_FileCache;   // version|path, text
 	CCustomHorSplitterWindow m_EditorSplitter;
 	CNativeCustomTabView m_Tabs;
+	CBottomPane m_BottomPane;
 	CResultsView m_Results;
+	CCallTreeView m_CallTree;
+	std::map<UINT_PTR, std::jthread> m_CallerJobs;
 	CToolPanel m_ToolPanel;
 	CToolBarCtrl m_ToolBar;
 	std::vector<HBITMAP> m_MenuBitmaps;

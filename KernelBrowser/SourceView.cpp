@@ -537,6 +537,88 @@ std::optional<Sci_Position> CSourceView::FindLocalDeclaration(Sci_Position wordS
 	return found;
 }
 
+std::optional<std::string> CSourceView::LocalDeclarationPrefix(Sci_Position wordStart, std::string const& word) const {
+	auto declaration = FindLocalDeclaration(wordStart, word);
+	if (!declaration)
+		return std::nullopt;
+	// back to the start of the declaration: the previous ; { } ( or , (blanked: comments and strings don't count)
+	auto from = std::max<Sci_Position>(0, *declaration - 400);
+	auto text = BlankCommentsAndStrings(TextRange(from, *declaration));
+	auto start = text.find_last_of(";{}(,");
+	return text.substr(start == std::string::npos ? 0 : start + 1);
+}
+
+std::optional<MemberAccess> CSourceView::MemberAccessAt(Sci_Position memberStart) const {
+	auto charAt = [&](Sci_Position p) { return p < 0 ? '\0' : static_cast<char>(Sci(SCI_GETCHARAT, p)); };
+	auto skipSpace = [&](Sci_Position p) {
+		while (p >= 0 && (charAt(p) == ' ' || charAt(p) == '\t' || charAt(p) == '\r' || charAt(p) == '\n'))
+			p--;
+		return p;
+	};
+	// back to the matching opening bracket
+	auto matching = [&](Sci_Position p, char close, char open) {
+		int depth = 0;
+		for (auto limit = std::max<Sci_Position>(0, p - 2000); p >= limit; p--) {
+			if (charAt(p) == close)
+				depth++;
+			else if (charAt(p) == open && --depth == 0)
+				return p;
+		}
+		return Sci_Position(-1);
+	};
+	auto end = Sci(SCI_WORDENDPOSITION, memberStart, 1);
+	std::vector<std::string> names{ TextRange(memberStart, end) };
+	auto position = memberStart;
+	MemberAccess access;
+	for (int guard = 0; guard < 16; guard++) {
+		auto p = skipSpace(position - 1);
+		// the operator before the name: . or ->; none: the name is the root
+		if (charAt(p) == '.')
+			p--;
+		else if (charAt(p) == '>' && charAt(p - 1) == '-')
+			p -= 2;
+		else
+			break;
+		p = skipSpace(p);
+		// a[i]->x: the index doesn't change the type's name
+		while (charAt(p) == ']') {
+			p = matching(p, ']', '[');
+			if (p < 0)
+				return std::nullopt;
+			p = skipSpace(p - 1);
+		}
+		if (charAt(p) == ')') {
+			// f(x)->y: what the function returns; ((struct foo *)p)->y and the like: not read
+			auto open = matching(p, ')', '(');
+			if (open < 0)
+				return std::nullopt;
+			auto nameEnd = skipSpace(open - 1) + 1;
+			auto nameStart = Sci(SCI_WORDSTARTPOSITION, nameEnd, 1);
+			if (nameStart == nameEnd)
+				return std::nullopt;
+			access.Root = TextRange(nameStart, nameEnd);
+			access.RootIsCall = true;
+			access.RootPosition = nameStart;
+			std::ranges::reverse(names);
+			access.Members = std::move(names);
+			return access;
+		}
+		if (!IsIdentChar(charAt(p)))
+			return std::nullopt;
+		auto nameStart = Sci(SCI_WORDSTARTPOSITION, p, 1);
+		names.push_back(TextRange(nameStart, p + 1));
+		position = nameStart;
+	}
+	if (names.size() < 2)
+		return std::nullopt;
+	access.Root = names.back();
+	access.RootPosition = position;
+	names.pop_back();
+	std::ranges::reverse(names);
+	access.Members = std::move(names);
+	return access;
+}
+
 void CSourceView::SetConfig(KernelConfig const* config) {
 	Sci(SCI_SETINDICATORCURRENT, IndicatorInactive);
 	Sci(SCI_INDICATORCLEARRANGE, 0, Sci(SCI_GETLENGTH));
@@ -670,6 +752,16 @@ void CSourceView::FollowLink(Link link) {
 			break;
 		case LinkKind::Identifier:
 			// a parameter or local of this function first: the index only knows file-scope names
+			if (link.Target.empty() && IsCLike() && HintBefore(link.Start) == LookupHint::Member) {
+				// p->member: the member of p's struct, when its type can be followed
+				if (auto access = MemberAccessAt(link.Start)) {
+					if (auto member = Frame()->ResolveMember(this, *access)) {
+						Frame()->NavigateTo(member->Path, static_cast<int>(member->Line), static_cast<int>(member->Column),
+							static_cast<int>(member->Name.size()));
+						break;
+					}
+				}
+			}
 			if (link.Target.empty()) {
 				if (auto local = FindLocalDeclaration(link.Start, text)) {
 					auto line = Sci(SCI_LINEFROMPOSITION, *local);
@@ -812,6 +904,18 @@ bool CSourceView::ShowSymbolTip(Sci_Position pos) {
 	if (IsCLike()) {
 		if (!IsLinkableStyle(static_cast<int>(Sci(SCI_GETSTYLEAT, pos))))
 			return false;
+		// p->member: the member of p's struct
+		if (HintBefore(start) == LookupHint::Member) {
+			if (auto access = MemberAccessAt(start)) {
+				if (auto member = Frame()->ResolveMember(this, *access)) {
+					auto tip = Frame()->DescribeDefinition(*member, 0);
+					if (!tip.empty()) {
+						Sci(SCI_CALLTIPSHOW, start, reinterpret_cast<sptr_t>(tip.c_str()));
+						return true;
+					}
+				}
+			}
+		}
 		// a parameter or local: its declaration
 		if (auto local = FindLocalDeclaration(start, word)) {
 			auto line = Sci(SCI_LINEFROMPOSITION, *local);

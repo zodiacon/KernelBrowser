@@ -6,6 +6,14 @@
 
 class CSourceView;
 
+// p->a.b at b: where the expression starts and the members after it
+struct MemberAccess {
+	std::string Root;                   // a variable, or a function's name when RootIsCall (its result)
+	intptr_t RootPosition{ -1 };        // in the view
+	bool RootIsCall{ false };
+	std::vector<std::string> Members;   // a, b: the last one is looked up
+};
+
 // posted by the indexing thread
 const UINT WM_INDEX_PROGRESS = WM_APP + 1;     // wParam: done, lParam: total
 const UINT WM_INDEX_DONE = WM_APP + 2;         // lParam: IndexStats* (the frame deletes it)
@@ -25,6 +33,10 @@ struct IMainFrame {
 	virtual void CaretLineChanged(CSourceView* view, int line) = 0;
 	// opens the file (if it isn't) and selects there, with a history entry
 	virtual void NavigateTo(std::string const& path, int line, int column, int length) = 0;
+	// the member p->a.b names (through the types of p and a); nullopt if a type along the way isn't known
+	virtual std::optional<DefinitionLocation> ResolveMember(CSourceView* view, struct MemberAccess const& access) = 0;
+	// the hover's text for a definition already chosen
+	virtual std::string DescribeDefinition(DefinitionLocation const& definition, size_t others) = 0;
 	virtual void SetStatusText(int pane, PCWSTR text) = 0;
 };
 

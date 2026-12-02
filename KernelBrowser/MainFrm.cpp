@@ -118,6 +118,7 @@ BOOL CMainFrame::OnIdle() {
 	UISetCheck(ID_VIEW_STATUS_BAR, ::IsWindowVisible(m_hWndStatusBar));
 	UIEnable(ID_SEARCH_FIND, view != nullptr);
 	UIEnable(ID_GO_QUICK_INFO, view != nullptr);
+	UIEnable(ID_GO_CALL_HIERARCHY, view != nullptr);
 	UIEnable(ID_SEARCH_FIND_NEXT, view != nullptr);
 	UIEnable(ID_SEARCH_FIND_PREV, view != nullptr);
 	UIEnable(ID_VIEW_CLEAR_CONFIG, m_Config.has_value());
@@ -180,10 +181,15 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 	m_EditorSplitter.SetSplitterExtendedStyle(SPLIT_BOTTOMALIGNED);   // the results keep their height
 	m_Tabs.Create(m_EditorSplitter, rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
 	CreateTabImages();
-	m_Results.Create(m_EditorSplitter, m_UIFont, [this](SearchHit const& hit) {
+	// under the editors: the search results and the call hierarchy, as tabs
+	m_BottomPane.Create(m_EditorSplitter, m_UIFont);
+	m_Results.Create(m_BottomPane, m_UIFont, [this](SearchHit const& hit) {
 		NavigateTo(hit.Path, static_cast<int>(hit.Line), static_cast<int>(hit.Column), static_cast<int>(hit.Length));
 		});
-	m_EditorSplitter.SetSplitterPanes(m_Tabs, m_Results);
+	m_CallTree.Create(m_BottomPane, m_UIFont, this);
+	m_BottomPane.AddPage(m_Results, L"Results");
+	m_BottomPane.AddPage(m_CallTree, L"Call Hierarchy");
+	m_EditorSplitter.SetSplitterPanes(m_Tabs, m_BottomPane);
 	m_EditorSplitter.SetSinglePaneMode(SPLIT_PANE_TOP);
 	m_Splitter.SetSplitterPanes(m_LeftSplitter, m_EditorSplitter);
 	UpdateLayout();
@@ -210,6 +216,7 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 LRESULT CMainFrame::OnDestroy(UINT, WPARAM, LPARAM, BOOL& bHandled) {
 	StopIndexing();
 	StopSearch();
+	StopCallers();
 	SaveSession();
 	for (auto bitmap : m_MenuBitmaps)
 		::DeleteObject(bitmap);
@@ -308,6 +315,8 @@ bool CMainFrame::OpenSourceLocation(std::wstring const& path, std::string const&
 
 	StopIndexing();
 	StopSearch();
+	StopCallers();
+	m_CallTree.Clear();
 	m_HaveAllFiles = false;
 	m_Tabs.RemoveAllPages();
 	m_Back.clear();
@@ -367,6 +376,8 @@ bool CMainFrame::SwitchVersion(std::string const& version) {
 	}
 	StopIndexing();
 	StopSearch();
+	StopCallers();
+	m_CallTree.Clear();
 	m_HaveAllFiles = false;
 	m_LastVersion = version;
 	m_FileTree.Load(m_Source.get());
@@ -867,19 +878,33 @@ std::string CMainFrame::DescribeSymbol(CSourceView* view, std::string const& wor
 	auto ranked = RankDefinitions(m_Db.FindDefinitions(m_Source->Version(), word), context);
 	if (ranked.empty())
 		return {};
-	auto const& d = ranked.front().Location;
+	return DescribeDefinition(ranked.front().Location, ranked.size() - 1);
+}
 
-	// the file's lines (the last one read is kept: hovering around one place reads it once)
-	auto key = m_Source->Version() + "|" + d.Path;
-	if (key != m_DescribeKey) {
-		auto text = m_Source->ReadFile(d.Path);
-		if (!text)
-			return {};
-		m_DescribeKey = key;
-		m_DescribeText = std::move(*text);
+std::string const* CMainFrame::FileText(std::string const& path) {
+	// the last few files read (hovering and following members around one place read them once)
+	if (!m_Source)
+		return nullptr;
+	auto key = m_Source->Version() + "|" + path;
+	for (auto& [k, text] : m_FileCache) {
+		if (k == key)
+			return &text;
 	}
+	auto text = m_Source->ReadFile(path);
+	if (!text)
+		return nullptr;
+	if (m_FileCache.size() >= 8)
+		m_FileCache.pop_front();
+	m_FileCache.emplace_back(key, std::move(*text));
+	return &m_FileCache.back().second;
+}
+
+std::vector<std::string_view> CMainFrame::FileLines(std::string const& path) {
 	std::vector<std::string_view> lines;
-	std::string_view all = m_DescribeText;
+	auto text = FileText(path);
+	if (!text)
+		return lines;
+	std::string_view all = *text;
 	for (size_t start = 0; start <= all.size();) {
 		auto end = all.find('\n', start);
 		lines.push_back(all.substr(start, end == std::string_view::npos ? std::string_view::npos : end - start));
@@ -887,6 +912,11 @@ std::string CMainFrame::DescribeSymbol(CSourceView* view, std::string const& wor
 			break;
 		start = end + 1;
 	}
+	return lines;
+}
+
+std::string CMainFrame::DescribeDefinition(DefinitionLocation const& d, size_t others) {
+	auto lines = FileLines(d.Path);
 	if (d.Line >= lines.size())
 		return {};
 	auto trim = [](std::string_view s) {
@@ -898,8 +928,8 @@ std::string CMainFrame::DescribeSymbol(CSourceView* view, std::string const& wor
 	std::string out = std::format("{} {}:{}", SymbolKindName(d.Kind), d.Path, d.Line + 1);
 	if (!d.Scope.empty())
 		out += std::format(" (in {})", d.Scope);
-	if (ranked.size() > 1)
-		out += std::format("  +{} more", ranked.size() - 1);
+	if (others > 0)
+		out += std::format("  +{} more", others);
 	out += "\n\n";
 
 	// the kernel-doc comment above it (/** ... */), up to 14 lines
@@ -952,6 +982,239 @@ std::string CMainFrame::DescribeSymbol(CSourceView* view, std::string const& wor
 	while (!out.empty() && out.back() == '\n')
 		out.pop_back();
 	return out;
+}
+
+//
+// Members: p->a.b through the types of p and a
+//
+
+std::string CMainFrame::TextBeforeName(DefinitionLocation const& d) {
+	// the type in front of a variable, member or function's name; the line above when the name starts its line
+	auto lines = FileLines(d.Path);
+	if (d.Line >= lines.size())
+		return {};
+	auto line = lines[d.Line];
+	auto before = std::string(line.substr(0, std::min<size_t>(d.Column, line.size())));
+	if (before.find_first_not_of(" \t\r") == std::string::npos && d.Line > 0)
+		before = std::string(lines[d.Line - 1]) + " ";
+	return before;
+}
+
+std::vector<DefinitionLocation> CMainFrame::TypeContainers(TypeName const& type, int depth) {
+	// the struct or union definitions (or an anonymous struct's typedef) whose lines hold the type's members
+	std::vector<DefinitionLocation> containers;
+	if (depth > 4 || !m_Source || !m_Db.IsOpen())
+		return containers;
+	auto defs = m_Db.FindDefinitions(m_Source->Version(), type.Name);
+	LookupContext context{ type.Name, {}, type.Tag ? LookupHint::Tag : LookupHint::None, m_PreferredArch };
+	for (auto const& ranked : RankDefinitions(std::move(defs), context)) {
+		auto const& d = ranked.Location;
+		if (d.Kind == SymbolKind::Struct || d.Kind == SymbolKind::Union) {
+			containers.push_back(d);
+			continue;
+		}
+		if (type.Tag || d.Kind != SymbolKind::Typedef)
+			continue;
+		// a typedef: what it names, from its "typedef" line (above the alias when the struct is spelled out)
+		auto lines = FileLines(d.Path);
+		if (d.Line >= lines.size())
+			continue;
+		auto start = d.Line;
+		while (start > 0 && d.Line - start < 400 && lines[start].find("typedef") == std::string_view::npos)
+			start--;
+		auto target = TypedefTarget(lines[start]);
+		if (!target) {
+			// typedef struct { ... } name: the members are between the two
+			auto anonymous = d;
+			anonymous.Line = start;
+			anonymous.EndLine = d.Line;
+			containers.push_back(anonymous);
+		}
+		else if (target->Name != type.Name) {
+			std::ranges::move(TypeContainers(*target, depth + 1), std::back_inserter(containers));
+		}
+	}
+	return containers;
+}
+
+std::optional<DefinitionLocation> CMainFrame::FindMemberIn(std::vector<DefinitionLocation> const& containers, std::string const& member) {
+	if (containers.empty())
+		return std::nullopt;
+	auto defs = m_Db.FindDefinitions(m_Source->Version(), member);
+	for (auto const& container : containers) {
+		for (auto const& d : defs) {
+			if (d.Kind == SymbolKind::Member && d.Path == container.Path && d.Line >= container.Line && d.Line <= container.EndLine)
+				return d;
+		}
+	}
+	return std::nullopt;
+}
+
+std::optional<TypeName> CMainFrame::RootType(CSourceView* view, MemberAccess const& access) {
+	if (access.RootIsCall || access.Root != "current") {
+		if (!access.RootIsCall) {
+			// a parameter or local
+			if (auto prefix = view->LocalDeclarationPrefix(access.RootPosition, access.Root))
+				return TypeFromDeclaration(*prefix);
+		}
+		// a global, or what a function returns
+		LookupContext context{ access.Root, view->Path(), LookupHint::None, m_PreferredArch };
+		for (auto const& ranked : RankDefinitions(m_Db.FindDefinitions(m_Source->Version(), access.Root), context)) {
+			auto const& d = ranked.Location;
+			bool fits = access.RootIsCall ? (d.Kind == SymbolKind::Function || d.Kind == SymbolKind::Declaration)
+				: (d.Kind == SymbolKind::Variable || d.Kind == SymbolKind::Declaration);
+			if (fits) {
+				if (auto type = TypeFromDeclaration(TextBeforeName(d)))
+					return type;
+			}
+		}
+		return std::nullopt;
+	}
+	return TypeName{ "task_struct", true };     // current: the kernel's get_current()
+}
+
+std::optional<DefinitionLocation> CMainFrame::ResolveMember(CSourceView* view, MemberAccess const& access) {
+	if (!m_Source || !m_Db.IsOpen() || !view || access.Members.empty())
+		return std::nullopt;
+	auto type = RootType(view, access);
+	for (size_t i = 0; type && i + 1 < access.Members.size(); i++) {
+		auto member = FindMemberIn(TypeContainers(*type, 0), access.Members[i]);
+		if (!member)
+			return std::nullopt;
+		type = TypeFromDeclaration(TextBeforeName(*member));
+	}
+	if (!type)
+		return std::nullopt;
+	return FindMemberIn(TypeContainers(*type, 0), access.Members.back());
+}
+
+//
+// Call hierarchy
+//
+
+LRESULT CMainFrame::OnCallHierarchy(WORD, WORD, HWND, BOOL&) {
+	auto view = ActiveView();
+	if (!view || !m_Source || !m_Db.IsOpen())
+		return 0;
+	auto [word, hint] = view->WordAtCaret();
+	LookupContext context{ word, view->Path(), LookupHint::None, m_PreferredArch };
+	auto ranked = RankDefinitions(m_Db.FindDefinitions(m_Source->Version(), word), context);
+	// the function (or a function-like macro, or at least its prototype)
+	auto it = std::ranges::find_if(ranked, [](auto const& r) { return r.Location.Kind == SymbolKind::Function; });
+	if (it == ranked.end())
+		it = std::ranges::find_if(ranked, [](auto const& r) { return r.Location.Kind == SymbolKind::Macro || r.Location.Kind == SymbolKind::Declaration; });
+	if (it == ranked.end()) {
+		::MessageBeep(MB_ICONWARNING);
+		SetStatusText(StatusMessage, std::format(L"No function {} in the index", ToWide(word)).c_str());
+		return 0;
+	}
+	StopCallers();
+	auto const& d = it->Location;
+	CCallTreeView::Node root{ d.Name, d.Kind, d.Path, d.Line, d.Column };
+	ShowResults(true);
+	m_BottomPane.ShowPage(1);
+	m_CallTree.ShowRoot(std::move(root));
+	return 0;
+}
+
+void CMainFrame::RequestCallers(UINT_PTR request, std::string const& name) {
+	if (!m_Source)
+		return;
+	auto const& version = m_Source->Version();
+	std::vector<SourceFile> files;
+	if (m_Db.IsOpen() && m_Db.IsVersionIndexed(version)) {
+		files = m_Db.FindReferenceFiles(version, name);
+	}
+	else {
+		for (auto const& file : AllFiles())
+			if (LanguageFromPath(file.Path) == SourceLanguage::C)
+				files.push_back(file);
+	}
+	auto threads = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
+	std::vector<std::unique_ptr<IContentReader>> readers;
+	for (unsigned i = 0; i < threads; i++)
+		readers.push_back(m_Source->CreateReader());
+	m_CallerJobs[request] = std::jthread([hWnd = m_hWnd, request, name, readers = std::move(readers), files = std::move(files)](std::stop_token stop) mutable {
+		::SetThreadDescription(::GetCurrentThread(), L"Callers");
+		auto callers = FindCallers(std::move(readers), files, name, stop);
+		if (!stop.stop_requested())
+			::PostMessage(hWnd, WM_CALLERS_DONE, request, reinterpret_cast<LPARAM>(new std::vector<CallerInfo>(std::move(callers))));
+		});
+}
+
+LRESULT CMainFrame::OnCallersDone(UINT, WPARAM request, LPARAM lParam, BOOL&) {
+	std::unique_ptr<std::vector<CallerInfo>> callers(reinterpret_cast<std::vector<CallerInfo>*>(lParam));
+	if (auto it = m_CallerJobs.find(request); it != m_CallerJobs.end()) {
+		it->second.join();
+		m_CallerJobs.erase(it);
+	}
+	// the kernel proper first, then the chosen architecture, the other ones, and tools/ and the like last
+	auto archPrefix = "arch/" + m_PreferredArch + "/";
+	auto group = [&](std::string const& path) {
+		if (path.starts_with("tools/") || path.starts_with("samples/") || path.starts_with("scripts/"))
+			return 3;
+		if (path.starts_with("arch/"))
+			return path.starts_with(archPrefix) ? 1 : 2;
+		return 0;
+	};
+	std::ranges::stable_sort(*callers, {}, [&](CallerInfo const& c) { return group(c.Path); });
+	m_CallTree.AddCallers(request, *callers);
+	return 0;
+}
+
+void CMainFrame::StopCallers() {
+	for (auto& [request, job] : m_CallerJobs)
+		job.request_stop();
+	m_CallerJobs.clear();   // joins
+	MSG msg;
+	while (::PeekMessage(&msg, m_hWnd, WM_CALLERS_DONE, WM_CALLERS_DONE, PM_REMOVE))
+		delete reinterpret_cast<std::vector<CallerInfo>*>(msg.lParam);
+}
+
+std::vector<CCallTreeView::Node> CMainFrame::FindCallees(CCallTreeView::Node const& node) {
+	std::vector<CCallTreeView::Node> callees;
+	if (!m_Source || !m_Db.IsOpen())
+		return callees;
+	// the function's body: its definition's lines, from the '{'
+	auto const& version = m_Source->Version();
+	uint32_t endLine = node.Line;
+	for (auto const& d : m_Db.FindDefinitions(version, node.Name)) {
+		if (d.Path == node.Path && d.Line == node.Line)
+			endLine = d.EndLine;
+	}
+	auto lines = FileLines(node.Path);
+	if (node.Line >= lines.size())
+		return callees;
+	std::string body;
+	for (auto i = node.Line; i <= std::min<uint32_t>(endLine, static_cast<uint32_t>(lines.size() - 1)); i++) {
+		body += lines[i];
+		body += '\n';
+	}
+	auto brace = body.find('{');
+	if (node.Kind != SymbolKind::Macro) {
+		if (brace == std::string::npos)
+			return callees;
+		body.erase(0, brace);
+	}
+	else {
+		body.erase(0, body.find(')') == std::string::npos ? 0 : body.find(')') + 1);   // a macro's parameters aren't calls
+	}
+
+	LookupContext context{ {}, node.Path, LookupHint::None, m_PreferredArch };
+	for (auto const& name : ::FindCallees(body)) {
+		if (callees.size() >= 300)
+			break;
+		context.Word = name;
+		auto ranked = RankDefinitions(m_Db.FindDefinitions(version, name), context);
+		auto it = std::ranges::find_if(ranked, [](auto const& r) { return r.Location.Kind == SymbolKind::Function || r.Location.Kind == SymbolKind::Macro; });
+		if (it == ranked.end())
+			it = std::ranges::find_if(ranked, [](auto const& r) { return r.Location.Kind == SymbolKind::Declaration; });
+		if (it == ranked.end())
+			continue;   // a function pointer, a local: not something to go to
+		auto const& d = it->Location;
+		callees.push_back({ d.Name, d.Kind, d.Path, d.Line, d.Column });
+	}
+	return callees;
 }
 
 bool CMainFrame::LoadConfig(std::wstring const& path) {
@@ -1105,6 +1368,7 @@ void CMainFrame::StartSearch(std::wstring title, std::vector<SourceFile> files, 
 	StopSearch();
 	auto generation = ++m_SearchGeneration;
 	ShowResults(true);
+	m_BottomPane.ShowPage(0);
 	m_Results.Begin(std::move(title), std::move(classify));
 
 	// a reader per thread, made here: the provider isn't thread safe

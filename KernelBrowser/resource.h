@@ -58,13 +58,14 @@
 #define ID_VIEW_LOAD_CONFIG             32796
 #define ID_VIEW_CLEAR_CONFIG            32797
 #define ID_GO_QUICK_INFO                32798
+#define ID_GO_CALL_HIERARCHY            32799
 
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        216
-#define _APS_NEXT_COMMAND_VALUE         32799
+#define _APS_NEXT_COMMAND_VALUE         32800
 #define _APS_NEXT_CONTROL_VALUE         1010
 #define _APS_NEXT_SYMED_VALUE           101
 #endif

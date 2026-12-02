@@ -44,6 +44,11 @@ public:
 	// the hover's tip for the word at the caret (Ctrl+I)
 	void ShowQuickInfo();
 
+	// p->a.b with b at memberStart; nullopt if what's before the members isn't a name or a call
+	std::optional<MemberAccess> MemberAccessAt(Sci_Position memberStart) const;
+	// a parameter's or local's declaration up to its name ("struct task_struct *"), if word at wordStart is one
+	std::optional<std::string> LocalDeclarationPrefix(Sci_Position wordStart, std::string const& word) const;
+
 	// find in the file
 	void ShowFind();
 	void FindNext(int direction);       // F3 / Shift+F3: with the last text, or the bar if there's none

@@ -74,6 +74,8 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="CParser.cpp" />
+    <ClCompile Include="CTypes.cpp" />
+    <ClCompile Include="CallHierarchy.cpp" />
     <ClCompile Include="CodeText.cpp" />
     <ClCompile Include="FolderSourceProvider.cpp" />
     <ClCompile Include="GitSourceProvider.cpp" />
@@ -93,6 +95,8 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="CParser.h" />
+    <ClInclude Include="CTypes.h" />
+    <ClInclude Include="CallHierarchy.h" />
     <ClInclude Include="CodeText.h" />
     <ClInclude Include="FolderSourceProvider.h" />
     <ClInclude Include="GitSourceProvider.h" />

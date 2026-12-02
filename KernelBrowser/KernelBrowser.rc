@@ -49,6 +49,7 @@ BEGIN
         MENUITEM "Go to &Definition\tF12",      ID_GO_DEFINITION
         MENUITEM "Find All &References\tShift+F12", ID_GO_REFERENCES
         MENUITEM "&Quick Info\tCtrl+I",          ID_GO_QUICK_INFO
+        MENUITEM "Call &Hierarchy\tShift+Alt+H", ID_GO_CALL_HIERARCHY
         MENUITEM SEPARATOR
         MENUITEM "Go to &File...\tCtrl+P",      ID_GO_FILE
         MENUITEM "Go to &Symbol...\tCtrl+T",    ID_GO_SYMBOL
@@ -117,6 +118,7 @@ BEGIN
     "F",            ID_SEARCH_IN_FILES,     VIRTKEY, SHIFT, CONTROL, NOINVERT
     VK_F8,          ID_SEARCH_NEXT_RESULT,  VIRTKEY, NOINVERT
     "I",            ID_GO_QUICK_INFO,       VIRTKEY, CONTROL, NOINVERT
+    "H",            ID_GO_CALL_HIERARCHY,   VIRTKEY, SHIFT, ALT, NOINVERT
     "F",            ID_SEARCH_FIND,           VIRTKEY, CONTROL, NOINVERT
     VK_F3,          ID_SEARCH_FIND_NEXT,      VIRTKEY, NOINVERT
     VK_F3,          ID_SEARCH_FIND_PREV,      VIRTKEY, SHIFT, NOINVERT
