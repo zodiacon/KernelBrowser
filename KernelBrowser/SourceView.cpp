@@ -6,6 +6,7 @@
 #include <Kconfig.h>
 #include <KernelConfig.h>
 #include <Rst.h>
+#include <CTypes.h>
 
 namespace {
 	constexpr int IndicatorLink = 8;        // the underline
@@ -671,6 +672,13 @@ CSourceView::Link CSourceView::FindRstLink(Sci_Position pos) const {
 			link.Kind = LinkKind::Path;
 			link.Target = "doc:" + reference->Target;   // relative to this file (or to Documentation/ with a leading /)
 			break;
+		case RstReference::Kind::Label:
+			// :ref:`label`: its .. _label: target, wherever it is (indexed as ref:label)
+			link.Target = "ref:" + reference->Target;
+			if (!Frame()->HasDefinition(link.Target))
+				return {};
+			link.Kind = LinkKind::Identifier;
+			break;
 	}
 	return link;
 }
@@ -726,20 +734,42 @@ std::optional<MemberAccess> CSourceView::MemberAccessAt(Sci_Position memberStart
 			p = skipSpace(p - 1);
 		}
 		if (charAt(p) == ')') {
-			// f(x)->y: what the function returns; ((struct foo *)p)->y and the like: not read
 			auto open = matching(p, ')', '(');
 			if (open < 0)
 				return std::nullopt;
 			auto nameEnd = skipSpace(open - 1) + 1;
 			auto nameStart = Sci(SCI_WORDSTARTPOSITION, nameEnd, 1);
-			if (nameStart == nameEnd)
-				return std::nullopt;
-			access.Root = TextRange(nameStart, nameEnd);
-			access.RootIsCall = true;
-			access.RootPosition = nameStart;
 			std::ranges::reverse(names);
 			access.Members = std::move(names);
-			return access;
+			// return (...)->y, if (...): a keyword before the parentheses doesn't make them a call
+			if (nameStart != nameEnd && !IsCKeyword(TextRange(nameStart, nameEnd))) {
+				// f(x)->y: what the function (or macro: container_of(...)) returns
+				access.Root = TextRange(nameStart, nameEnd);
+				access.RootIsCall = true;
+				access.RootPosition = nameStart;
+				access.RootArguments = TextRange(open + 1, p);
+				return access;
+			}
+			// ((struct foo *)p)->y: the cast's type
+			auto inner = TextRange(open + 1, p);
+			auto first = inner.find_first_not_of(" \t\r\n");
+			if (first == std::string::npos || inner[first] != '(')
+				return std::nullopt;
+			int depth = 0;
+			for (auto i = first; i < inner.size(); i++) {
+				if (inner[i] == '(')
+					depth++;
+				else if (inner[i] == ')' && --depth == 0) {
+					auto type = TypeFromDeclaration(inner.substr(first + 1, i - first - 1));
+					if (!type)
+						return std::nullopt;
+					access.CastType = type->Name;
+					access.CastTag = type->Tag;
+					access.RootPosition = open;
+					return access;
+				}
+			}
+			return std::nullopt;
 		}
 		if (!IsIdentChar(charAt(p)))
 			return std::nullopt;

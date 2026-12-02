@@ -238,6 +238,10 @@ private:
 	std::vector<DefinitionLocation> TypeContainers(TypeName const& type, int depth);
 	std::optional<DefinitionLocation> FindMemberIn(std::vector<DefinitionLocation> const& containers, std::string const& member);
 	std::optional<TypeName> RootType(CSourceView* view, MemberAccess const& access);
+	// the type of a name (a local, a global, a macro), of what a call returns, of what a macro's body is
+	std::optional<TypeName> NameType(CSourceView* view, std::string const& name, intptr_t position, int depth);
+	std::optional<TypeName> CallType(CSourceView* view, std::string const& name, std::string const& arguments, intptr_t position, int depth);
+	std::optional<TypeName> MacroType(DefinitionLocation const& macro, int depth);
 	void SaveSession();
 	void RestoreSession();
 	LRESULT OnTreeItemExpanding(int, LPNMHDR, BOOL&);
@@ -268,9 +272,9 @@ private:
 	void FillArchitectures();
 
 	// searches
-	// second: another pass, another pattern in other files (Find References' Kconfig uses of a CONFIG_ option)
+	// passes: more files searched with other options after the first (Find References' documents and Kconfig uses)
 	void StartSearch(std::wstring title, std::vector<SourceFile> files, SearchOptions const& options,
-		CResultsView::Classifier classify = {}, std::optional<std::pair<std::vector<SourceFile>, SearchOptions>> second = {});
+		CResultsView::Classifier classify = {}, std::vector<std::pair<std::vector<SourceFile>, SearchOptions>> passes = {});
 	void StopSearch();
 	void ShowResults(bool show);
 	std::vector<SourceFile> const& AllFiles();     // the version's, by path (cached)

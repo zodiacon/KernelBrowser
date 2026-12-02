@@ -24,6 +24,16 @@ std::optional<TypeName> TypeFromDeclaration(std::string_view textBeforeName);
 // "typedef struct { ... } foo_t;" -> none (its members are the typedef's)
 std::optional<TypeName> TypedefTarget(std::string_view typedefText);
 
+// A call's arguments (the text between its parentheses), split at the commas outside nested brackets, trimmed
+std::vector<std::string> SplitArguments(std::string_view inside);
+
+// container_of(ptr, struct foo, member), list_entry(), rb_entry() and the like name their result's type: it, for one
+// of them; nullopt for anything else
+std::optional<TypeName> ContainerType(std::string_view macro, std::string_view arguments);
+
+// list_next_entry(pos, member) and the like return what their first argument points to: true for those
+bool ReturnsFirstArgumentType(std::string_view macro);
+
 // The calls to name in the text (name followed by '(' in code, not p->name( or p.name( ), 0-based
 struct CallSite {
 	uint32_t Line{ 0 }, Column{ 0 };

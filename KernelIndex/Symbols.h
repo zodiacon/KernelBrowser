@@ -17,6 +17,7 @@ enum class SymbolKind : uint8_t {
 	Member,             // a struct/union field; Scope is the struct's name
 	Config,             // a Kconfig symbol (config FOO / menuconfig FOO), named CONFIG_FOO as the C code sees it
 	Heading,            // a section of a document (.rst): Column is its level; not indexed
+	Label,              // a document's .. _label: target, named ref:label (lower case), as :ref:label finds it
 };
 
 std::string_view SymbolKindName(SymbolKind kind) noexcept;

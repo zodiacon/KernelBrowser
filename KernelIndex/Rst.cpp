@@ -281,6 +281,43 @@ std::vector<SymbolDef> RstHeadings(std::string_view text) {
 	return defs;
 }
 
+std::string RstLabelKey(std::string_view label) {
+	std::string key;
+	bool space = false;
+	for (char c : label) {
+		if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+			space = !key.empty();
+			continue;
+		}
+		if (space)
+			key += ' ';
+		space = false;
+		key += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	}
+	return key;
+}
+
+std::vector<SymbolDef> RstLabels(std::string_view text) {
+	// .. _label:  (not the anonymous .. __:)
+	std::vector<SymbolDef> labels;
+	auto lines = SplitLines(text);
+	for (uint32_t n = 0; n < lines.size(); n++) {
+		auto line = lines[n].Text;
+		auto start = line.find_first_not_of(" \t");
+		if (start == std::string_view::npos || !line.substr(start).starts_with(".. _") || line.substr(start).starts_with(".. __"))
+			continue;
+		auto nameStart = start + 4;
+		auto colon = line.find(':', nameStart);
+		if (colon == std::string_view::npos || colon == nameStart)
+			continue;
+		auto label = line.substr(nameStart, colon - nameStart);
+		if (label.starts_with('`') && label.ends_with('`') && label.size() > 2)
+			label = label.substr(1, label.size() - 2);
+		labels.push_back({ "ref:" + RstLabelKey(label), SymbolKind::Label, n, static_cast<uint32_t>(nameStart), n, {} });
+	}
+	return labels;
+}
+
 std::optional<RstReference> RstReferenceAt(std::string_view line, size_t column) {
 	if (column >= line.size())
 		return std::nullopt;
@@ -310,6 +347,8 @@ std::optional<RstReference> RstReferenceAt(std::string_view line, size_t column)
 			target.remove_suffix(2);
 		if (role == "doc")
 			return RstReference{ RstReference::Kind::Document, std::string(target), j + 1, end };
+		if (role == "ref" && !target.empty())
+			return RstReference{ RstReference::Kind::Label, RstLabelKey(target), j + 1, end };
 		if (!role.starts_with("c:") || target.empty())
 			return std::nullopt;
 		for (auto tag : { "struct ", "union ", "enum " }) {

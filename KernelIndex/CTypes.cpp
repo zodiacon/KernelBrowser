@@ -104,6 +104,53 @@ std::optional<TypeName> TypedefTarget(std::string_view typedefText) {
 	return std::nullopt;
 }
 
+std::vector<std::string> SplitArguments(std::string_view inside) {
+	std::vector<std::string> arguments;
+	int depth = 0;
+	size_t start = 0;
+	auto add = [&](size_t end) {
+		auto argument = inside.substr(start, end - start);
+		while (!argument.empty() && (argument.front() == ' ' || argument.front() == '\t' || argument.front() == '\n' || argument.front() == '\r'))
+			argument.remove_prefix(1);
+		while (!argument.empty() && (argument.back() == ' ' || argument.back() == '\t' || argument.back() == '\n' || argument.back() == '\r'))
+			argument.remove_suffix(1);
+		arguments.emplace_back(argument);
+	};
+	for (size_t i = 0; i < inside.size(); i++) {
+		char c = inside[i];
+		if (c == '(' || c == '[' || c == '{')
+			depth++;
+		else if (c == ')' || c == ']' || c == '}')
+			depth--;
+		else if (c == ',' && depth == 0) {
+			add(i);
+			start = i + 1;
+		}
+	}
+	if (!inside.empty())
+		add(inside.size());
+	return arguments;
+}
+
+std::optional<TypeName> ContainerType(std::string_view macro, std::string_view arguments) {
+	static const std::unordered_set<std::string_view> containers = {
+		"container_of", "container_of_const", "container_of_safe", "list_entry", "list_first_entry", "list_last_entry",
+		"list_first_entry_or_null", "list_last_entry_or_null", "list_entry_rcu", "list_first_or_null_rcu", "hlist_entry",
+		"hlist_entry_safe", "hlist_nulls_entry", "rb_entry", "rb_entry_safe", "llist_entry",
+	};
+	if (!containers.contains(macro))
+		return std::nullopt;
+	auto parts = SplitArguments(arguments);
+	if (parts.size() < 2)
+		return std::nullopt;
+	return TypeFromDeclaration(parts[1] + " ");
+}
+
+bool ReturnsFirstArgumentType(std::string_view macro) {
+	return macro == "list_next_entry" || macro == "list_prev_entry" || macro == "list_next_entry_circular" ||
+		macro == "list_prev_entry_circular" || macro == "list_next_or_null_rcu";
+}
+
 std::vector<CallSite> FindCallSites(std::string_view source, std::string_view name) {
 	std::vector<CallSite> sites;
 	if (name.empty())

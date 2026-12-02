@@ -4,7 +4,7 @@
 #include <cstdlib>
 
 namespace {
-	constexpr char const* SchemaVersion = "3";
+	constexpr char const* SchemaVersion = "4";
 
 	constexpr char const* Schema = R"(
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -333,7 +333,7 @@ FROM names n
 CROSS JOIN defs d ON d.name_id = n.id
 CROSS JOIN files f ON f.blob_id = d.blob_id AND f.version_id = ?3
 LEFT JOIN names s ON s.id = d.scope_id
-WHERE d.kind NOT IN (2, 10) AND )";
+WHERE d.kind NOT IN (2, 10, 13) AND )";
 	static const std::string ByPrefix = std::string(Columns) + "n.name >= ?1 AND n.name < ?2 LIMIT ?4";
 	static const std::string BySubstring = std::string(Columns) + "n.name LIKE ?1 ESCAPE '\\' LIMIT ?4";
 

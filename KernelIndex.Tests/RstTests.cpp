@@ -69,6 +69,25 @@ TEST(Rst, Headings) {
 	EXPECT_EQ(headings[3].Column, 1u);
 }
 
+TEST(Rst, Labels) {
+	auto labels = RstLabels(".. _sched-design:\n\nTitle\n=====\n\n.. __: anonymous\n   .. _`Odd  Label`:\n");
+	ASSERT_EQ(labels.size(), 2u);
+	EXPECT_EQ(labels[0].Name, "ref:sched-design");
+	EXPECT_EQ(labels[0].Kind, SymbolKind::Label);
+	EXPECT_EQ(labels[0].Line, 0u);
+	EXPECT_EQ(labels[0].Column, 4u);
+	EXPECT_EQ(labels[1].Name, "ref:odd label");
+	EXPECT_EQ(labels[1].Line, 6u);
+
+	auto r = RstReferenceAt("see :ref:`the design <Sched-Design>` for more", 20);
+	ASSERT_TRUE(r);
+	EXPECT_EQ(r->Type, RstReference::Kind::Label);
+	EXPECT_EQ(r->Target, "sched-design");
+	r = RstReferenceAt(":ref:`sched-design`", 8);
+	ASSERT_TRUE(r);
+	EXPECT_EQ(r->Target, "sched-design");
+}
+
 TEST(Rst, References) {
 	std::string_view line = "Call :c:func:`schedule` or :c:type:`struct rq <rq>`. See schedule() and struct task_struct, :doc:`../core`.";
 	auto at = [&](std::string_view what, size_t delta = 0) { return RstReferenceAt(line, line.find(what) + delta); };

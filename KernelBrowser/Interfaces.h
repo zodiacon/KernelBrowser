@@ -11,6 +11,9 @@ struct MemberAccess {
 	std::string Root;                   // a variable, or a function's name when RootIsCall (its result)
 	intptr_t RootPosition{ -1 };        // in the view
 	bool RootIsCall{ false };
+	std::string RootArguments;          // a call's: container_of(ptr, struct foo, member) names its type
+	std::string CastType;               // ((struct foo *)p)->a: the type, with no root
+	bool CastTag{ false };
 	std::vector<std::string> Members;   // a, b: the last one is looked up
 };
 

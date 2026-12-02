@@ -715,7 +715,13 @@ void CMainFrame::GoToDefinition(CSourceView* view, std::string const& word, Look
 		chosen = static_cast<size_t>(id - 1);
 	}
 	auto const& target = ranked[chosen].Location;
-	NavigateTo(target.Path, target.Line, target.Column, static_cast<int>(word.size()));
+	// what's selected there: the name as the file spells it (a label without ref:, a Kconfig entry without CONFIG_)
+	auto length = word.size();
+	if (word.starts_with("ref:"))
+		length -= 4;
+	else if (target.Kind == SymbolKind::Config && word.starts_with("CONFIG_"))
+		length -= 7;
+	NavigateTo(target.Path, target.Line, target.Column, static_cast<int>(length));
 }
 
 void CMainFrame::OpenInclude(CSourceView* view, std::string const& include, bool system) {
@@ -1206,26 +1212,159 @@ std::optional<DefinitionLocation> CMainFrame::FindMemberIn(std::vector<Definitio
 }
 
 std::optional<TypeName> CMainFrame::RootType(CSourceView* view, MemberAccess const& access) {
-	if (access.RootIsCall || access.Root != "current") {
-		if (!access.RootIsCall) {
-			// a parameter or local
-			if (auto prefix = view->LocalDeclarationPrefix(access.RootPosition, access.Root))
-				return TypeFromDeclaration(*prefix);
-		}
-		// a global, or what a function returns
-		LookupContext context{ access.Root, view->Path(), LookupHint::None, m_PreferredArch };
-		for (auto const& ranked : RankDefinitions(m_Db.FindDefinitions(m_Source->Version(), access.Root), context)) {
-			auto const& d = ranked.Location;
-			bool fits = access.RootIsCall ? (d.Kind == SymbolKind::Function || d.Kind == SymbolKind::Declaration)
-				: (d.Kind == SymbolKind::Variable || d.Kind == SymbolKind::Declaration);
-			if (fits) {
-				if (auto type = TypeFromDeclaration(TextBeforeName(d)))
-					return type;
+	if (!access.CastType.empty())
+		return TypeName{ access.CastType, access.CastTag };
+	if (access.RootIsCall)
+		return CallType(view, access.Root, access.RootArguments, access.RootPosition, 0);
+	if (access.Root == "current")
+		return TypeName{ "task_struct", true };     // get_current(), in every architecture
+	return NameType(view, access.Root, access.RootPosition, 0);
+}
+
+std::optional<TypeName> CMainFrame::NameType(CSourceView* view, std::string const& name, intptr_t position, int depth) {
+	// a parameter or local; a global variable; an object-like macro (its body)
+	if (view && position >= 0) {
+		if (auto prefix = view->LocalDeclarationPrefix(position, name))
+			return TypeFromDeclaration(*prefix);
+	}
+	if (depth > 3 || name.empty())
+		return std::nullopt;
+	LookupContext context{ name, view ? view->Path() : std::string(), LookupHint::None, m_PreferredArch };
+	for (auto const& ranked : RankDefinitions(m_Db.FindDefinitions(m_Source->Version(), name), context)) {
+		auto const& d = ranked.Location;
+		if (d.Kind == SymbolKind::Variable || d.Kind == SymbolKind::Declaration) {
+			// not a function's prototype (the name followed by '(')
+			auto lines = FileLines(d.Path);
+			if (d.Line < lines.size()) {
+				auto after = lines[d.Line].substr(std::min<size_t>(d.Column + name.size(), lines[d.Line].size()));
+				auto next = after.find_first_not_of(" \t");
+				if (next != std::string_view::npos && after[next] == '(')
+					continue;
 			}
+			if (auto type = TypeFromDeclaration(TextBeforeName(d)))
+				return type;
 		}
+		else if (d.Kind == SymbolKind::Macro) {
+			if (auto type = MacroType(d, depth + 1))
+				return type;
+		}
+	}
+	return std::nullopt;
+}
+
+std::optional<TypeName> CMainFrame::CallType(CSourceView* view, std::string const& name, std::string const& arguments,
+	intptr_t position, int depth) {
+	// container_of(ptr, struct foo, member) and the like name the type; list_next_entry(pos, member) is pos's
+	if (auto type = ContainerType(name, arguments))
+		return type;
+	if (ReturnsFirstArgumentType(name)) {
+		auto parts = SplitArguments(arguments);
+		if (!parts.empty() && !parts[0].empty() && IsIdentStart(parts[0][0]))
+			return NameType(view, parts[0], position, depth + 1);
 		return std::nullopt;
 	}
-	return TypeName{ "task_struct", true };     // current: the kernel's get_current()
+	if (depth > 3)
+		return std::nullopt;
+	// a function's return type; a macro's body
+	LookupContext context{ name, view ? view->Path() : std::string(), LookupHint::None, m_PreferredArch };
+	for (auto const& ranked : RankDefinitions(m_Db.FindDefinitions(m_Source->Version(), name), context)) {
+		auto const& d = ranked.Location;
+		if (d.Kind == SymbolKind::Function || d.Kind == SymbolKind::Declaration) {
+			if (auto type = TypeFromDeclaration(TextBeforeName(d)))
+				return type;
+		}
+		else if (d.Kind == SymbolKind::Macro) {
+			if (auto type = MacroType(d, depth + 1))
+				return type;
+		}
+	}
+	return std::nullopt;
+}
+
+std::optional<TypeName> CMainFrame::MacroType(DefinitionLocation const& macro, int depth) {
+	// what a macro's body is made of: #define this_rq() this_cpu_ptr(&runqueues) is runqueues' type,
+	// #define current get_current() get_current()'s, #define to_foo(x) container_of(x, struct foo, node) struct foo
+	if (depth > 3)
+		return std::nullopt;
+	auto lines = FileLines(macro.Path);
+	if (macro.Line >= lines.size())
+		return std::nullopt;
+	std::string text;
+	for (auto i = macro.Line; i <= std::min<uint32_t>(std::max(macro.EndLine, macro.Line), static_cast<uint32_t>(lines.size() - 1)); i++) {
+		auto line = lines[i];
+		while (!line.empty() && (line.back() == '\r' || line.back() == '\\' || line.back() == ' ' || line.back() == '\t'))
+			line.remove_suffix(1);
+		text += line;
+		text += ' ';
+	}
+	auto at = text.find(macro.Name, std::min<size_t>(macro.Column, text.size()));
+	if (at == std::string::npos)
+		return std::nullopt;
+	std::string_view body(text);
+	body.remove_prefix(at + macro.Name.size());
+	// its parameters aren't anything to look up
+	std::unordered_set<std::string> parameters;
+	if (body.starts_with('(')) {
+		auto close = body.find(')');
+		if (close == std::string_view::npos)
+			return std::nullopt;
+		for (auto const& p : SplitArguments(body.substr(1, close - 1)))
+			parameters.insert(p);
+		body.remove_prefix(close + 1);
+	}
+	// the names in it, and whether each is called (with its arguments)
+	struct Name {
+		std::string Text;
+		bool Call;
+		std::string Arguments;
+	};
+	std::vector<Name> names;
+	for (size_t i = 0; i < body.size();) {
+		if (!IsIdentStart(body[i]) || (i > 0 && IsIdentChar(body[i - 1]))) {
+			i++;
+			continue;
+		}
+		auto start = i;
+		while (i < body.size() && IsIdentChar(body[i]))
+			i++;
+		std::string word(body.substr(start, i - start));
+		if (IsCKeyword(word) || parameters.contains(word) || word == macro.Name)
+			continue;
+		auto next = body.find_first_not_of(" \t", i);
+		Name name{ word, next != std::string_view::npos && body[next] == '(', {} };
+		if (name.Call) {
+			int nesting = 0;
+			for (auto j = next; j < body.size(); j++) {
+				if (body[j] == '(')
+					nesting++;
+				else if (body[j] == ')' && --nesting == 0) {
+					name.Arguments = std::string(body.substr(next + 1, j - next - 1));
+					break;
+				}
+			}
+		}
+		names.push_back(std::move(name));
+	}
+	// a container_of() first, then the variables (this_cpu_ptr(&runqueues) is about runqueues), then the calls
+	for (auto const& name : names) {
+		if (name.Call) {
+			if (auto type = ContainerType(name.Text, name.Arguments))
+				return type;
+		}
+	}
+	for (auto const& name : names) {
+		if (!name.Call) {
+			if (auto type = NameType(nullptr, name.Text, -1, depth + 1))
+				return type;
+		}
+	}
+	for (auto const& name : names) {
+		if (name.Call) {
+			if (auto type = CallType(nullptr, name.Text, name.Arguments, -1, depth + 1))
+				return type;
+		}
+	}
+	return std::nullopt;
 }
 
 std::optional<DefinitionLocation> CMainFrame::ResolveMember(CSourceView* view, MemberAccess const& access) {
@@ -1804,7 +1943,7 @@ void CMainFrame::ShowResults(bool show) {
 }
 
 void CMainFrame::StartSearch(std::wstring title, std::vector<SourceFile> files, SearchOptions const& options,
-	CResultsView::Classifier classify, std::optional<std::pair<std::vector<SourceFile>, SearchOptions>> second) {
+	CResultsView::Classifier classify, std::vector<std::pair<std::vector<SourceFile>, SearchOptions>> passes) {
 	StopSearch();
 	auto generation = ++m_SearchGeneration;
 	ShowResults(true);
@@ -1813,17 +1952,18 @@ void CMainFrame::StartSearch(std::wstring title, std::vector<SourceFile> files, 
 
 	// a reader per thread, made here: the provider isn't thread safe
 	auto threads = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
-	std::vector<std::unique_ptr<IContentReader>> readers, secondReaders;
+	std::vector<std::unique_ptr<IContentReader>> readers;
+	std::vector<std::vector<std::unique_ptr<IContentReader>>> passReaders(passes.size());
 	for (unsigned i = 0; i < threads; i++) {
 		readers.push_back(m_Source->CreateReader());
-		if (second)
-			secondReaders.push_back(m_Source->CreateReader());
+		for (auto& set : passReaders)
+			set.push_back(m_Source->CreateReader());
 	}
 
 	m_Searching = true;
 	SetStatusText(StatusMessage, L"Searching...");
 	m_SearchThread = std::jthread([hWnd = m_hWnd, generation, readers = std::move(readers), files = std::move(files), options,
-		secondReaders = std::move(secondReaders), second = std::move(second)](std::stop_token stop) mutable {
+		passReaders = std::move(passReaders), passes = std::move(passes)](std::stop_token stop) mutable {
 		::SetThreadDescription(::GetCurrentThread(), L"Search");
 		auto onHits = [&](std::vector<SearchHit>&& hits) {
 			::PostMessage(hWnd, WM_SEARCH_HITS, generation, reinterpret_cast<LPARAM>(new std::vector<SearchHit>(std::move(hits))));
@@ -1832,9 +1972,9 @@ void CMainFrame::StartSearch(std::wstring title, std::vector<SourceFile> files, 
 			::PostMessage(hWnd, WM_SEARCH_PROGRESS, generation, static_cast<LPARAM>(total ? done * 1000 / total : 1000));
 		};
 		auto stats = TextSearch::Run(std::move(readers), files, options, stop, onHits, onProgress);
-		if (second && !stop.stop_requested() && stats.Error.empty()) {
-			// another pattern in other files (a CONFIG_ option's Kconfig uses), counted with the first
-			auto more = TextSearch::Run(std::move(secondReaders), second->first, second->second, stop, onHits, onProgress);
+		for (size_t pass = 0; pass < passes.size() && !stop.stop_requested() && stats.Error.empty(); pass++) {
+			// other files with other options (documents as prose, a CONFIG_ option's Kconfig uses), counted together
+			auto more = TextSearch::Run(std::move(passReaders[pass]), passes[pass].first, passes[pass].second, stop, onHits, onProgress);
 			stats.Files += more.Files;
 			stats.Searched += more.Searched;
 			stats.Hits += more.Hits;
@@ -1948,8 +2088,18 @@ LRESULT CMainFrame::OnFindReferences(WORD, WORD, HWND, BOOL&) {
 	options.WholeWord = true;
 	options.CodeOnly = true;
 
+	std::vector<std::pair<std::vector<SourceFile>, SearchOptions>> passes;
+
+	// the documents that mention it: prose, where apostrophes aren't C's quotes (no code-only blanking)
+	auto documents = std::ranges::partition(files, [](SourceFile const& f) { return LanguageFromPath(f.Path) != SourceLanguage::Rst; });
+	if (!documents.empty()) {
+		auto prose = options;
+		prose.CodeOnly = false;
+		passes.emplace_back(std::vector<SourceFile>(documents.begin(), documents.end()), prose);
+		files.erase(documents.begin(), documents.end());
+	}
+
 	// CONFIG_FOO: Kconfig files say FOO (depends on FOO, select FOO, if FOO, config FOO)
-	std::optional<std::pair<std::vector<SourceFile>, SearchOptions>> kconfig;
 	if (word.starts_with("CONFIG_") && word.size() > 7) {
 		std::vector<SourceFile> kconfigFiles;
 		for (auto const& file : AllFiles())
@@ -1958,12 +2108,12 @@ LRESULT CMainFrame::OnFindReferences(WORD, WORD, HWND, BOOL&) {
 		auto kconfigOptions = options;
 		kconfigOptions.Pattern = word.substr(7);
 		kconfigOptions.CodeOnly = false;    // help texts mention options too
-		kconfig.emplace(std::move(kconfigFiles), std::move(kconfigOptions));
+		passes.emplace_back(std::move(kconfigFiles), std::move(kconfigOptions));
 	}
 	StartSearch(std::move(title), std::move(files), options, [kinds = std::move(kinds)](SearchHit const& hit) {
 		auto it = kinds.find(std::format("{}:{}", hit.Path, hit.Line));
 		return it == kinds.end() ? CResultsView::Class{} : it->second;
-		}, std::move(kconfig));
+		}, std::move(passes));
 	return 0;
 }
 

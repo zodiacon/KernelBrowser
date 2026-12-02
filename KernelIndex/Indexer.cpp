@@ -3,6 +3,7 @@
 #include "CParser.h"
 #include "CodeText.h"
 #include "Kconfig.h"
+#include "Rst.h"
 #include "SourceProvider.h"
 #include "SymbolDb.h"
 
@@ -35,7 +36,7 @@ IndexStats Indexer::IndexVersion(std::filesystem::path const& sourceLocation, st
 	for (auto& blob : db.RegisterFiles(versionId, files)) {
 		auto language = LanguageFromPath(blob.File.Path);
 		if (language == SourceLanguage::C || language == SourceLanguage::Asm || language == SourceLanguage::Kconfig ||
-			language == SourceLanguage::Makefile)
+			language == SourceLanguage::Makefile || language == SourceLanguage::Rst)
 			work.push_back(std::move(blob));
 		else
 			db.StoreDefinitions(blob.BlobId, {});
@@ -71,7 +72,8 @@ IndexStats Indexer::IndexVersion(std::filesystem::path const& sourceLocation, st
 				Result result{ work[i].BlobId };
 				if (auto text = reader->Read(work[i].File)) {
 					// C: definitions and the identifiers used; assembly: identifiers; Kconfig: its symbols;
-					// Makefiles: identifiers (CONFIG_FOO in obj-$(CONFIG_FOO) += foo.o)
+					// Makefiles: identifiers (CONFIG_FOO in obj-$(CONFIG_FOO) += foo.o); documents: their labels and
+					// the words in them (so Find References lists the docs that mention a function)
 					auto language = LanguageFromPath(work[i].File.Path);
 					std::string blanked;
 					if (language == SourceLanguage::C)
@@ -80,6 +82,10 @@ IndexStats Indexer::IndexVersion(std::filesystem::path const& sourceLocation, st
 						result.Definitions = ParseKconfig(*text);
 					else if (language == SourceLanguage::Makefile)
 						blanked = BlankMakefileComments(*text);
+					else if (language == SourceLanguage::Rst) {
+						result.Definitions = RstLabels(*text);
+						blanked = *text;    // prose: its apostrophes aren't C's quotes
+					}
 					else
 						blanked = BlankCommentsAndStrings(*text);
 					// the identifiers copied out of the text: a queued result shouldn't keep the whole file

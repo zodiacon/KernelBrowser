@@ -123,6 +123,7 @@
   </ItemGroup>
   <ItemGroup>
     <Image Include="res\Back.ico" />
+    <Image Include="res\Clone.ico" />
     <Image Include="res\Find.ico" />
     <Image Include="res\Forward.ico" />
     <Image Include="res\KernelBrowser.ico" />
@@ -137,6 +138,8 @@
     <Image Include="res\file_text.ico" />
     <Image Include="res\file_xml.ico" />
     <Image Include="res\goto.ico" />
+    <Image Include="res\help.ico" />
+    <Image Include="res\history.ico" />
     <Image Include="res\reference.ico" />
     <Manifest Include="res\KernelBrowser.manifest" />
   </ItemGroup>

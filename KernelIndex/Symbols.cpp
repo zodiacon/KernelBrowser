@@ -15,6 +15,7 @@ std::string_view SymbolKindName(SymbolKind kind) noexcept {
 		case SymbolKind::Member: return "member";
 		case SymbolKind::Config: return "config";
 		case SymbolKind::Heading: return "heading";
+		case SymbolKind::Label: return "label";
 	}
 	return "?";
 }

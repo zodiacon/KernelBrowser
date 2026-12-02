@@ -24,11 +24,16 @@ std::vector<RstStyle> StyleRst(std::string_view text);
 std::vector<SymbolDef> RstHeadings(std::string_view text);
 
 struct RstReference {
-	enum class Kind { Symbol, Tag, Path, Document };
+	enum class Kind { Symbol, Tag, Path, Document, Label };
 	Kind Type;
-	std::string Target;     // a name, a path from the tree's root, or a :doc: target (relative unless it starts with /)
+	std::string Target;     // a name, a path from the tree's root, a :doc: target (relative unless it starts with /), a :ref: label's key
 	size_t Start, End;      // in the line: what's underlined
 };
+
+// the .. _label: targets, as Label definitions named ref:key (RstLabelKey)
+std::vector<SymbolDef> RstLabels(std::string_view text);
+// a label as Sphinx compares them: lower case, runs of spaces as one
+std::string RstLabelKey(std::string_view label);
 
 // a reference in a line at a column: :c:func:`name`, :c:type:`struct foo`, .. kernel-doc:: path, :doc:`x`, a plain
 // foo() or struct foo (which the docs build links), a Documentation/... or include/... path

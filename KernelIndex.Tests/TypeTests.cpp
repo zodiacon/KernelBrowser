@@ -13,6 +13,14 @@ TEST(Types, FromDeclaration) {
 	EXPECT_FALSE(TypeFromDeclaration("static int ").has_value());
 }
 
+TEST(Types, Containers) {
+	EXPECT_EQ(SplitArguments(" a, f(b, c) ,struct x *"), (std::vector<std::string>{ "a", "f(b, c)", "struct x *" }));
+	EXPECT_EQ(ContainerType("container_of", "node, struct sched_entity, run_node"), (TypeName{ "sched_entity", true }));
+	EXPECT_EQ(ContainerType("list_first_entry", "&rq->leaf_cfs_rq_list, struct cfs_rq, leaf_cfs_rq_list"), (TypeName{ "cfs_rq", true }));
+	EXPECT_FALSE(ContainerType("kmalloc", "size, GFP_KERNEL").has_value());
+	EXPECT_TRUE(ReturnsFirstArgumentType("list_next_entry"));
+}
+
 TEST(Types, TypedefTarget) {
 	EXPECT_EQ(TypedefTarget("typedef struct page *pgtable_t;"), (TypeName{ "page", true }));
 	EXPECT_EQ(TypedefTarget("typedef struct spinlock {"), (TypeName{ "spinlock", true }));
