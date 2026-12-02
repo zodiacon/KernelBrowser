@@ -51,8 +51,15 @@ namespace {
 	}
 
 	// the tabs' icons, in the order CreateTabImages adds them
-	enum TabImage { TabImageC, TabImageH, TabImageCpp, TabImageText, TabImageScript, TabImageXml, TabImageBinary };
-	constexpr int TabImageIcons[] = { IDI_FILE_C, IDI_FILE_H, IDI_FILE_CPP, IDI_FILE_TEXT, IDI_FILE_SCRIPT, IDI_FILE_XML, IDI_FILE_BINARY };
+	enum TabImage { TabImageC, TabImageH, TabImageCpp, TabImageText, TabImageScript, TabImageXml, TabImageBinary, TabImageDocument };
+	constexpr int TabImageIcons[] = { IDI_FILE_C, IDI_FILE_H, IDI_FILE_CPP, IDI_FILE_TEXT, IDI_FILE_SCRIPT, IDI_FILE_XML, IDI_FILE_BINARY, IDI_FILE_HELP };
+
+	// the commands' icons: in the menus, the palette (and the tool bar's, ToolBarButtons)
+	constexpr std::pair<UINT, int> CommandIcons[] = {
+		{ ID_FILE_OPEN_SOURCE, IDI_OPEN }, { ID_FILE_CLONE, IDI_CLONE }, { ID_GO_BACK, IDI_BACK }, { ID_GO_FORWARD, IDI_FORWARD },
+		{ ID_GO_DEFINITION, IDI_GOTO }, { ID_GO_REFERENCES, IDI_REFERENCE }, { ID_SEARCH_IN_FILES, IDI_FIND }, { ID_SEARCH_FIND, IDI_FIND },
+		{ ID_EDIT_COPY, IDI_COPY }, { ID_SEARCH_EXPORT, IDI_EXPORT }, { ID_HISTORY_FILE, IDI_HISTORY }, { ID_APP_ABOUT, IDI_FILE_HELP },
+	};
 
 	int TabImageFor(std::string_view path) {
 		auto slash = path.find_last_of('/');
@@ -74,7 +81,9 @@ namespace {
 		if (any({ "bin", "fw", "o", "ko", "a", "so", "gz", "xz", "bz2", "zst", "lz4", "tar", "zip", "png", "jpg",
 			"jpeg", "gif", "bmp", "ico", "pdf", "ttf", "der", "cer", "wav", "ogg" }))
 			return TabImageBinary;
-		return TabImageText;   // Makefiles, Kconfig, .S, .rst, .txt...
+		if (ext == "rst")
+			return TabImageDocument;
+		return TabImageText;   // Makefiles, Kconfig, .S, .txt...
 	}
 
 	std::wstring FormatCount(size_t n) {
@@ -127,6 +136,8 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_EDIT_COPY_PATH, view != nullptr);
 	UIEnable(ID_EDIT_COPY_LOCATION, view != nullptr);
 	UIEnable(ID_SEARCH_EXPORT, m_Results.Count() > 0);
+	UIEnable(ID_FILE_CLONE, m_Clone == nullptr);
+	UIEnable(ID_FILE_CANCEL_CLONE, m_Clone != nullptr);
 	UIEnable(ID_SEARCH_FIND_NEXT, view != nullptr);
 	UIEnable(ID_SEARCH_FIND_PREV, view != nullptr);
 	UIEnable(ID_VIEW_CLEAR_CONFIG, m_Config.has_value());
@@ -148,17 +159,7 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 	CreateSimpleReBar(ATL_SIMPLE_REBAR_NOBORDER_STYLE);
 	m_ToolBar = ToolbarHelper::CreateAndInitToolBar(m_hWndToolBar, ToolBarButtons, _countof(ToolBarButtons), ToolBarImageSize);
 	AddSimpleReBarBand(m_ToolBar, nullptr, FALSE, 0, FALSE);
-	{
-		// exactly as wide as its buttons (no chevron), the pickers right after it
-		SIZE size{};
-		m_ToolBar.GetMaxSize(&size);
-		REBARBANDINFOW band{ sizeof(band) };
-		band.fMask = RBBIM_CHILDSIZE | RBBIM_SIZE | RBBIM_IDEALSIZE;
-		CReBarCtrl rebar(m_hWndToolBar);
-		rebar.GetBandInfo(0, &band);
-		band.cxMinChild = band.cx = band.cxIdeal = size.cx;
-		rebar.SetBandInfo(0, &band);
-	}
+	SizeToolBarBand();
 	UIAddToolBar(m_ToolBar);
 	m_ToolPanel.Create(m_hWndToolBar, m_hWnd, m_UIFont, IDC_VERSION_COMBO, IDC_ARCH_COMBO);
 	AddSimpleReBarBand(m_ToolPanel, nullptr, FALSE, 0, TRUE);
@@ -233,6 +234,14 @@ LRESULT CMainFrame::OnDestroy(UINT, WPARAM, LPARAM, BOOL& bHandled) {
 	StopIndexing();
 	StopSearch();
 	StopCallers();
+	if (m_Clone) {
+		// a clone isn't left running without the app: it's stopped (the folder stays, incomplete)
+		m_Clone->Cancelled = true;
+		if (auto process = m_Clone->Process.load())
+			::TerminateProcess(process, 1);
+		if (m_CloneThread.joinable())
+			m_CloneThread.join();
+	}
 	SaveSession();
 	for (auto bitmap : m_MenuBitmaps)
 		::DeleteObject(bitmap);
@@ -521,20 +530,252 @@ LRESULT CMainFrame::OnIndexCancel(WORD, WORD, HWND, BOOL&) {
 // Files and navigation
 //
 
+void CMainFrame::SizeToolBarBand() {
+	// exactly as wide as its buttons (no chevron), the pickers right after it
+	SIZE size{};
+	m_ToolBar.GetMaxSize(&size);
+	REBARBANDINFOW band{ sizeof(band) };
+	band.fMask = RBBIM_CHILDSIZE | RBBIM_SIZE | RBBIM_IDEALSIZE;
+	CReBarCtrl rebar(m_hWndToolBar);
+	rebar.GetBandInfo(0, &band);
+	band.cxMinChild = band.cx = band.cxIdeal = size.cx;
+	band.cyMinChild = size.cy;
+	rebar.SetBandInfo(0, &band);
+}
+
+void CMainFrame::SetPaletteIcons() {
+	// the palette's image list (small icons at the window's DPI) and each command's image in it; the palette keeps a
+	// command's image when it reads the menus again
+	if (!m_Palette.IsWindow())
+		return;
+	int size = ::GetSystemMetricsForDpi(SM_CXSMICON, ::GetDpiForWindow(m_hWnd));
+	CImageList images;
+	images.Create(size, size, ILC_COLOR32 | ILC_MASK, _countof(CommandIcons), 0);
+	auto& palette = m_Palette.Palette();
+	std::unordered_map<UINT, int> imageOf;
+	for (auto [id, iconId] : CommandIcons) {
+		HICON icon = nullptr;
+		if (FAILED(::LoadIconWithScaleDown(_Module.GetResourceInstance(), MAKEINTRESOURCE(iconId), size, size, &icon)))
+			continue;
+		imageOf[id] = images.AddIcon(icon);
+		::DestroyIcon(icon);
+	}
+	// the menus' commands, added as the app's own: a command read from a menu (AddFromMenu) can't have an image
+	// set afterwards; their states are set as the palette opens (UpdatePaletteStates)
+	palette.ClearCommands();
+	std::function<void(HMENU, std::wstring const&)> add = [&](HMENU menu, std::wstring const& category) {
+		for (int i = 0, count = ::GetMenuItemCount(menu); i < count; i++) {
+			wchar_t text[128]{};
+			if (::GetMenuStringW(menu, i, text, _countof(text), MF_BYPOSITION) <= 0)
+				continue;
+			std::wstring name(text), shortcut;
+			std::erase(name, L'&');
+			if (auto tab = name.find(L'\t'); tab != std::wstring::npos) {
+				shortcut = name.substr(tab + 1);
+				name.resize(tab);
+			}
+			if (auto sub = ::GetSubMenu(menu, i)) {
+				add(sub, category.empty() ? name : category + L" > " + name);
+				continue;
+			}
+			auto id = ::GetMenuItemID(menu, i);
+			if (id == 0 || id == static_cast<UINT>(-1))
+				continue;
+			auto it = imageOf.find(id);
+			palette.AddCommand(id, name.c_str(), category.empty() ? nullptr : category.c_str(), shortcut.empty() ? nullptr : shortcut.c_str(),
+				it == imageOf.end() ? -1 : it->second);
+		}
+	};
+	add(GetMenu(), {});
+	palette.SetImageList(images);
+	if (m_PaletteImages)
+		m_PaletteImages.Destroy();
+	m_PaletteImages.Attach(images.Detach());
+}
+
+void CMainFrame::UpdatePaletteStates() {
+	// enabled and checked as the menus show them (the UI map OnIdle keeps)
+	auto& palette = m_Palette.Palette();
+	for (auto const* entry = m_pUIMap; entry && entry->m_nID != (WORD)-1; entry++) {
+		auto state = UIGetState(entry->m_nID);
+		if (palette.GetCommandState(entry->m_nID) == static_cast<UINT>(-1))
+			continue;
+		palette.SetCommandState(entry->m_nID, ((state & UPDUI_DISABLED) ? CMDPIS_DISABLED : 0) | ((state & UPDUI_CHECKED) ? CMDPIS_CHECKED : 0));
+	}
+}
+
+LRESULT CMainFrame::OnDpiChanged(UINT, WPARAM, LPARAM lParam, BOOL&) {
+	// the suggested size and place, then every icon and font made for the old DPI
+	auto rc = reinterpret_cast<RECT const*>(lParam);
+	SetWindowPos(nullptr, rc, SWP_NOZORDER | SWP_NOACTIVATE);
+	ToolbarHelper::UpdateToolBarImages(m_ToolBar, ToolBarButtons, _countof(ToolBarButtons), ToolBarImageSize);
+	SizeToolBarBand();
+	SetMenuIcons();
+	CreateTabImages();
+	SetPaletteIcons();
+	ApplyUIFont();
+	UpdateCodeFontHandle();
+	UpdateLayout();
+	UpdateStatusParts();
+	return 0;
+}
+
+//
+// Clone: git (Git for Windows) in the background, its progress in the status bar
+//
+
+LRESULT CMainFrame::OnClone(WORD, WORD, HWND, BOOL&) {
+	if (m_Clone) {
+		AtlMessageBox(m_hWnd, L"A clone is already running (File > Cancel Clone stops it).", IDR_MAINFRAME, MB_ICONINFORMATION);
+		return 0;
+	}
+	wchar_t git[MAX_PATH]{};
+	if (!::SearchPathW(nullptr, L"git.exe", nullptr, _countof(git), git, nullptr)) {
+		for (auto candidate : { L"C:\\Program Files\\Git\\cmd\\git.exe", L"C:\\Program Files (x86)\\Git\\cmd\\git.exe" }) {
+			if (::GetFileAttributesW(candidate) != INVALID_FILE_ATTRIBUTES) {
+				wcscpy_s(git, candidate);
+				break;
+			}
+		}
+	}
+	if (!*git) {
+		AtlMessageBox(m_hWnd, L"Cloning uses Git for Windows (git.exe), which isn't installed or on the PATH.\nhttps://git-scm.com/download/win",
+			IDR_MAINFRAME, MB_ICONWARNING);
+		return 0;
+	}
+
+	CCloneDlg dlg;
+	// next to the tree that's open, or in the user's folder
+	std::filesystem::path base = std::filesystem::path(m_LastLocation).parent_path();
+	if (m_LastLocation.empty()) {
+		wchar_t profile[MAX_PATH]{};
+		::GetEnvironmentVariableW(L"USERPROFILE", profile, _countof(profile));
+		base = *profile ? profile : L"C:\\";
+	}
+	dlg.Folder = (base / L"linux.git").wstring();
+	if (dlg.DoModal(m_hWnd) != IDOK)
+		return 0;
+
+	// git clone --progress [--bare] [--no-single-branch --shallow-since=date] -- url folder
+	auto command = std::format(L"\"{}\" clone --progress", git);
+	if (dlg.Bare)
+		command += L" --bare";
+	if (dlg.Since)
+		command += std::format(L" --no-single-branch --shallow-since={:04}-{:02}-{:02}", dlg.SinceDate.wYear, dlg.SinceDate.wMonth, dlg.SinceDate.wDay);
+	command += std::format(L" -- \"{}\" \"{}\"", dlg.Url, dlg.Folder);
+
+	auto state = std::make_shared<CloneState>();
+	state->Folder = dlg.Folder;
+	m_Clone = state;
+	SetStatusText(StatusMessage, std::format(L"Cloning {} into {}...", dlg.Url, dlg.Folder).c_str());
+	m_CloneThread = std::jthread([hWnd = m_hWnd, command, state] {
+		::SetThreadDescription(::GetCurrentThread(), L"Clone");
+		::SetEnvironmentVariableW(L"GIT_TERMINAL_PROMPT", L"0");    // no password prompt nobody can answer
+		SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
+		HANDLE read = nullptr, write = nullptr;
+		if (!::CreatePipe(&read, &write, &sa, 0)) {
+			::PostMessage(hWnd, WM_CLONE_DONE, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(new std::wstring(L"Cannot create a pipe")));
+			return;
+		}
+		::SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0);
+		STARTUPINFOW si{ sizeof(si) };
+		si.dwFlags = STARTF_USESTDHANDLES;
+		si.hStdOutput = si.hStdError = write;
+		PROCESS_INFORMATION pi{};
+		std::wstring line = command;
+		if (!::CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+			::CloseHandle(read);
+			::CloseHandle(write);
+			::PostMessage(hWnd, WM_CLONE_DONE, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(new std::wstring(L"Cannot run git")));
+			return;
+		}
+		::CloseHandle(write);
+		::CloseHandle(pi.hThread);
+		state->Process = pi.hProcess;
+
+		// git writes progress lines ending in \r, messages in \n: the latest one shows
+		std::string pending, last, output;
+		char buffer[4096];
+		DWORD bytes = 0;
+		auto posted = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+		while (::ReadFile(read, buffer, sizeof(buffer), &bytes, nullptr) && bytes > 0) {
+			pending.append(buffer, bytes);
+			size_t at;
+			while ((at = pending.find_first_of("\r\n")) != std::string::npos) {
+				auto text = pending.substr(0, at);
+				pending.erase(0, at + 1);
+				if (text.empty())
+					continue;
+				last = text;
+				if (output.size() < 8000)
+					output += text + "\n";
+			}
+			auto now = std::chrono::steady_clock::now();
+			if (!last.empty() && now - posted > std::chrono::milliseconds(250)) {
+				posted = now;
+				::PostMessage(hWnd, WM_CLONE_PROGRESS, 0, reinterpret_cast<LPARAM>(new std::wstring(ToWide(last))));
+			}
+		}
+		::CloseHandle(read);
+		::WaitForSingleObject(pi.hProcess, INFINITE);
+		DWORD code = 1;
+		::GetExitCodeProcess(pi.hProcess, &code);
+		state->Process = nullptr;
+		::CloseHandle(pi.hProcess);
+		// the end of what it said, for a failure's message
+		auto tail = output.size() > 1500 ? output.substr(output.size() - 1500) : output;
+		::PostMessage(hWnd, WM_CLONE_DONE, code, reinterpret_cast<LPARAM>(new std::wstring(ToWide(tail))));
+		});
+	return 0;
+}
+
+LRESULT CMainFrame::OnCancelClone(WORD, WORD, HWND, BOOL&) {
+	if (m_Clone) {
+		m_Clone->Cancelled = true;
+		if (auto process = m_Clone->Process.load())
+			::TerminateProcess(process, 1);
+	}
+	return 0;
+}
+
+LRESULT CMainFrame::OnCloneProgress(UINT, WPARAM, LPARAM lParam, BOOL&) {
+	std::unique_ptr<std::wstring> text(reinterpret_cast<std::wstring*>(lParam));
+	if (m_Clone)
+		SetStatusText(StatusMessage, (L"Cloning: " + *text).c_str());
+	return 0;
+}
+
+LRESULT CMainFrame::OnCloneDone(UINT, WPARAM code, LPARAM lParam, BOOL&) {
+	std::unique_ptr<std::wstring> output(reinterpret_cast<std::wstring*>(lParam));
+	auto state = std::move(m_Clone);
+	if (m_CloneThread.joinable())
+		m_CloneThread.join();
+	if (!state)
+		return 0;
+	if (state->Cancelled) {
+		SetStatusText(StatusMessage, std::format(L"Clone cancelled; {} is incomplete and can be deleted", state->Folder).c_str());
+		return 0;
+	}
+	if (code != 0) {
+		SetStatusText(StatusMessage, L"Clone failed");
+		AtlMessageBox(m_hWnd, (L"git clone failed:\n\n" + *output).c_str(), IDR_MAINFRAME, MB_ICONERROR);
+		return 0;
+	}
+	SetStatusText(StatusMessage, std::format(L"Cloned into {}", state->Folder).c_str());
+	OpenSourceLocation(state->Folder, {});
+	return 0;
+}
+
 void CMainFrame::SetMenuIcons() {
 	// a 32-bit bitmap with alpha for each item with an icon (hbmpItem): drawn by the menu itself, in light and
 	// dark mode, no owner drawing
-	static constexpr std::pair<UINT, int> icons[] = {
-		{ ID_FILE_OPEN_SOURCE, IDI_OPEN }, { ID_GO_BACK, IDI_BACK }, { ID_GO_FORWARD, IDI_FORWARD }, { ID_GO_DEFINITION, IDI_GOTO },
-		{ ID_GO_REFERENCES, IDI_REFERENCE }, { ID_SEARCH_IN_FILES, IDI_FIND }, { ID_SEARCH_FIND, IDI_FIND }, { ID_EDIT_COPY, IDI_COPY }, { ID_SEARCH_EXPORT, IDI_EXPORT },
-	};
 	for (auto bitmap : m_MenuBitmaps)
 		::DeleteObject(bitmap);
 	m_MenuBitmaps.clear();
 
 	int size = ::GetSystemMetricsForDpi(SM_CXSMICON, ::GetDpiForWindow(m_hWnd));
 	std::unordered_map<UINT, HBITMAP> bitmaps;
-	for (auto [id, iconId] : icons) {
+	for (auto [id, iconId] : CommandIcons) {
 		HICON icon = nullptr;
 		if (FAILED(::LoadIconWithScaleDown(_Module.GetResourceInstance(), MAKEINTRESOURCE(iconId), size, size, &icon)))
 			continue;
@@ -1649,6 +1890,10 @@ LRESULT CMainFrame::OnExportResults(WORD, WORD, HWND, BOOL&) {
 	CShellFileSaveDialog dlg(L"results.txt", FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM, L"txt");
 	COMDLG_FILTERSPEC filters[] = { { L"Text", L"*.txt" }, { L"All files", L"*.*" } };
 	dlg.GetPtr()->SetFileTypes(_countof(filters), filters);
+	// Documents the first time (then the dialog remembers where the last one went)
+	CComPtr<IShellItem> documents;
+	if (SUCCEEDED(::SHGetKnownFolderItem(FOLDERID_Documents, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&documents))))
+		dlg.GetPtr()->SetDefaultFolder(documents);
 	WTLHelper::SuspendHook();
 	auto ok = dlg.DoModal(m_hWnd) == IDOK;
 	WTLHelper::ResumeHook();
@@ -1692,33 +1937,63 @@ LRESULT CMainFrame::OnCallHierarchy(WORD, WORD, HWND, BOOL&) {
 	return 0;
 }
 
-void CMainFrame::RequestCallers(UINT_PTR request, std::string const& name) {
+void CMainFrame::RequestChildren(UINT_PTR request, CCallTreeView::Node const& node) {
 	if (!m_Source)
 		return;
+	// the files to look in: those the index says use the name (a function), the member and the struct (calls through a
+	// pointer), or the struct (the functions stored in its member)
 	auto const& version = m_Source->Version();
+	bool indexed = m_Db.IsOpen() && m_Db.IsVersionIndexed(version);
+	auto filesUsing = [&](std::string const& name) {
+		std::vector<SourceFile> files;
+		if (indexed)
+			files = m_Db.FindReferenceFiles(version, name);
+		else
+			for (auto const& file : AllFiles())
+				if (LanguageFromPath(file.Path) == SourceLanguage::C)
+					files.push_back(file);
+		return files;
+	};
+	auto job = std::make_shared<CallerJob>();
+	job->Node = node;
 	std::vector<SourceFile> files;
-	if (m_Db.IsOpen() && m_Db.IsVersionIndexed(version)) {
-		files = m_Db.FindReferenceFiles(version, name);
+	if (!node.Pointer) {
+		files = filesUsing(node.Name);
+	}
+	else if (node.Callers) {
+		// ->member( in the files that also use the struct: the calls through it (as near as the text tells)
+		files = filesUsing(node.Member);
+		if (indexed) {
+			std::unordered_set<std::string> withStruct;
+			for (auto const& f : m_Db.FindReferenceFiles(version, node.Struct))
+				withStruct.insert(f.Path);
+			std::erase_if(files, [&](SourceFile const& f) { return !withStruct.contains(f.Path); });
+		}
 	}
 	else {
-		for (auto const& file : AllFiles())
-			if (LanguageFromPath(file.Path) == SourceLanguage::C)
-				files.push_back(file);
+		files = filesUsing(node.Struct);
 	}
 	auto threads = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
 	std::vector<std::unique_ptr<IContentReader>> readers;
 	for (unsigned i = 0; i < threads; i++)
 		readers.push_back(m_Source->CreateReader());
-	m_CallerJobs[request] = std::jthread([hWnd = m_hWnd, request, name, readers = std::move(readers), files = std::move(files)](std::stop_token stop) mutable {
-		::SetThreadDescription(::GetCurrentThread(), L"Callers");
-		auto callers = FindCallers(std::move(readers), files, name, stop);
+	m_CallerJobs[request] = std::jthread([hWnd = m_hWnd, request, job, readers = std::move(readers), files = std::move(files)](std::stop_token stop) mutable {
+		::SetThreadDescription(::GetCurrentThread(), L"Call hierarchy");
+		auto const& node = job->Node;
+		if (!node.Pointer)
+			job->Result = FindCallersAndAssignments(std::move(readers), files, node.Name, stop);
+		else if (node.Callers)
+			job->Result.Callers = FindMemberCallers(std::move(readers), files, node.Member, stop);
+		else
+			job->Result.Assignments = FindAssignments(std::move(readers), files, node.Struct, node.Member, stop);
 		if (!stop.stop_requested())
-			::PostMessage(hWnd, WM_CALLERS_DONE, request, reinterpret_cast<LPARAM>(new std::vector<CallerInfo>(std::move(callers))));
+			::PostMessage(hWnd, WM_CALLERS_DONE, request, reinterpret_cast<LPARAM>(new std::shared_ptr<CallerJob>(job)));
 		});
 }
 
 LRESULT CMainFrame::OnCallersDone(UINT, WPARAM request, LPARAM lParam, BOOL&) {
-	std::unique_ptr<std::vector<CallerInfo>> callers(reinterpret_cast<std::vector<CallerInfo>*>(lParam));
+	std::unique_ptr<std::shared_ptr<CallerJob>> holder(reinterpret_cast<std::shared_ptr<CallerJob>*>(lParam));
+	auto& job = **holder;
 	if (auto it = m_CallerJobs.find(request); it != m_CallerJobs.end()) {
 		it->second.join();
 		m_CallerJobs.erase(it);
@@ -1732,18 +2007,52 @@ LRESULT CMainFrame::OnCallersDone(UINT, WPARAM request, LPARAM lParam, BOOL&) {
 			return path.starts_with(archPrefix) ? 1 : 2;
 		return 0;
 	};
-	std::ranges::stable_sort(*callers, {}, [&](CallerInfo const& c) { return group(c.Path); });
-	m_CallTree.AddCallers(request, *callers);
+	auto& callers = job.Result.Callers;
+	auto& assignments = job.Result.Assignments;
+	std::ranges::stable_sort(callers, {}, [&](CallerInfo const& c) { return group(c.Path); });
+	std::ranges::stable_sort(assignments, {}, [&](PointerAssignment const& a) { return group(a.Path); });
+
+	std::vector<CCallTreeView::Node> children;
+	for (auto const& c : callers)
+		children.push_back({ c.Name, c.Kind, c.Path, c.Line, c.Column, true, c.SiteLine, c.SiteColumn, c.Calls, true, false });
+	if (job.Node.Pointer && !job.Node.Callers) {
+		// the functions stored in the member: each at its definition, once
+		std::unordered_set<std::string> seen;
+		for (auto const& a : assignments) {
+			if (!seen.insert(a.Function).second)
+				continue;
+			LookupContext context{ a.Function, a.Path, LookupHint::None, m_PreferredArch };
+			for (auto const& ranked : RankDefinitions(m_Db.FindDefinitions(m_Source->Version(), a.Function), context)) {
+				auto const& d = ranked.Location;
+				if (d.Kind == SymbolKind::Function) {
+					children.push_back({ d.Name, d.Kind, d.Path, d.Line, d.Column, false, 0, 0, 0, false, false });
+					break;
+				}
+			}
+		}
+	}
+	else {
+		// a function: where it's stored in a struct's member, through which it's called too
+		for (auto const& a : assignments) {
+			CCallTreeView::Node pointer{ a.Function, SymbolKind::Variable, a.Path, a.Line, a.Column };
+			pointer.Pointer = true;
+			pointer.Callers = true;
+			pointer.Struct = a.Struct;
+			pointer.Member = a.Member;
+			pointer.Object = a.Object;
+			children.push_back(std::move(pointer));
+		}
+	}
+	m_CallTree.AddChildren(request, std::move(children));
 	return 0;
 }
-
 void CMainFrame::StopCallers() {
 	for (auto& [request, job] : m_CallerJobs)
 		job.request_stop();
 	m_CallerJobs.clear();   // joins
 	MSG msg;
 	while (::PeekMessage(&msg, m_hWnd, WM_CALLERS_DONE, WM_CALLERS_DONE, PM_REMOVE))
-		delete reinterpret_cast<std::vector<CallerInfo>*>(msg.lParam);
+		delete reinterpret_cast<std::shared_ptr<CallerJob>*>(msg.lParam);
 }
 
 std::vector<CCallTreeView::Node> CMainFrame::FindCallees(CCallTreeView::Node const& node) {
@@ -1765,15 +2074,18 @@ std::vector<CCallTreeView::Node> CMainFrame::FindCallees(CCallTreeView::Node con
 		body += lines[i];
 		body += '\n';
 	}
+	auto const definition = body;   // the whole function, its parameters' declarations included
 	auto brace = body.find('{');
+	size_t bodyStart = 0;
 	if (node.Kind != SymbolKind::Macro) {
 		if (brace == std::string::npos)
 			return callees;
-		body.erase(0, brace);
+		bodyStart = brace;
 	}
 	else {
-		body.erase(0, body.find(')') == std::string::npos ? 0 : body.find(')') + 1);   // a macro's parameters aren't calls
+		bodyStart = body.find(')') == std::string::npos ? 0 : body.find(')') + 1;   // a macro's parameters aren't calls
 	}
+	body.erase(0, bodyStart);
 
 	LookupContext context{ {}, node.Path, LookupHint::None, m_PreferredArch };
 	for (auto const& name : ::FindCallees(body)) {
@@ -1788,6 +2100,50 @@ std::vector<CCallTreeView::Node> CMainFrame::FindCallees(CCallTreeView::Node con
 			continue;   // a function pointer, a local: not something to go to
 		auto const& d = it->Location;
 		callees.push_back({ d.Name, d.Kind, d.Path, d.Line, d.Column });
+	}
+
+	// calls through function pointers: f->f_op->open(...) is a call through struct file_operations' open, whose
+	// functions the node lists when it's expanded
+	std::unordered_set<std::string> seen;
+	for (auto const& call : FindMemberCalls(body)) {
+		if (callees.size() >= 300)
+			break;
+		auto const& root = call.Chain.front();
+		// the root's type: a parameter or local of this function, else a global
+		std::optional<TypeName> type;
+		auto offset = bodyStart + call.Offset;
+		if (auto declaration = FindDeclaration(definition, root, offset))
+			type = TypeFromDeclaration(DeclarationPrefix(definition, *declaration));
+		else
+			type = NameType(nullptr, root, -1, 0);
+		// then each member's, up to the one called
+		std::optional<DefinitionLocation> member;
+		for (size_t i = 1; type && i < call.Chain.size(); i++) {
+			member = FindMemberIn(TypeContainers(*type, 0), call.Chain[i]);
+			if (!member)
+				type.reset();
+			else if (i + 1 < call.Chain.size())
+				type = TypeFromDeclaration(TextBeforeName(*member));
+		}
+		if (!type || !member)
+			continue;
+		// the struct the member is in, by its tag (what initializers name): the container holding the member's line
+		std::string structName;
+		for (auto const& container : TypeContainers(*type, 0)) {
+			if (container.Path == member->Path && member->Line >= container.Line && member->Line <= container.EndLine &&
+				(container.Kind == SymbolKind::Struct || container.Kind == SymbolKind::Union)) {
+				structName = container.Name;
+				break;
+			}
+		}
+		if (structName.empty() || !seen.insert(structName + "." + call.Chain.back()).second)
+			continue;
+		auto line = node.Line + static_cast<uint32_t>(std::count(definition.begin(), definition.begin() + offset, '\n'));
+		CCallTreeView::Node pointer{ call.Chain.back(), SymbolKind::Variable, node.Path, line, 0, true, line, 0, 1, false, false };
+		pointer.Pointer = true;
+		pointer.Struct = structName;
+		pointer.Member = call.Chain.back();
+		callees.push_back(std::move(pointer));
 	}
 	return callees;
 }
@@ -2175,7 +2531,6 @@ void CMainFrame::CreatePalette() {
 	m_Palette.SetMaxRows(16);
 	auto& palette = m_Palette.Palette();
 	palette.SetPlaceholder(L"Type a command, or / for files, # for symbols, @ for this file's symbols, : for a line");
-	palette.AddFromMenu(GetMenu());
 	if (!m_PaletteRecent.empty())
 		palette.SetRecent(m_PaletteRecent.c_str());
 
@@ -2214,6 +2569,7 @@ void CMainFrame::CreatePalette() {
 	p.pfnGetItem = GetLineItem;
 	p.flags = CMDPPF_NOFILTER;
 	m_LineProvider = palette.AddProvider(&p);
+	SetPaletteIcons();
 }
 
 void CMainFrame::ShowPalette(PCWSTR prefix) {
@@ -2241,6 +2597,7 @@ void CMainFrame::ShowPalette(PCWSTR prefix) {
 	palette.SetProviderItemCount(m_SymbolsProvider, 0);
 	palette.SetProviderItemCount(m_LineProvider, 0);
 
+	UpdatePaletteStates();
 	m_Palette.Show(prefix);
 	// the caret after the prefix, which typing then follows
 	auto length = static_cast<int>(wcslen(prefix));

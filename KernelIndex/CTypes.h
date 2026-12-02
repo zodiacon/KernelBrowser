@@ -24,6 +24,16 @@ std::optional<TypeName> TypeFromDeclaration(std::string_view textBeforeName);
 // "typedef struct { ... } foo_t;" -> none (its members are the typedef's)
 std::optional<TypeName> TypedefTarget(std::string_view typedefText);
 
+// A C declaration of the word at offset i in (blanked) text: a type before it ("struct rq *rq", "int cpu"), something
+// like ; = , ) [ after it; or a DEFINE_X(word) / DECLARE_X(word) macro
+bool IsDeclarationAt(std::string_view text, size_t i, size_t length);
+
+// Where name is last declared (a parameter or a local) in a function's text, from its start through end; the offset
+std::optional<size_t> FindDeclaration(std::string_view functionText, std::string_view name, size_t end);
+
+// The declaration's text before the name at offset (its type: "struct task_struct *"), back to the previous ; { } ( ,
+std::string DeclarationPrefix(std::string_view text, size_t offset);
+
 // A call's arguments (the text between its parentheses), split at the commas outside nested brackets, trimmed
 std::vector<std::string> SplitArguments(std::string_view inside);
 
@@ -39,6 +49,14 @@ struct CallSite {
 	uint32_t Line{ 0 }, Column{ 0 };
 };
 std::vector<CallSite> FindCallSites(std::string_view text, std::string_view name);
+
+// Calls through members in a body: f->f_op->open(...) is { "f", "f_op", "open" } at open's offset. Calls on
+// something else (a call's result, a cast) aren't listed.
+struct MemberCall {
+	size_t Offset{ 0 };
+	std::vector<std::string> Chain;     // the root, the members, the called member last
+};
+std::vector<MemberCall> FindMemberCalls(std::string_view body);
 
 // The functions (and function-like macros) a body calls, each once, in order of their first call
 std::vector<std::string> FindCallees(std::string_view body);

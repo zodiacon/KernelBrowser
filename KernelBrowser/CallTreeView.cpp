@@ -13,6 +13,12 @@ HWND CCallTreeView::Create(HWND parent, HFONT font, IHost* host) {
 }
 
 std::wstring CCallTreeView::NodeText(Node const& node) {
+	if (node.Pointer) {
+		auto where = std::format(L"{}:{}", ToWide(node.Path), (node.HasSite ? node.SiteLine : node.Line) + 1);
+		if (node.Callers)
+			return std::format(L"through .{} of struct {} ({})    {}", ToWide(node.Member), ToWide(node.Struct), ToWide(node.Object), where);
+		return std::format(L"->{}()  through struct {}    {}", ToWide(node.Member), ToWide(node.Struct), where);
+	}
 	auto name = ToWide(node.Name) + (node.Kind == SymbolKind::Function || node.Kind == SymbolKind::Declaration ? L"()" : L"");
 	auto where = node.HasSite ? std::format(L"{}:{}", ToWide(node.Path), node.SiteLine + 1) : std::format(L"{}:{}", ToWide(node.Path), node.Line + 1);
 	auto calls = node.Calls > 1 ? std::format(L"  ({} calls)", node.Calls) : std::wstring();
@@ -66,11 +72,11 @@ void CCallTreeView::Load(HTREEITEM item) {
 		return;
 	m_Nodes[index].Loaded = true;
 	auto node = m_Nodes[index];   // a copy: inserting may grow the deque (references stay valid, but be safe)
-	if (node.Callers) {
+	if (node.Callers || node.Pointer) {
 		InsertMessage(item, L"Searching...");
 		auto request = ++m_NextRequest;
 		m_Pending[request] = item;
-		m_Host->RequestCallers(request, node.Name);
+		m_Host->RequestChildren(request, node);
 		return;
 	}
 	auto callees = m_Host->FindCallees(node);
@@ -83,7 +89,7 @@ void CCallTreeView::Load(HTREEITEM item) {
 	}
 }
 
-void CCallTreeView::AddCallers(UINT_PTR request, std::vector<CallerInfo> const& callers) {
+void CCallTreeView::AddChildren(UINT_PTR request, std::vector<Node> children) {
 	auto it = m_Pending.find(request);
 	if (it == m_Pending.end())
 		return;
@@ -95,13 +101,11 @@ void CCallTreeView::AddCallers(UINT_PTR request, std::vector<CallerInfo> const& 
 		m_Tree.DeleteItem(child);
 		child = next;
 	}
-	if (callers.empty())
-		InsertMessage(item, L"(no callers found)");
-	for (auto const& caller : callers) {
-		Node node{ caller.Name, caller.Kind, caller.Path, caller.Line, caller.Column, true, caller.SiteLine, caller.SiteColumn,
-			caller.Calls, true, false };
-		auto text = NodeText(node);
-		Insert(item, std::move(node), text, true);
+	if (children.empty())
+		InsertMessage(item, L"(none found)");
+	for (auto& child : children) {
+		auto text = NodeText(child);
+		Insert(item, std::move(child), text, true);
 	}
 	m_Tree.Expand(item);
 }

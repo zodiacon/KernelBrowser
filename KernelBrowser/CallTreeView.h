@@ -21,18 +21,23 @@ public:
 		uint32_t SiteLine{ 0 }, SiteColumn{ 0 }, Calls{ 0 };
 		bool Callers{ true };                   // what its children are: its callers, or its callees
 		bool Loaded{ false };
+		// a function pointer: a struct's member a function is stored in (calls to: the initializer; calls from:
+		// the call through it); Path and Line are where
+		bool Pointer{ false };
+		std::string Struct, Member, Object;
 	};
 
 	struct IHost {
 		virtual void NavigateTo(std::string const& path, int line, int column, int length) = 0;
-		// finds the callers of name in the background, then calls AddCallers(request, ...)
-		virtual void RequestCallers(UINT_PTR request, std::string const& name) = 0;
+		// a node's children found in the background (a function's callers, a pointer's callers or the functions
+		// stored in it), then given with AddChildren(request, ...)
+		virtual void RequestChildren(UINT_PTR request, Node const& node) = 0;
 		virtual std::vector<Node> FindCallees(Node const& node) = 0;
 	};
 
 	HWND Create(HWND parent, HFONT font, IHost* host);
 	void ShowRoot(Node root);
-	void AddCallers(UINT_PTR request, std::vector<CallerInfo> const& callers);
+	void AddChildren(UINT_PTR request, std::vector<Node> children);
 	void Clear();
 	void SetFont(HFONT font) { m_Tree.SetFont(font); }
 	bool IsWaiting(UINT_PTR request) const { return m_Pending.contains(request); }

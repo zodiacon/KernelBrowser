@@ -47,53 +47,6 @@ namespace {
 	constexpr int IndicatorFind = 10;       // the find bar's matches
 	constexpr int IndicatorInactive = 11;   // lines the loaded .config's #if's leave out: dimmed text
 
-	// a C declaration of word at offset i in (blanked) text: a type before it ("struct rq *rq", "int cpu",
-	// "unsigned long flags"), something like ; = , ) [ after it; or a DEFINE_X(word) / DECLARE_X(word) macro
-	bool IsDeclarationAt(std::string_view text, size_t i, size_t length) {
-		auto after = i + length;
-		while (after < text.size() && (text[after] == ' ' || text[after] == '\t'))
-			after++;
-		if (after >= text.size())
-			return false;
-		char next = text[after];
-		bool assignment = next == '=' && (after + 1 >= text.size() || text[after + 1] != '=');
-		if (next != ';' && next != ',' && next != ')' && next != '[' && !assignment)
-			return false;
-
-		auto skipBack = [&](size_t& j, std::string_view chars) {
-			while (j > 0 && chars.find(text[j - 1]) != std::string_view::npos)
-				j--;
-		};
-		size_t j = i;
-		skipBack(j, " \t\r\n");
-		// DEFINE_WAIT(wait), DECLARE_BITMAP(mask, ...)
-		if (j > 0 && text[j - 1] == '(') {
-			size_t k = j - 1;
-			skipBack(k, " \t");
-			auto end = k;
-			while (k > 0 && IsIdentChar(text[k - 1]))
-				k--;
-			auto macro = text.substr(k, end - k);
-			return macro.starts_with("DEFINE_") || macro.starts_with("DECLARE_");
-		}
-		skipBack(j, " \t\r\n*");
-		auto typeEnd = j;
-		while (j > 0 && IsIdentChar(text[j - 1]))
-			j--;
-		auto type = text.substr(j, typeEnd - j);
-		if (type.empty() || !IsIdentStart(type[0]))
-			return false;
-		static constexpr std::string_view statements[] = { "return", "else", "case", "goto", "sizeof", "typeof", "do", "__typeof__" };
-		if (std::ranges::find(statements, type) != std::end(statements))
-			return false;
-		// what's before the type: the start of a statement or parameter, or more of the type (struct, const...)
-		skipBack(j, " \t\r\n");
-		if (j == 0)
-			return true;
-		char before = text[j - 1];
-		return before == '{' || before == '}' || before == ';' || before == '(' || before == ',' || before == ')' || IsIdentChar(before);
-	}
-
 	constexpr char const* KconfigKeywords =
 		"config menuconfig menu endmenu choice endchoice if endif source rsource osource orsource comment mainmenu "
 		"depends on select imply default def_bool def_tristate bool tristate string hex int prompt help range visible "
@@ -637,14 +590,9 @@ std::optional<Sci_Position> CSourceView::FindLocalDeclaration(Sci_Position wordS
 		return std::nullopt;
 	// its parameters and the declarations before the word (the word itself may be one)
 	auto from = Sci(SCI_POSITIONFROMLINE, function->Line);
-	auto text = BlankCommentsAndStrings(TextRange(from, wordStart + static_cast<Sci_Position>(word.size())));
-	std::optional<Sci_Position> found;
-	for (size_t i = text.find(word); i != std::string::npos; i = text.find(word, i + 1)) {
-		bool whole = (i == 0 || !IsIdentChar(text[i - 1])) && (i + word.size() >= text.size() || !IsIdentChar(text[i + word.size()]));
-		if (whole && IsDeclarationAt(text, i, word.size()))
-			found = from + static_cast<Sci_Position>(i);
-	}
-	return found;
+	auto text = TextRange(from, wordStart + static_cast<Sci_Position>(word.size()));
+	auto found = FindDeclaration(text, word, text.size());
+	return found ? std::optional<Sci_Position>(from + static_cast<Sci_Position>(*found)) : std::nullopt;
 }
 
 CSourceView::Link CSourceView::FindRstLink(Sci_Position pos) const {
@@ -687,11 +635,10 @@ std::optional<std::string> CSourceView::LocalDeclarationPrefix(Sci_Position word
 	auto declaration = FindLocalDeclaration(wordStart, word);
 	if (!declaration)
 		return std::nullopt;
-	// back to the start of the declaration: the previous ; { } ( or , (blanked: comments and strings don't count)
+	// back to the start of the declaration: the previous ; { } ( or ,
 	auto from = std::max<Sci_Position>(0, *declaration - 400);
-	auto text = BlankCommentsAndStrings(TextRange(from, *declaration));
-	auto start = text.find_last_of(";{}(,");
-	return text.substr(start == std::string::npos ? 0 : start + 1);
+	auto text = TextRange(from, *declaration);
+	return DeclarationPrefix(text, text.size());
 }
 
 std::optional<MemberAccess> CSourceView::MemberAccessAt(Sci_Position memberStart) const {

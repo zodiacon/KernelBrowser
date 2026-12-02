@@ -104,6 +104,72 @@ std::optional<TypeName> TypedefTarget(std::string_view typedefText) {
 	return std::nullopt;
 }
 
+bool IsDeclarationAt(std::string_view text, size_t i, size_t length) {
+	auto after = i + length;
+	while (after < text.size() && (text[after] == ' ' || text[after] == '\t'))
+		after++;
+	if (after >= text.size())
+		return false;
+	char next = text[after];
+	bool assignment = next == '=' && (after + 1 >= text.size() || text[after + 1] != '=');
+	if (next != ';' && next != ',' && next != ')' && next != '[' && !assignment)
+		return false;
+
+	auto skipBack = [&](size_t& j, std::string_view chars) {
+		while (j > 0 && chars.find(text[j - 1]) != std::string_view::npos)
+			j--;
+	};
+	size_t j = i;
+	skipBack(j, " \t\r\n");
+	// DEFINE_WAIT(wait), DECLARE_BITMAP(mask, ...)
+	if (j > 0 && text[j - 1] == '(') {
+		size_t k = j - 1;
+		skipBack(k, " \t");
+		auto end = k;
+		while (k > 0 && IsIdentChar(text[k - 1]))
+			k--;
+		auto macro = text.substr(k, end - k);
+		return macro.starts_with("DEFINE_") || macro.starts_with("DECLARE_");
+	}
+	skipBack(j, " \t\r\n*");
+	auto typeEnd = j;
+	while (j > 0 && IsIdentChar(text[j - 1]))
+		j--;
+	auto type = text.substr(j, typeEnd - j);
+	if (type.empty() || !IsIdentStart(type[0]))
+		return false;
+	static constexpr std::string_view statements[] = { "return", "else", "case", "goto", "sizeof", "typeof", "do", "__typeof__" };
+	if (std::ranges::find(statements, type) != std::end(statements))
+		return false;
+	// what's before the type: the start of a statement or parameter, or more of the type (struct, const...)
+	skipBack(j, " \t\r\n");
+	if (j == 0)
+		return true;
+	char before = text[j - 1];
+	return before == '{' || before == '}' || before == ';' || before == '(' || before == ',' || before == ')' || IsIdentChar(before);
+}
+
+std::optional<size_t> FindDeclaration(std::string_view functionText, std::string_view name, size_t end) {
+	if (name.empty())
+		return std::nullopt;
+	auto blanked = BlankCommentsAndStrings(functionText.substr(0, std::min(end, functionText.size())));
+	std::string_view text = blanked;
+	std::optional<size_t> found;
+	for (size_t i = text.find(name); i != std::string_view::npos; i = text.find(name, i + 1)) {
+		bool whole = (i == 0 || !IsIdentChar(text[i - 1])) && (i + name.size() >= text.size() || !IsIdentChar(text[i + name.size()]));
+		if (whole && IsDeclarationAt(text, i, name.size()))
+			found = i;
+	}
+	return found;
+}
+
+std::string DeclarationPrefix(std::string_view text, size_t offset) {
+	auto from = offset > 400 ? offset - 400 : 0;
+	auto blanked = BlankCommentsAndStrings(text.substr(from, offset - from));
+	auto start = blanked.find_last_of(";{}(,");
+	return blanked.substr(start == std::string::npos ? 0 : start + 1);
+}
+
 std::vector<std::string> SplitArguments(std::string_view inside) {
 	std::vector<std::string> arguments;
 	int depth = 0;
@@ -172,6 +238,78 @@ std::vector<CallSite> FindCallSites(std::string_view source, std::string_view na
 		sites.push_back({ line, static_cast<uint32_t>(i - lineStart) });
 	}
 	return sites;
+}
+
+std::vector<MemberCall> FindMemberCalls(std::string_view source) {
+	std::vector<MemberCall> calls;
+	auto blanked = BlankCommentsAndStrings(source);
+	std::string_view text = blanked;
+	auto skipBack = [&](size_t p) {   // the index after the last non-space before p
+		while (p > 0 && (text[p - 1] == ' ' || text[p - 1] == '\t' || text[p - 1] == '\r' || text[p - 1] == '\n'))
+			p--;
+		return p;
+	};
+	// the operator ending at p (exclusive): . or ->; 0 for none
+	auto operatorBefore = [&](size_t p) -> size_t {
+		if (p > 0 && text[p - 1] == '.')
+			return 1;
+		if (p > 1 && text[p - 1] == '>' && text[p - 2] == '-')
+			return 2;
+		return 0;
+	};
+	for (size_t i = 0; i < text.size();) {
+		if (!IsIdentStart(text[i]) || (i > 0 && IsIdentChar(text[i - 1]))) {
+			i++;
+			continue;
+		}
+		auto start = i;
+		while (i < text.size() && IsIdentChar(text[i]))
+			i++;
+		auto next = text.find_first_not_of(" \t\r\n", i);
+		if (next == std::string_view::npos || text[next] != '(')
+			continue;
+		auto p = skipBack(start);
+		auto op = operatorBefore(p);
+		if (!op)
+			continue;
+		// back through the chain: names joined by . and ->, an index ([...]) skipped
+		std::vector<std::string> chain{ std::string(text.substr(start, i - start)) };
+		bool complete = false;
+		p -= op;
+		while (true) {
+			p = skipBack(p);
+			while (p > 0 && text[p - 1] == ']') {
+				int depth = 0;
+				size_t q = p;
+				while (q > 0) {
+					q--;
+					if (text[q] == ']')
+						depth++;
+					else if (text[q] == '[' && --depth == 0)
+						break;
+				}
+				p = skipBack(q);
+			}
+			auto end = p;
+			while (p > 0 && IsIdentChar(text[p - 1]))
+				p--;
+			if (p == end || !IsIdentStart(text[p]))
+				break;   // a call's result, a cast, a parenthesized expression
+			chain.emplace_back(text.substr(p, end - p));
+			auto before = skipBack(p);
+			auto nextOp = operatorBefore(before);
+			if (!nextOp) {
+				complete = !IsCKeyword(chain.back());
+				break;
+			}
+			p = before - nextOp;
+		}
+		if (!complete || chain.size() < 2)
+			continue;
+		std::ranges::reverse(chain);
+		calls.push_back({ start, std::move(chain) });
+	}
+	return calls;
 }
 
 std::vector<std::string> FindCallees(std::string_view body) {

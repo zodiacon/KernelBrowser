@@ -103,6 +103,7 @@
     <ClInclude Include="AboutDlg.h" />
     <ClInclude Include="BottomPane.h" />
     <ClInclude Include="CallTreeView.h" />
+    <ClInclude Include="CloneDlg.h" />
     <ClInclude Include="DiffPage.h" />
     <ClInclude Include="FileTree.h" />
     <ClInclude Include="FindBar.h" />

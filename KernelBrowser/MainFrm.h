@@ -20,6 +20,7 @@
 #include "CallTreeView.h"
 #include "DiffPage.h"
 #include "HistoryView.h"
+#include "CloneDlg.h"
 #include <GitHistory.h>
 #include "ToolPanel.h"
 #include "resource.h"
@@ -64,7 +65,7 @@ public:
 	std::string DescribeDefinition(DefinitionLocation const& definition, size_t others) override;
 
 	// CCallTreeView::IHost (NavigateTo is IMainFrame's)
-	void RequestCallers(UINT_PTR request, std::string const& name) override;
+	void RequestChildren(UINT_PTR request, CCallTreeView::Node const& node) override;
 	std::vector<CCallTreeView::Node> FindCallees(CCallTreeView::Node const& node) override;
 
 	BEGIN_MSG_MAP(CMainFrame)
@@ -80,6 +81,9 @@ public:
 		MESSAGE_HANDLER(WM_CALLERS_DONE, OnCallersDone)
 		MESSAGE_HANDLER(WM_BLAME_DONE, OnBlameDone)
 		MESSAGE_HANDLER(WM_HISTORY_DONE, OnHistoryDone)
+		MESSAGE_HANDLER(WM_CLONE_PROGRESS, OnCloneProgress)
+		MESSAGE_HANDLER(WM_CLONE_DONE, OnCloneDone)
+		MESSAGE_HANDLER(WM_DPICHANGED, OnDpiChanged)
 		MESSAGE_HANDLER(WM_TIMER, OnTimer)
 		NOTIFY_HANDLER(IDC_PALETTE, CMDPN_EXECUTE, OnPaletteExecute)
 		NOTIFY_HANDLER(IDC_PALETTE, CMDPN_QUERY, OnPaletteQuery)
@@ -91,6 +95,8 @@ public:
 		COMMAND_HANDLER(IDC_VERSION_COMBO, CBN_SELCHANGE, OnVersionChanged)
 		COMMAND_HANDLER(IDC_ARCH_COMBO, CBN_SELCHANGE, OnArchChanged)
 		COMMAND_ID_HANDLER(ID_FILE_OPEN_SOURCE, OnOpenSource)
+		COMMAND_ID_HANDLER(ID_FILE_CLONE, OnClone)
+		COMMAND_ID_HANDLER(ID_FILE_CANCEL_CLONE, OnCancelClone)
 		COMMAND_ID_HANDLER(ID_APP_EXIT, OnExit)
 		COMMAND_ID_HANDLER(ID_GO_BACK, OnGoBack)
 		COMMAND_ID_HANDLER(ID_GO_FORWARD, OnGoForward)
@@ -145,9 +151,22 @@ private:
 	static constexpr UINT WM_SEARCH_HITS = WM_APP + 11;       // lParam: std::vector<SearchHit>*
 	static constexpr UINT WM_SEARCH_PROGRESS = WM_APP + 12;   // lParam: per mille done
 	static constexpr UINT WM_SEARCH_DONE = WM_APP + 13;       // lParam: SearchStats*
-	static constexpr UINT WM_CALLERS_DONE = WM_APP + 14;      // wParam: the request, lParam: std::vector<CallerInfo>*
+	static constexpr UINT WM_CALLERS_DONE = WM_APP + 14;      // wParam: the request, lParam: std::shared_ptr<CallerJob>*
+
+	struct CallerJob {
+		CCallTreeView::Node Node;     // whose children
+		CallersResult Result;
+	};
 	static constexpr UINT WM_BLAME_DONE = WM_APP + 15;        // lParam: BlameJob* (the frame deletes it)
 	static constexpr UINT WM_HISTORY_DONE = WM_APP + 16;      // wParam: the generation, lParam: std::vector<FileChange>*
+	static constexpr UINT WM_CLONE_PROGRESS = WM_APP + 17;    // lParam: std::wstring* (git's latest line)
+	static constexpr UINT WM_CLONE_DONE = WM_APP + 18;        // wParam: git's exit code, lParam: std::wstring* (its last lines)
+
+	struct CloneState {
+		std::atomic<HANDLE> Process{ nullptr };
+		std::atomic<bool> Cancelled{ false };
+		std::wstring Folder;
+	};
 
 	struct BlameJob {
 		std::string Path, Version;
@@ -158,6 +177,7 @@ private:
 	static constexpr int ToolBarImageSize = 20;   // at 96 DPI
 	static constexpr ToolBarButtonInfo ToolBarButtons[] = {
 		{ ID_FILE_OPEN_SOURCE, IDI_OPEN },
+		{ ID_FILE_CLONE, IDI_CLONE },
 		{ 0 },
 		{ ID_GO_BACK, IDI_BACK },
 		{ ID_GO_FORWARD, IDI_FORWARD },
@@ -202,6 +222,14 @@ private:
 	void RefreshCodeFont();
 	LRESULT OnQuickInfo(WORD, WORD, HWND, BOOL&);
 	LRESULT OnCallHierarchy(WORD, WORD, HWND, BOOL&);
+	LRESULT OnClone(WORD, WORD, HWND, BOOL&);
+	LRESULT OnCancelClone(WORD, WORD, HWND, BOOL&);
+	LRESULT OnCloneProgress(UINT, WPARAM, LPARAM, BOOL&);
+	LRESULT OnCloneDone(UINT, WPARAM, LPARAM, BOOL&);
+	LRESULT OnDpiChanged(UINT, WPARAM, LPARAM, BOOL&);
+	void SizeToolBarBand();
+	void SetPaletteIcons();         // the palette's commands (the menus'), with their icons
+	void UpdatePaletteStates();
 	LRESULT OnCompare(WORD, WORD, HWND, BOOL&);
 	LRESULT OnFileHistory(WORD, WORD, HWND, BOOL&);
 	LRESULT OnBlame(WORD, WORD, HWND, BOOL&);
@@ -358,6 +386,9 @@ private:
 	int m_VersionsProvider{ 0 };
 	std::vector<std::wstring> m_VersionItems;          // the palette's ~ list: the versions to compare with
 	std::string m_CompareFile;
+	std::shared_ptr<CloneState> m_Clone;               // while a clone runs
+	std::jthread m_CloneThread;
+	CImageList m_PaletteImages;
 	CToolPanel m_ToolPanel;
 	CToolBarCtrl m_ToolBar;
 	std::vector<HBITMAP> m_MenuBitmaps;

@@ -19,6 +19,10 @@
 #define IDI_FILE_XML                    213
 #define IDI_FILE_BINARY                 214
 #define IDI_OPEN                        215
+#define IDI_FILE_HELP                   216
+#define IDI_HISTORY                     217
+#define IDI_CLONE                       218
+#define IDD_CLONE                       102
 
 #define IDC_VERSION_COMBO               1001
 #define IDC_ARCH_COMBO                  1002
@@ -29,6 +33,12 @@
 #define IDC_WHOLE_WORD                  1007
 #define IDC_REGEX                       1008
 #define IDC_CODE_ONLY                   1009
+#define IDC_CLONE_URL                   1010
+#define IDC_CLONE_FOLDER                1011
+#define IDC_CLONE_BROWSE                1012
+#define IDC_CLONE_BARE                  1013
+#define IDC_CLONE_SINCE                 1014
+#define IDC_CLONE_DATE                  1015
 
 #define ID_FILE_OPEN_SOURCE             32771
 #define ID_GO_BACK                      32772
@@ -73,14 +83,16 @@
 #define ID_EDIT_COPY_PATH               32811
 #define ID_EDIT_COPY_LOCATION           32812
 #define ID_SEARCH_EXPORT                32813
+#define ID_FILE_CLONE                   32814
+#define ID_FILE_CANCEL_CLONE            32815
 
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        216
-#define _APS_NEXT_COMMAND_VALUE         32814
-#define _APS_NEXT_CONTROL_VALUE         1010
+#define _APS_NEXT_RESOURCE_VALUE        219
+#define _APS_NEXT_COMMAND_VALUE         32816
+#define _APS_NEXT_CONTROL_VALUE         1016
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

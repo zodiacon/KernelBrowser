@@ -50,6 +50,45 @@ TEST(Calls, CallersInText) {
 	EXPECT_EQ(callers[1].Kind, SymbolKind::Macro);
 }
 
+TEST(Calls, ThroughPointers) {
+	std::string_view text =
+		"static const struct file_operations demo_fops = {\n"   // 0
+		"\t.owner\t\t= THIS_MODULE,\n"                         // 1
+		"\t.open\t\t= demo_open,\n"                            // 2
+		"\t.read\t\t= &demo_read,\n"                           // 3
+		"\t.llseek\t\t= no_llseek + 0,\n"                      // 4: an expression
+		"};\n"                                                  // 5
+		"static int user(struct file *f)\n"                     // 6
+		"{\n"                                                   // 7
+		"\treturn f->f_op->open(f) + f->f_op.read (f);\n"      // 8
+		"}\n";
+	auto all = FindAssignmentsInText(text, "d.c", {}, {}, {});
+	ASSERT_EQ(all.size(), 3u);   // owner (THIS_MODULE reads like a name too), open, read
+	auto open = FindAssignmentsInText(text, "d.c", "demo_open", {}, {});
+	ASSERT_EQ(open.size(), 1u);
+	EXPECT_EQ(open[0].Struct, "file_operations");
+	EXPECT_EQ(open[0].Member, "open");
+	EXPECT_EQ(open[0].Object, "demo_fops");
+	EXPECT_EQ(open[0].Line, 2u);
+	EXPECT_EQ(FindAssignmentsInText(text, "d.c", {}, "file_operations", "read").size(), 1u);
+	EXPECT_TRUE(FindAssignmentsInText(text, "d.c", {}, "inode_operations", "open").empty());
+
+	CParser parser;
+	auto callers = FindMemberCallersInText(text, "d.c", "open", parser.Parse(text));
+	ASSERT_EQ(callers.size(), 1u);
+	EXPECT_EQ(callers[0].Name, "user");
+	EXPECT_EQ(callers[0].SiteLine, 8u);
+
+	auto memberCalls = FindMemberCalls("{ f->f_op->open(f); ops[i].release (x); get()->run(); }");
+	ASSERT_EQ(memberCalls.size(), 2u);   // not get()->run(): a call's result
+	EXPECT_EQ(memberCalls[0].Chain, (std::vector<std::string>{ "f", "f_op", "open" }));
+	EXPECT_EQ(memberCalls[1].Chain, (std::vector<std::string>{ "ops", "release" }));
+
+	auto declaration = FindDeclaration(text.substr(text.find("static int user")), "f", 60);
+	ASSERT_TRUE(declaration);
+	EXPECT_EQ(TypeFromDeclaration(DeclarationPrefix(text.substr(text.find("static int user")), *declaration)), (TypeName{ "file", true }));
+}
+
 TEST(Types, Calls) {
 	std::string_view text =
 		"static void f(void)\n"
