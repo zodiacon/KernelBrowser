@@ -161,6 +161,7 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_GO_SYSCALLS_TAB, m_Source != nullptr);
 	UIEnable(ID_GO_LAYOUT, view != nullptr);
 	UIEnable(ID_GO_COMPARE_LAYOUT, view != nullptr);
+	UIEnable(ID_GO_PADDING, m_Source != nullptr);
 	UIEnable(ID_SEARCH_IOCTLS, m_Source != nullptr);
 	UIEnable(ID_SEARCH_IOCTLS_TAB, m_Source != nullptr);
 	UISetCheck(ID_WINDOW_SPLIT_EDITOR, SideVisible());
@@ -1271,6 +1272,8 @@ void CMainFrame::ApplyUIFont() {
 	for (auto page : m_IoctlPages)
 		page->SetFont(font);
 	for (auto page : m_LayoutComparePages)
+		page->SetFont(font);
+	for (auto page : m_PaddingPages)
 		page->SetFont(font);
 	for (auto page : m_CommitPages)
 		page->SetFont(font, m_CodeFont);
@@ -2541,8 +2544,27 @@ void CMainFrame::OpenCommit(std::string const& commit) {
 	for (auto page : m_CommitPages)
 		if (page->Info().Id.starts_with(commit) && ShowListPage(page))
 			return;
-	CWaitCursor wait;
-	auto info = GitCommitInfo(m_Source->Location(), commit);
+	// a big merge's files and their line counts take seconds: not on this thread
+	auto generation = ++m_CommitGeneration;
+	SetStatusText(StatusMessage, std::format(L"Reading commit {}...", ToWide(commit.substr(0, 12))).c_str());
+	std::thread([hWnd = m_hWnd, generation, repository = m_Source->Location(), commit] {
+		::SetThreadDescription(::GetCurrentThread(), L"Commit");
+		auto done = new CommitDone{ repository, GitCommitInfo(repository, commit) };
+		if (!::PostMessage(hWnd, WM_COMMIT_DONE, generation, reinterpret_cast<LPARAM>(done)))
+			delete done;
+		}).detach();
+}
+
+LRESULT CMainFrame::OnCommitDone(UINT, WPARAM generation, LPARAM lParam, BOOL&) {
+	std::unique_ptr<CommitDone> done(reinterpret_cast<CommitDone*>(lParam));
+	// another asked for since, or another tree open
+	if (generation != m_CommitGeneration || !m_Source || done->Repository != m_Source->Location())
+		return 0;
+	ShowCommitPage(std::move(done->Info));
+	return 0;
+}
+
+void CMainFrame::ShowCommitPage(CommitInfo info) {
 	if (!info.Error.empty()) {
 		::MessageBeep(MB_ICONWARNING);
 		SetStatusText(StatusMessage, std::format(L"Show Commit: {}", ToWide(info.Error)).c_str());
@@ -2590,6 +2612,7 @@ void CMainFrame::OpenCommit(std::string const& commit) {
 	m_CommitPages.insert(page);
 	m_ListPages.insert(page);
 	Tabs().AddPage(page->m_hWnd, page->Title().c_str(), TabImageFor("commit.txt"), page);
+	SetStatusText(StatusMessage, L"");
 	page->SetFocus();
 }
 
@@ -3324,12 +3347,17 @@ LRESULT CMainFrame::OnShowLayout(WORD, WORD, HWND, BOOL&) {
 	auto found = LayoutAtCaret("Struct Layout");
 	if (!found)
 		return 0;
-	auto& [name, layout] = *found;
+	ShowLayoutPage(found->first, std::move(found->second));
+	return 0;
+}
+
+void CMainFrame::ShowLayoutPage(std::string const& name, StructLayout layout) {
 	// one tab for a type in a version and model: an open one is shown
 	auto key = std::format("{}|{}|{}|{}", m_Source->Version(), LayoutModel().Name, m_Config ? m_ConfigPath.size() : 0, name);
 	for (auto page : m_LayoutPages)
 		if (page->Key == key && ShowListPage(page))
-			return 0;
+			return;
+	auto path = layout.Path;
 	std::wstring summary;
 	if (layout.Complete) {
 		summary = std::format(L"{} bytes", layout.Size);
@@ -3352,7 +3380,145 @@ LRESULT CMainFrame::OnShowLayout(WORD, WORD, HWND, BOOL&) {
 	page->Create(Tabs(), title, std::move(summary), std::move(layout), m_UIFont);
 	m_LayoutPages.insert(page);
 	m_ListPages.insert(page);
-	Tabs().AddPage(page->m_hWnd, title.c_str(), TabImageFor(found->second.Path), page);
+	Tabs().AddPage(page->m_hWnd, title.c_str(), TabImageFor(path), page);
+	page->SetFocus();
+}
+
+LRESULT CMainFrame::OnPaddingReport(WORD, WORD, HWND, BOOL&) {
+	if (!m_Source || !m_Db.IsOpen() || !m_Db.IsVersionIndexed(m_Source->Version())) {
+		::MessageBeep(MB_ICONWARNING);
+		SetStatusText(StatusMessage, L"Padding Report: the version isn't indexed yet");
+		return 0;
+	}
+	// one for a version, model and .config: an open one shown, one being made left to finish
+	auto model = LayoutModel();
+	auto key = std::format("{}|{}|{}|{}", m_Source->Version(), m_PreferredArch, model.Name, m_Config ? ToUtf8(m_ConfigPath) : std::string());
+	for (auto page : m_PaddingPages)
+		if (page->Key == key && ShowListPage(page))
+			return 0;
+	if (m_PaddingKey == key) {
+		SetStatusText(StatusMessage, L"Padding Report: still laying them out...");
+		return 0;
+	}
+	if (m_PaddingJob.joinable()) {
+		m_PaddingJob.request_stop();
+		m_PaddingJob.join();
+	}
+	auto generation = ++m_PaddingGeneration;
+	m_PaddingKey = key;
+	SetStatusText(StatusMessage, L"Padding Report: laying out every struct...");
+	std::shared_ptr<KernelConfig const> config = m_Config ? std::make_shared<KernelConfig>(*m_Config) : nullptr;
+	m_PaddingJob = std::jthread([hWnd = m_hWnd, generation, key, dbPath = m_DbPath, version = m_Source->Version(), files = AllFiles(),
+		reader = m_Source->CreateReader(), arch = m_PreferredArch, model, config](std::stop_token stop) mutable {
+		::SetThreadDescription(::GetCurrentThread(), L"Padding report");
+		auto start = std::chrono::steady_clock::now();
+		auto result = std::make_unique<PaddingResult>();
+		result->Key = key;
+		SymbolDb db;
+		if (db.Open(dbPath)) {
+			SymbolKind kinds[] = { SymbolKind::Struct, SymbolKind::Union };
+			auto all = db.DefinitionsOfKinds(version, kinds);
+			std::erase_if(all, [&](DefinitionLocation const& d) { return !IsPaddingCandidate(d.Path, arch); });
+			result->Candidates = all.size();
+			MemberResolver resolver(db, version, files, std::move(reader), arch);
+			resolver.Model = model;
+			if (config) {
+				resolver.ConfigValue = [config](std::string const& name) -> std::optional<std::string> {
+					auto it = config->Values.find(name);
+					return it == config->Values.end() ? std::string() : it->second;
+				};
+				resolver.InactiveLines = [config](std::string const&, std::string_view text) {
+					std::vector<std::pair<uint32_t, uint32_t>> ranges;
+					for (auto const& r : FindInactiveLines(text, *config))
+						ranges.emplace_back(r.First, r.Last);
+					return ranges;
+				};
+			}
+			for (size_t i = 0; i < all.size(); i++) {
+				if (stop.stop_requested())
+					return;
+				auto layout = resolver.Layout(all[i]);
+				if (layout && layout->Complete) {
+					CPaddingPage::Row row{ std::move(all[i]), layout->Size, layout->Holes, layout->HoleBytes, layout->Padding };
+					row.Members = static_cast<uint32_t>(std::ranges::count_if(layout->Fields, [](LayoutField const& f) { return !f.Hole; }));
+					result->Rows.push_back(std::move(row));
+				}
+				else
+					result->Incomplete++;
+				if ((i + 1) % 2000 == 0) {
+					resolver.TrimCaches();
+					::PostMessage(hWnd, WM_PADDING_PROGRESS, generation, static_cast<LPARAM>((i + 1) * 1000 / all.size()));
+				}
+			}
+		}
+		result->Seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+		if (!stop.stop_requested() && ::PostMessage(hWnd, WM_PADDING_DONE, generation, reinterpret_cast<LPARAM>(result.get())))
+			result.release();
+		});
+	return 0;
+}
+
+LRESULT CMainFrame::OnPaddingProgress(UINT, WPARAM generation, LPARAM permille, BOOL&) {
+	if (generation == m_PaddingGeneration && !m_PaddingKey.empty())
+		SetStatusText(StatusMessage, std::format(L"Padding Report: {}% laid out...", permille / 10).c_str());
+	return 0;
+}
+
+LRESULT CMainFrame::OnPaddingDone(UINT, WPARAM generation, LPARAM lParam, BOOL&) {
+	std::unique_ptr<PaddingResult> result(reinterpret_cast<PaddingResult*>(lParam));
+	if (generation != m_PaddingGeneration)
+		return 0;
+	if (m_PaddingJob.joinable())
+		m_PaddingJob.join();
+	m_PaddingKey.clear();
+	// another version or tree since: its report would say another's
+	if (!m_Source || !result->Key.starts_with(m_Source->Version() + "|"))
+		return 0;
+	auto count = result->Rows.size();
+	auto summary = std::format(L"{} structs and unions laid out ({} couldn't be: a member's size isn't known), {:.1f} s;  {}", count,
+		result->Incomplete, result->Seconds, ToWide(LayoutAssumption()));
+	auto page = new CPaddingPage;
+	page->Key = result->Key;
+	page->OnDestroyed = [this](CPaddingPage* p) { m_PaddingPages.erase(p); m_ListPages.erase(p); };
+	page->OnOpen = [this](CPaddingPage::Row const& row) {
+		ToSideIfCtrl();
+		NavigateTo(row.Definition.Path, static_cast<int>(row.Definition.Line), static_cast<int>(row.Definition.Column),
+			static_cast<int>(row.Definition.Name.size()));
+	};
+	page->OnContextMenu = [this, page](CPaddingPage::Row const& row, POINT pt) {
+		enum : UINT { Open = 1, OpenSide, ShowLayout, Copy, CopyAll };
+		std::vector<MenuItem> items{ { Open, L"&Go to Definition	Enter" }, { OpenSide, L"Open to the &Side	Ctrl+Enter" },
+			{ ShowLayout, L"Struct &Layout" }, {}, { Copy, L"&Copy" }, { CopyAll, L"Copy &All" } };
+		auto d = row.Definition;
+		switch (TrackMenu(items, pt)) {
+			case OpenSide:
+				m_ForceSide = true;
+				[[fallthrough]];
+			case Open:
+				ToSideIfCtrl();
+				NavigateTo(d.Path, static_cast<int>(d.Line), static_cast<int>(d.Column), static_cast<int>(d.Name.size()));
+				m_ForceSide = false;
+				break;
+			case ShowLayout:
+				if (auto resolver = Resolver())
+					if (auto layout = resolver->Layout(d))
+						ShowLayoutPage(d.Name, std::move(*layout));
+				break;
+			case Copy:
+				CopyToClipboard(m_hWnd, std::format(L"{}	{} bytes	{} wasted	{}:{}", ToWide(d.Name), row.Size, row.Wasted(),
+					ToWide(d.Path), d.Line + 1));
+				break;
+			case CopyAll:
+				CopyToClipboard(m_hWnd, page->Text());
+				break;
+		}
+	};
+	auto title = std::format(L"Padding ({})", ToWide(LayoutModel().Name));
+	page->Create(Tabs(), title, std::move(summary), std::move(result->Rows), m_UIFont);
+	m_PaddingPages.insert(page);
+	m_ListPages.insert(page);
+	Tabs().AddPage(page->m_hWnd, title.c_str(), TabImageFor("padding.h"), page);
+	SetStatusText(StatusMessage, std::format(L"Padding Report: {} structs and unions", count).c_str());
 	page->SetFocus();
 	return 0;
 }

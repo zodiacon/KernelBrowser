@@ -4,7 +4,7 @@
 #include <cstdlib>
 
 namespace {
-	constexpr char const* SchemaVersion = "7";   // 5: context_lock_struct()'s structs; 6: generated types, Kconfig refs; 7: headers' generators
+	constexpr char const* SchemaVersion = "8";   // 5: context_lock_struct()'s structs; 6: generated types, Kconfig refs; 7: headers' generators
 
 	constexpr char const* Schema = R"(
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -387,6 +387,32 @@ std::vector<DefinitionLocation> SymbolDb::FileDefinitions(std::string_view versi
 		result.push_back({ std::string(path), q.ColText(0), static_cast<SymbolKind>(q.ColInt(1)),
 			static_cast<uint32_t>(q.ColInt(2)), static_cast<uint32_t>(q.ColInt(3)), static_cast<uint32_t>(q.ColInt(4)), q.ColText(5) });
 	}
+	return result;
+}
+
+std::vector<DefinitionLocation> SymbolDb::DefinitionsOfKinds(std::string_view version, std::span<SymbolKind const> kinds) {
+	std::vector<DefinitionLocation> result;
+	std::string list;
+	for (auto kind : kinds)
+		list += (list.empty() ? "" : ",") + std::to_string(static_cast<int>(kind));
+	if (list.empty())
+		return result;
+	auto sql = "SELECT f.path, n.name, d.kind, d.line, d.col, d.end_line FROM files f JOIN defs d ON d.blob_id = f.blob_id "
+		"JOIN names n ON n.id = d.name_id WHERE f.version_id = (SELECT id FROM versions WHERE name = ?1) AND d.kind IN (" + list + ") "
+		"ORDER BY f.path, d.line";
+	sqlite3_stmt* stmt = nullptr;
+	if (sqlite3_prepare_v2(m_Db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK)
+		return result;
+	sqlite3_bind_text(stmt, 1, version.data(), static_cast<int>(version.size()), SQLITE_TRANSIENT);
+	auto text = [&](int column) {
+		auto p = sqlite3_column_text(stmt, column);
+		return p ? std::string(reinterpret_cast<char const*>(p)) : std::string();
+	};
+	while (sqlite3_step(stmt) == SQLITE_ROW)
+		result.push_back({ text(0), text(1), static_cast<SymbolKind>(sqlite3_column_int(stmt, 2)),
+			static_cast<uint32_t>(sqlite3_column_int(stmt, 3)), static_cast<uint32_t>(sqlite3_column_int(stmt, 4)),
+			static_cast<uint32_t>(sqlite3_column_int(stmt, 5)), {} });
+	sqlite3_finalize(stmt);
 	return result;
 }
 

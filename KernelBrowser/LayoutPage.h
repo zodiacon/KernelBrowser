@@ -129,7 +129,7 @@ private:
 
 	static std::wstring MemberText(LayoutField const& field) {
 		if (field.Hole)
-			return L"/* hole */";
+			return std::wstring(field.Depth * 3, L' ') + L"/* hole */";
 		auto name = ToWideText(field.Name.empty() ? std::string("(unnamed)") : field.Name);
 		if (field.Bits)
 			name += std::format(L" :{}", field.Bits);

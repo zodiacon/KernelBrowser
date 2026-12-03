@@ -270,3 +270,20 @@ TEST(Parser, GeneratorsThroughOtherMacros) {
 	EXPECT_NE(Find(defs, "class_mutex_t", SymbolKind::Typedef), nullptr);
 	EXPECT_NE(Find(defs, "lock_mutex_t", SymbolKind::Typedef), nullptr);
 }
+
+TEST(Parser, NamedVariadicMacros) {
+	// tree-sitter took a macro with a comment in its body's call for one named after a later word (MEMBERS)
+	CParser parser;
+	auto defs = parser.Parse(
+		"#define struct_group(NAME, MEMBERS...)\t\\\n"
+		"\t__struct_group(/* no tag */, NAME, /* no attrs */, MEMBERS)\n"
+		"#define pr_fmt(fmt, args ...) fmt\n"
+		"#define plain(...) __VA_ARGS__\n");
+	EXPECT_NE(Find(defs, "struct_group", SymbolKind::Macro), nullptr);
+	EXPECT_EQ(Find(defs, "MEMBERS", SymbolKind::Macro), nullptr);
+	EXPECT_NE(Find(defs, "pr_fmt", SymbolKind::Macro), nullptr);
+	EXPECT_NE(Find(defs, "plain", SymbolKind::Macro), nullptr);
+	auto group = Find(defs, "struct_group", SymbolKind::Macro);
+	ASSERT_NE(group, nullptr);
+	EXPECT_EQ(group->Line, 0u);
+}

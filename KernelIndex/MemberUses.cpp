@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "MemberUses.h"
+#include "KernelMacros.h"
 #include "Kconfig.h"
 #include "CodeText.h"
 #include "Resolver.h"
@@ -426,7 +427,12 @@ std::vector<DefinitionLocation> const& MemberResolver::Containers(TypeName const
 	if (auto it = m_Containers.find(key); it != m_Containers.end())
 		return it->second;
 	std::vector<DefinitionLocation> containers;
-	if (depth <= 4) {
+	// too deep (typedefs of typedefs): none, but not kept, or the type would stay unknown when asked directly
+	if (depth > 4) {
+		static std::vector<DefinitionLocation> const none;
+		return none;
+	}
+	{
 		LookupContext context{ type.Name, {}, type.Tag ? LookupHint::Tag : LookupHint::None, m_Arch };
 		for (auto const& ranked : RankDefinitions(Definitions(type.Name), context)) {
 			auto const& d = ranked.Location;
@@ -875,6 +881,17 @@ std::optional<StructLayout> MemberResolver::Layout(DefinitionLocation const& def
 	return Layout(definition, 0);
 }
 
+bool IsPaddingCandidate(std::string_view path, std::string_view arch) {
+	for (auto prefix : { "tools/", "samples/", "scripts/", "Documentation/", "usr/" })
+		if (path.starts_with(prefix))
+			return false;
+	if (path.starts_with("arch/")) {
+		auto rest = path.substr(5);
+		return rest.starts_with(arch) && rest.size() > arch.size() && rest[arch.size()] == '/';
+	}
+	return true;
+}
+
 std::optional<StructLayout> MemberResolver::Layout(DefinitionLocation const& definition, int depth) {
 	if (depth > MaxTypeDepth) {
 		m_DepthLimited = true;
@@ -968,11 +985,17 @@ std::optional<StructLayout> MemberResolver::Layout(DefinitionLocation const& def
 	return layout;
 }
 
+namespace {
+	std::string StripComments(std::string_view text);
+}
+
 std::optional<std::string> MemberResolver::ExpandCall(std::string const& name, std::string const& arguments) {
 	for (auto const& d : Definitions(name)) {
 		if (d.Kind != SymbolKind::Macro)
 			continue;
-		if (auto expansion = ExpandMacro(MacroText(d), arguments))
+		// the macro's comments out: struct_group's __struct_group(/* no tag */, NAME, /* no attrs */, ...) would put
+		// them where a declarator's name goes
+		if (auto expansion = ExpandMacro(StripComments(MacroText(d)), arguments))
 			return expansion;
 	}
 	return std::nullopt;
@@ -1083,13 +1106,15 @@ std::optional<TypeSize> MemberResolver::SizeOf(std::string const& name, bool tag
 	auto key = (tag ? "s:" : "t:") + name;
 	if (auto it = m_Sizes.find(key); it != m_Sizes.end())
 		return it->second;
-	if (depth > MaxTypeDepth) {
+	// being worked out further up (a chain of members back to it, through a type taken for another): not known
+	// here, and like the depth limit, not this type's failure, so the types between don't keep it
+	if (depth > MaxTypeDepth || m_SizesInProgress.contains(key)) {
 		m_DepthLimited = true;
 		return std::nullopt;
 	}
 	// a failure because of the depth limit isn't this type's: not kept (asked less deep, it may be known)
 	bool outerLimited = std::exchange(m_DepthLimited, false);
-	m_Sizes[key] = std::nullopt;   // while it's worked out: a struct containing itself (through a pointer, it isn't asked)
+	m_SizesInProgress.insert(key);
 	std::optional<TypeSize> size;
 	auto const& defs = Definitions(name);
 	bool defined = false;           // a struct or union of the name with a body: its size or none (no other's)
@@ -1185,6 +1210,7 @@ std::optional<TypeSize> MemberResolver::SizeOf(std::string const& name, bool tag
 			}
 		}
 	}
+	m_SizesInProgress.erase(key);
 	if (!size && m_DepthLimited)
 		m_Sizes.erase(key);
 	else
@@ -1281,6 +1307,27 @@ std::optional<StructLayout> MemberResolver::TypeLayout(TypeName const& type) {
 	return std::nullopt;
 }
 
+namespace {
+	// a type's text without the kernel's annotations (typedef u8 __bitwise blk_status_t: u8)
+	std::string WithoutAnnotations(std::string_view type) {
+		std::string out;
+		for (size_t i = 0; i < type.size();) {
+			if (IsIdentStart(type[i]) && (i == 0 || !IsIdentChar(type[i - 1]))) {
+				auto end = i;
+				while (end < type.size() && IsIdentChar(type[end]))
+					end++;
+				auto word = type.substr(i, end - i);
+				if (!KernelMacros::IsAnnotation(word))
+					out += word;
+				i = end;
+				continue;
+			}
+			out += type[i++];
+		}
+		return out;
+	}
+}
+
 std::optional<std::string> MemberResolver::TypedefType(DefinitionLocation const& d) {
 	auto file = File(d.Path);
 	if (!file || d.Line >= file->Lines.size())
@@ -1291,7 +1338,7 @@ std::optional<std::string> MemberResolver::TypedefType(DefinitionLocation const&
 		auto end = std::min<size_t>(d.Column, line.size());
 		if (start == std::string_view::npos || start + 7 > end)
 			return std::nullopt;
-		return std::string(line.substr(start + 7, end - start - 7));
+		return WithoutAnnotations(line.substr(start + 7, end - start - 7));
 	}
 	// made by a macro: the typedef statement naming it in the expansion
 	auto expansion = GeneratedText(d);
@@ -1305,7 +1352,7 @@ std::optional<std::string> MemberResolver::TypedefType(DefinitionLocation const&
 			bool whole = (name == 0 || !IsIdentChar(statement[name - 1])) &&
 				(name + d.Name.size() >= statement.size() || !IsIdentChar(statement[name + d.Name.size()]));
 			if (whole)
-				return std::string(statement.substr(7, name - 7));
+				return WithoutAnnotations(statement.substr(7, name - 7));
 		}
 	}
 	return std::nullopt;

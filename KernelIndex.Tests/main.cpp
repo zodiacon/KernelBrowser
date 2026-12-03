@@ -4,6 +4,10 @@
 #include <SymbolDb.h>
 #include <Resolver.h>
 #include <TextSearch.h>
+#include <MemberUses.h>
+#include <CTypes.h>
+#include <CParser.h>
+#include <fstream>
 #include <iostream>
 
 namespace {
@@ -82,9 +86,128 @@ namespace {
 	}
 }
 
+namespace {
+	//
+	// KernelIndex.Tests --layout <tree or repo> <db> <type> [arch]: a struct's layout from an index made by --index
+	// (each member, where it stops and why)
+	//
+	int ShowLayout(std::string const& location, std::string const& dbPath, std::string const& type, std::string arch) {
+		auto source = OpenSource(location);
+		SymbolDb db;
+		if (!source || !db.Open(dbPath)) {
+			std::cerr << "Cannot open " << location << " or " << dbPath << "\n";
+			return 1;
+		}
+		if (arch.empty())
+			arch = "x86";
+		auto version = source->Version();
+		MemberResolver resolver(db, version, [&](std::string const& path) { return source->ReadFile(path); }, arch);
+		if (arch != "x86" && arch != "arm64")
+			resolver.Model = { 4, 4, 8, arch + " 32-bit" };
+		// the macros a layout expands (--layout ... MACRO=args): their definitions and expansions
+		if (auto eq = type.find('='); eq != std::string::npos) {
+			auto name = type.substr(0, eq);
+			for (auto const& d : db.FindDefinitions(version, name)) {
+				auto text = source->ReadFile(d.Path);
+				std::cout << std::format("{} {}:{} kind {}\n", name, d.Path, d.Line + 1, SymbolKindName(d.Kind));
+				if (!text)
+					continue;
+				std::vector<std::string_view> lines;
+				std::string_view all = *text;
+				for (size_t s = 0; s <= all.size();) {
+					auto e = all.find('\n', s);
+					if (e == std::string_view::npos)
+						e = all.size();
+					lines.push_back(all.substr(s, e - s));
+					s = e + 1;
+				}
+				std::string macro;
+				for (auto i = d.Line; i < lines.size(); i++) {
+					macro += std::string(lines[i]) + "\n";
+					if (lines[i].empty() || lines[i].back() != '\\')
+						break;
+				}
+				auto expansion = ExpandMacro(macro, type.substr(eq + 1));
+				std::cout << "  -> " << (expansion ? *expansion : std::string("(no expansion)")) << "\n";
+			}
+			return 0;
+		}
+		// several (a,b): one after the other with the same resolver (its caches kept), the last one listed
+		std::optional<StructLayout> layout;
+		std::string name;
+		for (size_t from = 0; from <= type.size();) {
+			auto comma = type.find(',', from);
+			name = type.substr(from, comma == std::string::npos ? std::string::npos : comma - from);
+			from = comma == std::string::npos ? type.size() + 1 : comma + 1;
+			if (name.starts_with("size:")) {
+				// size:NAME: a tag's size the way a member's is asked
+				auto size = resolver.TypeSizeOf({ name.substr(5), true });
+				std::cout << std::format("{}: {}\n", name, size ? std::to_string(size->Size) : std::string("unknown"));
+				continue;
+			}
+			layout = resolver.TypeLayout({ name, true });
+			if (!layout)
+				layout = resolver.TypeLayout({ name, false });
+			if (layout)
+				std::cout << std::format("{}: {} bytes, complete {}, unknown '{}'\n", name, layout->Size, layout->Complete, layout->Unknown);
+		}
+		if (!layout) {
+			std::cout << type << ": no layout\n";
+			return 1;
+		}
+		std::cout << std::format("{} ({}): {} bytes, complete {}, unknown '{}', {} fields\n", type, layout->Path, layout->Size,
+			layout->Complete, layout->Unknown, layout->Fields.size());
+		for (auto const& f : layout->Fields)
+			std::cout << std::format("  {:5} {:4} {}{} : {}\n", f.Offset, f.Size, std::string(f.Depth * 2, ' '),
+				f.Hole ? std::string("(hole)") : f.Name, f.Type);
+		return 0;
+	}
+}
+
 int main(int argc, char** argv) {
 	if (argc >= 3 && std::string_view(argv[1]) == "--index")
 		return IndexTree(argv[2], argc > 3 ? argv[3] : "", argc > 4 ? argv[4] : "");
+	if (argc >= 3 && std::string_view(argv[1]) == "--parse") {
+		// KernelIndex.Tests --parse <file>: the parser's definitions in a file
+		std::ifstream in(argv[2], std::ios::binary);
+		std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		CParser parser;
+		for (auto const& d : parser.Parse(text))
+			std::cout << std::format("{:5} {:12} {}\n", d.Line + 1, SymbolKindName(d.Kind), d.Name);
+		return 0;
+	}
+	if (argc >= 4 && std::string_view(argv[1]) == "--padding") {
+		// KernelIndex.Tests --padding <tree> <db>: every struct laid out, timed; the most wasteful
+		auto source = OpenSource(argv[2]);
+		SymbolDb db;
+		if (!source || !db.Open(argv[3]))
+			return 1;
+		auto start = std::chrono::steady_clock::now();
+		SymbolKind kinds[] = { SymbolKind::Struct, SymbolKind::Union };
+		auto all = db.DefinitionsOfKinds(source->Version(), kinds);
+		auto queried = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+		std::cout << std::format("{} structs and unions in {:.1f} s\n", all.size(), queried);
+		std::erase_if(all, [](DefinitionLocation const& d) { return !IsPaddingCandidate(d.Path, "x86"); });
+		MemberResolver resolver(db, source->Version(), [&](std::string const& path) { return source->ReadFile(path); }, "x86");
+		size_t complete = 0, n = 0;
+		std::vector<std::pair<uint64_t, std::string>> wasted;
+		for (auto const& d : all) {
+			if (auto layout = resolver.Layout(d); layout && layout->Complete) {
+				complete++;
+				wasted.emplace_back(layout->HoleBytes + layout->Padding, d.Name + " " + d.Path);
+			}
+			if (++n % 2000 == 0)
+				resolver.TrimCaches();
+		}
+		auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+		std::cout << std::format("{} candidates, {} complete, {:.1f} s\n", all.size(), complete, seconds);
+		std::ranges::sort(wasted, std::greater<>());
+		for (size_t i = 0; i < 15 && i < wasted.size(); i++)
+			std::cout << std::format("  {:6} {}\n", wasted[i].first, wasted[i].second);
+		return 0;
+	}
+	if (argc >= 5 && std::string_view(argv[1]) == "--layout")
+		return ShowLayout(argv[2], argv[3], argv[4], argc > 5 ? argv[5] : "");
 
 	testing::InitGoogleTest(&argc, argv);
 	return RUN_ALL_TESTS();

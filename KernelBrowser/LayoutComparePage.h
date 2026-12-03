@@ -173,7 +173,7 @@ private:
 		switch (column) {
 			case ColumnMember: {
 				if (either->Hole)
-					return L"/* hole */";
+					return std::wstring(either->Depth * 3, L' ') + L"/* hole */";
 				auto name = ToWideText(either->Name.empty() ? std::string("(unnamed)") : either->Name);
 				return std::wstring(either->Depth * 3, L' ') + name;
 			}

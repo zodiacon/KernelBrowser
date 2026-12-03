@@ -389,13 +389,16 @@ namespace {
 				}
 				TypeSize size{ inner.Size, forcedAlign ? std::max(forcedAlign, inner.Align) : inner.Align };
 				if (rest.empty()) {
-					// anonymous: its members are this one's, a level in
+					// anonymous: its members are this one's, a level in, and its holes and end padding too (struct_group's
+					// members are sk_buff's)
 					auto base = Place("", innerUnion ? "union" : "struct", size, 0, false);
 					for (auto field : inner.Fields) {
 						field.Offset += base;
 						field.Depth++;
 						m_Layout.Fields.push_back(std::move(field));
 					}
+					m_Layout.Holes += inner.Holes + (inner.Padding ? 1 : 0);
+					m_Layout.HoleBytes += inner.HoleBytes + inner.Padding;
 					return;
 				}
 				Declarators(rest, innerUnion ? "union {...}" : "struct {...}", size, packed, forcedAlign);

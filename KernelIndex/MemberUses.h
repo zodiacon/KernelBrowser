@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 //
@@ -119,6 +120,7 @@ private:
 	std::optional<int64_t> MacroValue(std::string const& name, int depth);
 	std::optional<StructLayout> Layout(DefinitionLocation const& definition, int depth);
 	std::unordered_map<std::string, std::optional<TypeSize>> m_Sizes;
+	std::unordered_set<std::string> m_SizesInProgress;
 	std::unordered_map<std::string, std::optional<int64_t>> m_Values;
 	std::optional<int64_t> EnumeratorValue(DefinitionLocation const& enumerator, int depth);
 	// a function-like macro's call expanded one level (the index's definition of it)
@@ -146,6 +148,10 @@ private:
 	std::unordered_map<std::string, std::optional<DefinitionLocation>> m_Members;
 	std::unordered_map<std::string, std::optional<TypeName>> m_Globals;
 };
+
+// Whether a struct defined there belongs in a padding report for the architecture: the kernel's own (not tools/,
+// samples/, scripts/, Documentation/), and of arch/ only the architecture's
+bool IsPaddingCandidate(std::string_view path, std::string_view arch);
 
 // Where a struct (or union) is a member's type: embedded (struct foo x;) or pointed to (struct foo *p;); and its own
 // members whose type is a struct, union or typedef (what it contains)

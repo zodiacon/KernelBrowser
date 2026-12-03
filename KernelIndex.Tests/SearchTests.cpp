@@ -440,3 +440,13 @@ TEST(Syscalls, DrmIoctlDefines) {
 	// the wrappers themselves aren't commands
 	EXPECT_FALSE(ParseIoctlDefine("#define DRM_IOWR(nr,type)\t\t_IOWR(DRM_IOCTL_BASE,nr,type)"));
 }
+
+TEST(Layout, NestedHolesCounted) {
+	// an anonymous struct's hole and end padding are the outer struct's (as struct_group's are sk_buff's)
+	LayoutOracle oracle;
+	auto layout = LayOut("\tlong a;\n\tstruct {\n\t\tchar c;\n\t\tint i;\n\t\tchar d;\n\t};\n\tlong b;\n", false, oracle);
+	ASSERT_TRUE(layout.Complete);
+	EXPECT_EQ(layout.Size, 32u);
+	EXPECT_EQ(layout.Holes, 3u);          // 3 bytes after c, 3 after d (the struct's end), 4 before b
+	EXPECT_EQ(layout.HoleBytes, 10u);
+}

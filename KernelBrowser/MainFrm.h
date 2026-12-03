@@ -27,6 +27,7 @@
 #include "LayoutComparePage.h"
 #include "CompareLayoutDlg.h"
 #include "CommitPage.h"
+#include "PaddingPage.h"
 #include <Syscalls.h>
 #include "CloneDlg.h"
 #include "IndexesDlg.h"
@@ -92,8 +93,16 @@ public:
 	void ShowCommit(CSourceView* view, std::string const& commit, int line) override;
 	void ShowCommitChange(CSourceView* view, std::string const& commit, std::string const& path) override;
 	void ShowBlameMenu(CSourceView* view, std::string const& commit, std::string const& path, int line, POINT screen) override;
-	// a commit in a tab: its message and the files it changed (an open one shown)
+	// a commit in a tab: its message and the files it changed (an open one shown); read on a thread of its own
+	// (libgit2 can't be stopped: detached, as blame's), WM_COMMIT_DONE making the tab
 	void OpenCommit(std::string const& commit);
+	struct CommitDone {
+		std::string Repository;
+		CommitInfo Info;
+	};
+	LRESULT OnCommitDone(UINT, WPARAM, LPARAM, BOOL&);
+	void ShowCommitPage(CommitInfo info);
+	UINT_PTR m_CommitGeneration{ 0 };
 	// what a commit (its short id) changed in a file: its parent's against it
 	void OpenCommitFile(std::string const& commit, CommitFile const& file);
 	// the History pane's release: the commits that changed the file in it (on m_HistoryJob)
@@ -225,8 +234,12 @@ public:
 		COMMAND_ID_HANDLER(ID_SEARCH_IOCTLS, OnIoctls)
 		COMMAND_ID_HANDLER(ID_SEARCH_IOCTLS_TAB, OnIoctlsTab)
 		COMMAND_ID_HANDLER(ID_GO_COMPARE_LAYOUT, OnCompareLayout)
+		COMMAND_ID_HANDLER(ID_GO_PADDING, OnPaddingReport)
+		MESSAGE_HANDLER(WM_PADDING_PROGRESS, OnPaddingProgress)
+		MESSAGE_HANDLER(WM_PADDING_DONE, OnPaddingDone)
 		MESSAGE_HANDLER(WM_FILE_COMMITS_DONE, OnFileCommitsDone)
 		MESSAGE_HANDLER(WM_HANDLERS_DONE, OnHandlersDone)
+		MESSAGE_HANDLER(WM_COMMIT_DONE, OnCommitDone)
 		COMMAND_ID_HANDLER(ID_INDEX_MANAGE, OnManageIndexes)
 		COMMAND_ID_HANDLER(ID_HISTORY_COMPARE_TREE, OnCompareTree)
 		COMMAND_ID_HANDLER(ID_GO_HEADER_SOURCE, OnHeaderSource)
@@ -287,6 +300,9 @@ private:
 	static constexpr UINT WM_SELECTORS_DONE = WM_APP + 40;    // lParam: SelectorsResult*
 	static constexpr UINT WM_FILE_COMMITS_DONE = WM_APP + 41; // wParam: the history generation, lParam: FileCommitsResult*
 	static constexpr UINT WM_HANDLERS_DONE = WM_APP + 42;     // wParam: the search generation, lParam: HandlersResult*
+	static constexpr UINT WM_COMMIT_DONE = WM_APP + 43;       // wParam: the commit generation, lParam: CommitDone*
+	static constexpr UINT WM_PADDING_PROGRESS = WM_APP + 44;  // wParam: the padding generation, lParam: per mille done
+	static constexpr UINT WM_PADDING_DONE = WM_APP + 45;      // wParam: the padding generation, lParam: PaddingResult*
 	static constexpr UINT WM_CLONE_DONE = WM_APP + 18;        // wParam: git's exit code, lParam: std::wstring* (its last lines)
 
 	struct CloneState {
@@ -429,6 +445,22 @@ private:
 	// Go > Compare Layout: the struct at the caret against another version, architecture or .config
 	LRESULT OnCompareLayout(WORD, WORD, HWND, BOOL&);
 	std::unordered_set<CLayoutComparePage*> m_LayoutComparePages;
+	// Go > Padding Report: every struct and union laid out (on m_PaddingJob, its own connection and reader), in a tab
+	LRESULT OnPaddingReport(WORD, WORD, HWND, BOOL&);
+	LRESULT OnPaddingProgress(UINT, WPARAM, LPARAM, BOOL&);
+	LRESULT OnPaddingDone(UINT, WPARAM, LPARAM, BOOL&);
+	struct PaddingResult {
+		std::string Key;
+		std::vector<CPaddingPage::Row> Rows;
+		size_t Candidates{ 0 }, Incomplete{ 0 };
+		double Seconds{ 0 };
+	};
+	std::jthread m_PaddingJob;
+	UINT_PTR m_PaddingGeneration{ 0 };
+	std::string m_PaddingKey;           // the one being worked out ("" when none)
+	std::unordered_set<CPaddingPage*> m_PaddingPages;
+	// a struct's layout in a tab (an open one shown)
+	void ShowLayoutPage(std::string const& name, StructLayout layout);
 	LRESULT OnCopyLayout(WORD, WORD, HWND, BOOL&);
 	LRESULT OnSyscalls(WORD, WORD, HWND, BOOL&);
 	LRESULT OnSyscallsTab(WORD, WORD, HWND, BOOL&);

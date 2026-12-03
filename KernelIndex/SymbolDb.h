@@ -80,6 +80,9 @@ public:
 	std::vector<DefinitionLocation> FindDefinitions(std::string_view version, std::string_view name);
 	bool NameExists(std::string_view name);
 	std::vector<DefinitionLocation> FileDefinitions(std::string_view version, std::string_view path);
+	// every definition of these kinds in the version (structs and unions for the padding report: a few seconds),
+	// by path and line
+	std::vector<DefinitionLocation> DefinitionsOfKinds(std::string_view version, std::span<SymbolKind const> kinds);
 	// the version's files whose code uses the identifier, by path
 	std::vector<SourceFile> FindReferenceFiles(std::string_view version, std::string_view name);
 	// definitions (not declarations or members) whose name starts with the text, in any case, by name; then (with

@@ -526,8 +526,12 @@ CParser::PrescanResult CParser::Prescan(std::string_view src, Generators const* 
 					continue;
 				}
 				if (src[i] == '/' && i + 1 < n && src[i + 1] == '*') {
+					// blanked: tree-sitter takes a macro whose body has one in a call's arguments
+					// (__struct_group(/* no tag */, NAME, ...)) for one named after a later word
 					auto end = src.find("*/", i + 2);
-					advanceTo(end == std::string_view::npos ? n : end + 2);
+					end = end == std::string_view::npos ? n : end + 2;
+					Blank(text, i, end);
+					advanceTo(end);
 					continue;
 				}
 				i++;
