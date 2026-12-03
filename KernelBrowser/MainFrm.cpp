@@ -783,11 +783,8 @@ namespace {
 		return static_cast<int>(code);
 	}
 
-	// After a shallow clone made without tags (each old tag would bring its own history: a clone "since" would be
-	// nearly a whole one): the remote's tags whose commits it has, made as tags here (to the commit: the versions
-	// are these). "" when done, else what failed.
-	std::string AddPresentTags(std::wstring const& git, std::wstring const& url, std::wstring const& folder, size_t& added) {
-		added = 0;
+	// The remote's tags whose commits a clone made without tags has (name -> commit). "" when done, else what failed.
+	std::string PresentTags(std::wstring const& git, std::wstring const& url, std::wstring const& folder, std::map<std::string, std::string>& found) {
 		std::string listing;
 		if (RunGit(std::format(L"\"{}\" ls-remote --tags -- \"{}\"", git, url), {}, listing) != 0)
 			return "git ls-remote failed: " + listing.substr(0, 300);
@@ -827,12 +824,25 @@ namespace {
 			if (l.find(" commit ") != std::string_view::npos)
 				here.emplace(l.substr(0, l.find(' ')));
 		}
-		std::string updates;
 		for (auto const& [name, id] : tags)
-			if (here.contains(id)) {
-				updates += "create refs/tags/" + name + " " + id + "\n";
-				added++;
-			}
+			if (here.contains(id))
+				found.emplace(name, id);
+		return {};
+	}
+
+	// After a shallow clone made without tags (each old tag would bring its own history: a clone "since" would be
+	// nearly a whole one): the remote's tags whose commits it has, made as tags here (to the commit: the versions
+	// are these). "" when done, else what failed.
+	std::string AddPresentTags(std::wstring const& git, std::wstring const& url, std::wstring const& folder, size_t& added) {
+		added = 0;
+		std::map<std::string, std::string> present;
+		if (auto error = PresentTags(git, url, folder, present); !error.empty())
+			return error;
+		std::string updates;
+		for (auto const& [name, id] : present) {
+			updates += "create refs/tags/" + name + " " + id + "\n";
+			added++;
+		}
 		std::string result;
 		if (!updates.empty() && RunGit(std::format(L"\"{}\" -C \"{}\" update-ref --stdin", git, folder), updates, result) != 0)
 			return "git update-ref failed: " + result.substr(0, 300);
@@ -876,15 +886,17 @@ LRESULT CMainFrame::OnClone(WORD, WORD, HWND, BOOL&) {
 	// git clone --progress [--bare] ... -- url folder. A shallow one is made without tags, which would each bring their
 	// own history (nearly the whole repository), then gets the tags of the commits it has. Since a release: the
 	// default branch's history after the release before it (--shallow-exclude), then the stable branches of that release
-	// and later ones (linux-X.Y.y): the older stable series, each with its history since it branched, would be most of it
+	// and later ones (linux-X.Y.y): the older stable series, each with its history since it branched (or with a
+	// date, each with a whole tree of an old kernel at its boundary), would be most of it. Since a date: the default
+	// branch's since it, then the stable branches of the releases it has and of the one before them (current at the date)
+	auto date = std::format(L"{:04}-{:02}-{:02}", dlg.SinceDate.wYear, dlg.SinceDate.wMonth, dlg.SinceDate.wDay);
 	auto command = std::format(L"\"{}\" clone --progress", git);
 	if (dlg.Bare)
 		command += L" --bare";
 	if (dlg.Since && !dlg.ExcludeRelease.empty())
 		command += std::format(L" --single-branch --no-tags --shallow-exclude={}", dlg.ExcludeRelease);
 	else if (dlg.Since)
-		command += std::format(L" --no-single-branch --no-tags --shallow-since={:04}-{:02}-{:02}", dlg.SinceDate.wYear, dlg.SinceDate.wMonth,
-			dlg.SinceDate.wDay);
+		command += std::format(L" --single-branch --no-tags --shallow-since={}", date);
 	command += std::format(L" -- \"{}\" \"{}\"", dlg.Url, dlg.Folder);
 	bool shallow = dlg.Since;
 
@@ -893,7 +905,7 @@ LRESULT CMainFrame::OnClone(WORD, WORD, HWND, BOOL&) {
 	m_Clone = state;
 	SetStatusText(StatusMessage, std::format(L"Cloning {} into {}...", dlg.Url, dlg.Folder).c_str());
 	m_CloneThread = std::jthread([hWnd = m_hWnd, command, state, shallow, git = std::wstring(git), url = dlg.Url, folder = dlg.Folder,
-		bare = dlg.Bare, since = dlg.Since ? dlg.SinceRelease : std::wstring(), exclude = dlg.Since ? dlg.ExcludeRelease : std::wstring()] {
+		bare = dlg.Bare, since = dlg.Since ? dlg.SinceRelease : std::wstring(), exclude = dlg.Since ? dlg.ExcludeRelease : std::wstring(), date] {
 		::SetThreadDescription(::GetCurrentThread(), L"Clone");
 		::SetEnvironmentVariableW(L"GIT_TERMINAL_PROMPT", L"0");    // no password prompt nobody can answer
 		std::string output;
@@ -968,28 +980,50 @@ LRESULT CMainFrame::OnClone(WORD, WORD, HWND, BOOL&) {
 			return static_cast<int>(code);
 		};
 		auto code = run(command);
-		// since a release: the stable branches of it and the later ones (each with the history after the release excluded)
-		if (code == 0 && !exclude.empty() && !state->Cancelled) {
+		// the stable branches: since a release, of it and the later ones (each with the history after the release before
+		// it excluded); since a date, of the releases the clone has and the one before them (each since the date)
+		if (code == 0 && shallow && !state->Cancelled) {
 			std::string heads;
 			RunGit(std::format(L"\"{}\" ls-remote --heads -- \"{}\"", git, url), {}, heads);
-			std::wstring refspecs;
-			size_t branches = 0;
+			// linux-X.Y.y and its vX.Y
+			std::vector<std::pair<std::string, std::string>> stable;
 			for (size_t at = heads.find("refs/heads/linux-"); at != std::string::npos; at = heads.find("refs/heads/linux-", at + 1)) {
 				auto end = heads.find_first_of("\r\n", at);
 				auto name = heads.substr(at + 11, end == std::string::npos ? std::string::npos : end - at - 11);
-				// linux-X.Y.y, X.Y at least the release picked
-				if (!name.ends_with(".y") || name.size() < 9)
-					continue;
-				auto release = "v" + name.substr(6, name.size() - 8);
-				if (KernelVersionLess(release, ToUtf8(since)))
+				if (name.ends_with(".y") && name.size() >= 9)
+					stable.emplace_back(name, "v" + name.substr(6, name.size() - 8));
+			}
+			std::string from = ToUtf8(since);
+			if (exclude.empty() && !stable.empty()) {
+				// the oldest release here (none: the date is after the last one), and the stable branch before it
+				std::map<std::string, std::string> present;
+				PresentTags(git, url, folder, present);
+				std::string oldest;
+				for (auto const& [name, id] : present) {
+					bool release = name.size() > 3 && name[0] == 'v' && std::ranges::count(name, '.') == 1 &&
+						std::ranges::all_of(name.substr(1), [](char c) { return c == '.' || std::isdigit(static_cast<unsigned char>(c)); });
+					if (release && (oldest.empty() || KernelVersionLess(name, oldest)))
+						oldest = name;
+				}
+				for (auto const& [name, release] : stable)
+					if ((oldest.empty() || KernelVersionLess(release, oldest)) && (from.empty() || KernelVersionLess(from, release)))
+						from = release;
+				if (from.empty())
+					from = oldest;
+			}
+			std::wstring refspecs;
+			size_t branches = 0;
+			for (auto const& [name, release] : stable) {
+				if (from.empty() || KernelVersionLess(release, from))
 					continue;
 				refspecs += std::format(L" +refs/heads/{0}:refs/{1}{0}", ToWide(name), bare ? L"heads/" : L"remotes/origin/");
 				branches++;
 			}
-			if (branches) {
+			if (branches && !state->Cancelled) {
 				::PostMessage(hWnd, WM_CLONE_PROGRESS, 0, reinterpret_cast<LPARAM>(new std::wstring(
-					std::format(L"Fetching the stable branches of {} and later ({})...", since, branches))));
-				code = run(std::format(L"\"{}\" -C \"{}\" fetch --progress --no-tags --shallow-exclude={} origin{}", git, folder, exclude, refspecs));
+					std::format(L"Fetching the stable branches of {} and later ({})...", ToWide(from), branches))));
+				auto limit = exclude.empty() ? L"--shallow-since=" + date : L"--shallow-exclude=" + exclude;
+				code = run(std::format(L"\"{}\" -C \"{}\" fetch --progress --no-tags {} origin{}", git, folder, limit, refspecs));
 			}
 		}
 		// a shallow one's tags: those of the commits it has
@@ -1816,7 +1850,7 @@ std::string CMainFrame::DescribeSize(CSourceView*, std::string const& word, std:
 }
 
 std::string CMainFrame::DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint,
-	std::optional<std::string> const& callArguments) {
+	std::optional<std::string> const& callArguments, bool fullExpansion) {
 	if (!m_Source || !m_Db.IsOpen() || word.empty())
 		return {};
 	LookupContext context{ word, view ? view->Path() : std::string(), hint, m_PreferredArch };
@@ -1825,6 +1859,37 @@ std::string CMainFrame::DescribeSymbol(CSourceView* view, std::string const& wor
 		return {};
 	auto const& d = ranked.front().Location;
 	auto text = DescribeDefinition(d, ranked.size() - 1);
+	// Shift with the hover: a macro's full expansion (Expand Macro's), in the tip
+	if (d.Kind == SymbolKind::Macro && fullExpansion) {
+		if (auto resolver = Resolver()) {
+			auto source = callArguments ? word + "(" + *callArguments + ")" : word;
+			auto expansion = resolver->ExpandMacros(source, view && !CSourceView::IsVirtualPath(view->Path()) ? view->Path() : std::string());
+			resolver->TrimCaches();
+			if (!expansion.Macros.empty()) {
+				// at most some 40 lines
+				auto full = FormatExpandedCode(expansion.Full);
+				std::string shown;
+				size_t lines = 0, start = 0;
+				for (; start < full.size() && lines < 40; lines++) {
+					auto end = full.find('\n', start);
+					auto line = full.substr(start, end == std::string::npos ? std::string::npos : end - start);
+					if (line.size() > 160)
+						line = line.substr(0, 160) + " ...";
+					shown += line + "\n";
+					start = end == std::string::npos ? full.size() : end + 1;
+				}
+				for (size_t at; (at = shown.find('\t')) != std::string::npos;)
+					shown.replace(at, 1, "    ");
+				if (start < full.size())
+					shown += "...\n";
+				text += std::format("\n\nFully expanded ({} macro{}{}; Ctrl+Shift+E opens it in a tab):\n{}", expansion.Macros.size(),
+					expansion.Macros.size() == 1 ? "" : "s", expansion.Truncated ? ", cut short" : "", shown);
+				while (!text.empty() && text.back() == '\n')
+					text.pop_back();
+				return text;
+			}
+		}
+	}
 	if (callArguments && d.Kind == SymbolKind::Macro) {
 		// a macro's call: what it expands to here, one level
 		auto lines = FileLines(d.Path);
@@ -1836,7 +1901,12 @@ std::string CMainFrame::DescribeSymbol(CSourceView* view, std::string const& wor
 			if (line.empty() || line.back() != '\\')
 				break;
 		}
-		if (auto expansion = ExpandMacro(definition, *callArguments); expansion && !expansion->empty()) {
+		// __VA_OPT__: whether the variable arguments are empty once expanded
+		std::function<std::string(std::string const&)> expandArguments;
+		auto resolver = definition.find("__VA_OPT__") != std::string::npos ? Resolver() : nullptr;
+		if (resolver)
+			expandArguments = [&](std::string const& arguments) { return resolver->ExpandMacros(arguments, d.Path).Full; };
+		if (auto expansion = ExpandMacro(definition, *callArguments, expandArguments); expansion && !expansion->empty()) {
 			// at most some 1200 characters, in lines of about 100 (broken after a comma or a space)
 			std::string wrapped;
 			size_t column = 0;
@@ -1854,6 +1924,8 @@ std::string CMainFrame::DescribeSymbol(CSourceView* view, std::string const& wor
 			text += "\n\nExpands to:\n" + wrapped;
 		}
 	}
+	if (d.Kind == SymbolKind::Macro)
+		text += "\n\n(press Shift: fully expanded)";
 	return text;
 }
 
@@ -3773,11 +3845,11 @@ LRESULT CMainFrame::OnPaddingDone(UINT, WPARAM generation, LPARAM lParam, BOOL&)
 			static_cast<int>(row.Definition.Name.size()));
 	};
 	page->OnContextMenu = [this, page](CPaddingPage::Row const* row, POINT pt) {
-		enum : UINT { Open = 1, OpenSide, ShowLayout, Copy, CopyAll, Incomplete, Compare };
+		enum : UINT { Open = 1, OpenSide, ShowLayout, Copy, CopyAll, SaveCsv, Incomplete, Compare };
 		auto incomplete = page->ShowingIncomplete();
 		std::vector<MenuItem> items{ { Open, L"&Go to Definition	Enter", row != nullptr },
 			{ OpenSide, L"Open to the &Side	Ctrl+Enter", row != nullptr }, { ShowLayout, L"Struct &Layout", row != nullptr }, {},
-			{ Copy, L"&Copy", row != nullptr }, { CopyAll, L"Copy &All" }, {},
+			{ Copy, L"&Copy", row != nullptr }, { CopyAll, L"Copy &All" }, { SaveCsv, L"Save As CS&V..." }, {},
 			{ Incomplete, incomplete ? std::wstring(L"Show the Ones &Laid Out") :
 				std::format(L"Show the &Incomplete Ones ({})", page->IncompleteCount()) },
 			{ Compare, L"Compare &With Another Version, Architecture or .config..." } };
@@ -3792,6 +3864,11 @@ LRESULT CMainFrame::OnPaddingDone(UINT, WPARAM generation, LPARAM lParam, BOOL&)
 		}
 		if (command == CopyAll) {
 			CopyToClipboard(m_hWnd, page->Text());
+			return;
+		}
+		if (command == SaveCsv) {
+			SaveAsCsv(page->Text(), std::format(L"padding-{}-{}{}.csv", ToWide(page->Version), ToWide(page->Arch),
+				incomplete ? L"-incomplete" : L""));
 			return;
 		}
 		if (!row)
@@ -4045,10 +4122,10 @@ LRESULT CMainFrame::OnPaddingCompareDone(UINT, WPARAM generation, LPARAM lParam,
 		NavigateTo(row.Definition.Path, static_cast<int>(row.Definition.Line), static_cast<int>(row.Definition.Column),
 			static_cast<int>(row.Definition.Name.size()));
 	};
-	page->OnContextMenu = [this, page](CPaddingComparePage::Row const* row, POINT pt) {
-		enum : UINT { Open = 1, ShowLayout, ChangedOnly, CopyAll };
+	page->OnContextMenu = [this, page, left = result->LeftName, right = result->RightName](CPaddingComparePage::Row const* row, POINT pt) {
+		enum : UINT { Open = 1, ShowLayout, ChangedOnly, CopyAll, SaveCsv };
 		std::vector<MenuItem> items{ { Open, L"&Go to Definition\tEnter", row != nullptr }, { ShowLayout, L"Struct &Layout", row != nullptr }, {},
-			{ ChangedOnly, L"Show &Changed Only", true, page->ChangedOnly() }, { CopyAll, L"Copy &All" } };
+			{ ChangedOnly, L"Show &Changed Only", true, page->ChangedOnly() }, { CopyAll, L"Copy &All" }, { SaveCsv, L"Save As CS&V..." } };
 		switch (TrackMenu(items, pt)) {
 			case Open:
 				ToSideIfCtrl();
@@ -4066,6 +4143,15 @@ LRESULT CMainFrame::OnPaddingCompareDone(UINT, WPARAM generation, LPARAM lParam,
 			case CopyAll:
 				CopyToClipboard(m_hWnd, page->Text());
 				break;
+			case SaveCsv: {
+				// the sides' names, made fit for a file name
+				auto name = L"padding-" + left + L"-vs-" + right;
+				for (auto& c : name)
+					if (std::wstring_view(L"\\/:*?\"<>| ").find(c) != std::wstring_view::npos)
+						c = L'_';
+				SaveAsCsv(page->Text(), name + L".csv");
+				break;
+			}
 		}
 	};
 	auto title = std::format(L"Padding ({} \x2192 {})", result->LeftName, result->RightName);
@@ -4854,6 +4940,63 @@ LRESULT CMainFrame::OnExportResults(WORD, WORD, HWND, BOOL&) {
 	file << ToUtf8(m_Results.Title()) << "\r\n\r\n" << m_Results.Text(false);
 	SetStatusText(StatusMessage, file ? std::format(L"Saved {} results to {}", m_Results.Count(), path.GetString()).c_str() : L"Saving failed");
 	return 0;
+}
+
+void CMainFrame::SaveAsCsv(std::wstring const& table, std::wstring const& name) {
+	CShellFileSaveDialog dlg(name.c_str(), FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM, L"csv");
+	COMDLG_FILTERSPEC filters[] = { { L"CSV (comma-separated values)", L"*.csv" }, { L"All files", L"*.*" } };
+	dlg.GetPtr()->SetFileTypes(_countof(filters), filters);
+	CComPtr<IShellItem> documents;
+	if (SUCCEEDED(::SHGetKnownFolderItem(FOLDERID_Documents, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&documents))))
+		dlg.GetPtr()->SetDefaultFolder(documents);
+	WTLHelper::SuspendHook();
+	auto ok = dlg.DoModal(m_hWnd) == IDOK;
+	WTLHelper::ResumeHook();
+	if (!ok)
+		return;
+	CString path;
+	dlg.GetFilePath(path);
+	// the table's tab-separated lines as CSV: a field quoted when it has a comma or a quote; the minus sign as
+	// '-' (a number to a spreadsheet); UTF-8 with a BOM (Excel's way of knowing it)
+	std::string csv = "\xEF\xBB\xBF", field;
+	size_t rows = 0;
+	auto utf8 = ToUtf8(table);
+	auto flush = [&] {
+		if (field.find_first_of(",\"") != std::string::npos) {
+			std::string quoted = "\"";
+			for (char c : field)
+				quoted += c == '"' ? std::string("\"\"") : std::string(1, c);
+			field = quoted + "\"";
+		}
+		csv += field;
+		field.clear();
+	};
+	for (size_t i = 0; i < utf8.size(); i++) {
+		char c = utf8[i];
+		if (c == '\t') {
+			flush();
+			csv += ',';
+		}
+		else if (c == '\n') {
+			flush();
+			csv += "\r\n";
+			rows++;
+		}
+		else if (utf8.compare(i, 3, "\xE2\x88\x92") == 0) {     // U+2212
+			field += '-';
+			i += 2;
+		}
+		else if (c != '\r')
+			field += c;
+	}
+	if (!field.empty()) {
+		flush();
+		csv += "\r\n";
+		rows++;
+	}
+	std::ofstream file(std::filesystem::path(path.GetString()), std::ios::binary);
+	file << csv;
+	SetStatusText(StatusMessage, file ? std::format(L"Saved {} rows to {}", rows > 0 ? rows - 1 : 0, path.GetString()).c_str() : L"Saving failed");
 }
 
 //

@@ -119,7 +119,7 @@ public:
 	std::string DescribeSize(CSourceView* view, std::string const& word, std::string const& arguments,
 		std::optional<std::string> const& localPrefix) override;
 	std::string DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint,
-		std::optional<std::string> const& callArguments = {}) override;
+		std::optional<std::string> const& callArguments = {}, bool fullExpansion = false) override;
 	void CaretLineChanged(CSourceView* view, int line) override;
 	void NavigateTo(std::string const& path, int line, int column, int length);
 	void OpenLocation(std::string const& path, int line, int column, int length) override;
@@ -394,6 +394,8 @@ private:
 	LRESULT OnCopy(WORD, WORD, HWND, BOOL&);
 	LRESULT OnCopyPath(WORD, WORD, HWND, BOOL&);
 	LRESULT OnExportResults(WORD, WORD, HWND, BOOL&);
+	// a list's Copy All text (tab-separated, a header first) saved as a .csv the user picks
+	void SaveAsCsv(std::wstring const& table, std::wstring const& name);
 	// history: a diff tab between two versions of a file, and what's needed for it
 	void OpenDiff(std::string const& path, std::string const& leftVersion, std::string const& rightVersion,
 		std::string const& leftPath = {});

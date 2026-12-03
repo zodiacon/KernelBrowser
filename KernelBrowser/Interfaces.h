@@ -37,8 +37,9 @@ struct IMainFrame {
 	// before its name, when the argument is one (sizeof(p), sizeof(*p))
 	virtual std::string DescribeSize(CSourceView* view, std::string const& word, std::string const& arguments,
 		std::optional<std::string> const& localPrefix) = 0;
+	// fullExpansion: a macro's, all the way (Shift with the hover), instead of its one level
 	virtual std::string DescribeSymbol(CSourceView* view, std::string const& word, LookupHint hint,
-		std::optional<std::string> const& callArguments = {}) = 0;
+		std::optional<std::string> const& callArguments = {}, bool fullExpansion = false) = 0;
 	virtual void CaretLineChanged(CSourceView* view, int line) = 0;
 	// opens the file (if it isn't) and selects there, with a history entry
 	virtual void NavigateTo(std::string const& path, int line, int column, int length) = 0;

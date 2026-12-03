@@ -478,7 +478,8 @@ std::vector<std::string> FindCallees(std::string_view body) {
 	return callees;
 }
 
-std::optional<std::string> ExpandMacro(std::string_view definition, std::string_view arguments) {
+std::optional<std::string> ExpandMacro(std::string_view definition, std::string_view arguments,
+	std::function<std::string(std::string const&)> const& expandArguments) {
 	// #define NAME(params) body: the continuations go, the name and its parameters are read
 	std::string text;
 	text.reserve(definition.size());
@@ -590,6 +591,38 @@ std::optional<std::string> ExpandMacro(std::string_view definition, std::string_
 			while (k < body.size() && IsIdentChar(body[k]))
 				k++;
 			auto name = body.substr(j, k - j);
+			if (name == "__VA_OPT__" && !variadic.empty()) {
+				// __VA_OPT__(content): the content, filled in the same way, when there are more arguments; else nothing
+				auto open = body.find_first_not_of(' ', k);
+				if (open != std::string_view::npos && body[open] == '(') {
+					int nesting = 0;
+					auto end = open;
+					for (; end < body.size(); end++) {
+						if (body[end] == '(')
+							nesting++;
+						else if (body[end] == ')' && --nesting == 0)
+							break;
+					}
+					if (end < body.size()) {
+						bool any = rest.find_first_not_of(" \t") != std::string::npos;
+						if (any && expandArguments)
+							any = expandArguments(rest).find_first_not_of(" \t") != std::string::npos;
+						if (any) {
+							auto inner = ExpandMacro("#define VA_OPT(" + text.substr(i + 1, close - i - 1) + ") " +
+								std::string(body.substr(open + 1, end - open - 1)), arguments, expandArguments);
+							if (inner && !inner->empty())
+								append((out.empty() || !IsIdentChar(out.back()) || paste ? "" : " ") + *inner);
+						}
+						paste = false;
+						j = end + 1;
+						// nothing put after a '(' (FIRST(__VA_OPT__(a,) b)): the space after it goes too
+						if (!any && (out.empty() || out.back() == '(' || out.back() == ' '))
+							while (j < body.size() && body[j] == ' ')
+								j++;
+						continue;
+					}
+				}
+			}
 			auto value = valueOf(name);
 			if (paste && !variadic.empty() && name == variadic) {
 				// GNU's ", ## __VA_ARGS__": the comma stays when there are more arguments, else it goes

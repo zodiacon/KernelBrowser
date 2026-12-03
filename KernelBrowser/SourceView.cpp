@@ -1116,8 +1116,13 @@ LRESULT CSourceView::OnSciSetCursor(UINT, WPARAM, LPARAM lParam, BOOL& bHandled)
 	return 0;
 }
 
-LRESULT CSourceView::OnSciKey(UINT uMsg, WPARAM wParam, LPARAM, BOOL& bHandled) {
+LRESULT CSourceView::OnSciKey(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled) {
 	bHandled = FALSE;
+	// Shift pressed while the hover's tip shows: again, with a macro's full expansion (not the key's repeats)
+	if (uMsg == WM_KEYDOWN && wParam == VK_SHIFT && !(lParam & (1 << 30)) && m_TipPosition >= 0 && Sci(SCI_CALLTIPACTIVE)) {
+		ShowSymbolTip(m_TipPosition, true);
+		return 0;
+	}
 	if (uMsg == WM_KEYDOWN && wParam == VK_ESCAPE) {
 		Sci(SCI_CALLTIPCANCEL);
 		if (IsFindVisible())
@@ -1183,13 +1188,18 @@ LRESULT CSourceView::OnDwellStart(int, LPNMHDR hdr, BOOL&) {
 	auto scn = reinterpret_cast<SCNotification*>(hdr);
 	// not while Ctrl shows links, nor for a window in the background
 	if (scn->position >= 0 && ::GetKeyState(VK_CONTROL) >= 0 && ::GetForegroundWindow() == GetTopLevelWindow())
-		ShowSymbolTip(scn->position);
+		if (ShowSymbolTip(scn->position, ::GetKeyState(VK_SHIFT) < 0))
+			m_TipPosition = scn->position;
 	return 0;
 }
 
 void CSourceView::ShowQuickInfo() {
 	auto pos = Sci(SCI_GETCURRENTPOS);
-	if (!ShowSymbolTip(pos) && pos > 0 && !ShowSymbolTip(pos - 1))
+	if (ShowSymbolTip(pos))
+		m_TipPosition = pos;
+	else if (pos > 0 && ShowSymbolTip(pos - 1))
+		m_TipPosition = pos - 1;
+	else
 		::MessageBeep(MB_OK);
 }
 
@@ -1211,7 +1221,7 @@ std::optional<std::pair<std::string, Sci_Position>> CSourceView::CallArgumentsAf
 	return std::nullopt;
 }
 
-bool CSourceView::ShowSymbolTip(Sci_Position pos) {
+bool CSourceView::ShowSymbolTip(Sci_Position pos, bool fullExpansion) {
 	auto start = Sci(SCI_WORDSTARTPOSITION, pos, 1);
 	auto end = Sci(SCI_WORDENDPOSITION, pos, 1);
 	if (start == end)
@@ -1307,7 +1317,7 @@ bool CSourceView::ShowSymbolTip(Sci_Position pos) {
 	if (IsCLike())
 		if (auto call = CallArgumentsAfter(end))
 			callArguments = std::move(call->first);
-	auto text = Frame()->DescribeSymbol(this, query, hint, callArguments);
+	auto text = Frame()->DescribeSymbol(this, query, hint, callArguments, fullExpansion);
 	if (text.empty())
 		return false;
 	Sci(SCI_CALLTIPSHOW, start, reinterpret_cast<sptr_t>(text.c_str()));
@@ -1315,6 +1325,7 @@ bool CSourceView::ShowSymbolTip(Sci_Position pos) {
 }
 
 LRESULT CSourceView::OnDwellEnd(int, LPNMHDR, BOOL&) {
+	m_TipPosition = -1;
 	Sci(SCI_CALLTIPCANCEL);
 	return 0;
 }

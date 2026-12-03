@@ -1061,11 +1061,12 @@ std::optional<std::pair<std::string, DefinitionLocation>> MemberResolver::Object
 }
 
 std::optional<std::pair<std::string, DefinitionLocation>> MemberResolver::ExpandCallDefinition(std::string const& name,
-	std::string const& arguments, std::vector<DefinitionLocation> const& definitions) {
+	std::string const& arguments, std::vector<DefinitionLocation> const& definitions,
+	std::function<std::string(std::string const&)> const& expandArguments) {
 	for (auto const& d : definitions) {
 		if (d.Kind != SymbolKind::Macro)
 			continue;
-		if (auto expansion = ExpandMacro(StripComments(MacroText(d)), arguments))
+		if (auto expansion = ExpandMacro(StripComments(MacroText(d)), arguments, expandArguments))
 			return std::pair{ std::move(*expansion), d };
 	}
 	return std::nullopt;
@@ -1239,7 +1240,13 @@ std::string MemberResolver::ExpandText(std::string_view text, std::vector<std::s
 				}
 			}
 			if (close != std::string_view::npos) {
-				expansion = ExpandCallDefinition(name, std::string(text.substr(open + 1, close - open - 1)), ExpansionMacros(name));
+				// __VA_OPT__ asks whether the variable arguments are empty once expanded (IF_ARGS(a, b, NO_ARGS))
+				auto expandArguments = [&](std::string const& arguments) {
+					size_t scratchBudget = std::min<size_t>(budget, 20'000);
+					MacroExpansion scratch;
+					return ExpandText(arguments, hidden, depth + 1, scratchBudget, false, scratch);
+				};
+				expansion = ExpandCallDefinition(name, std::string(text.substr(open + 1, close - open - 1)), ExpansionMacros(name), expandArguments);
 				if (expansion)
 					after = close + 1;
 			}

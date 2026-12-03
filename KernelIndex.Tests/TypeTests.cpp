@@ -197,6 +197,16 @@ TEST(Types, ExpandMacro) {
 		"printk(KERN_ERR pr_fmt(\"x %d\"), n, m)");
 	EXPECT_EQ(ExpandMacro("#define dbg(fmt, args...) printk(fmt, ## args)", "\"y\""), "printk(\"y\")");   // no more arguments: the comma goes
 	EXPECT_EQ(ExpandMacro("#define ONE() 1", ""), "1");
+	// __VA_OPT__: its content only when there are more arguments, filled in like the rest of the body
+	EXPECT_EQ(ExpandMacro("#define LOG(fmt, ...) printf(fmt __VA_OPT__(,) __VA_ARGS__)", "\"a %d\", n"), "printf(\"a %d\" , n)");
+	EXPECT_EQ(ExpandMacro("#define LOG(fmt, ...) printf(fmt __VA_OPT__(,) __VA_ARGS__)", "\"a\""), "printf(\"a\" )");
+	EXPECT_EQ(ExpandMacro("#define F(a, ...) f(a __VA_OPT__(, #a, __VA_ARGS__))", "x, 1, 2"), "f(x , \"x\", 1, 2)");
+	EXPECT_EQ(ExpandMacro("#define G(...) g(0 __VA_OPT__(, (__VA_ARGS__)))", ""), "g(0 )");
+	EXPECT_EQ(ExpandMacro("#define IF(t, e, ...) FIRST(__VA_OPT__(t,) e)", "y, n"), "FIRST(n)");
+	EXPECT_EQ(ExpandMacro("#define IF(t, e, ...) FIRST(__VA_OPT__(t,) e)", "y, n, x"), "FIRST(y, n)");
+	// the arguments as they expand: a macro that's nothing is no argument
+	EXPECT_EQ(ExpandMacro("#define IF(t, e, ...) FIRST(__VA_OPT__(t,) e)", "y, n, NONE",
+		[](std::string const& a) { return a == "NONE" ? std::string() : a; }), "FIRST(n)");
 	EXPECT_FALSE(ExpandMacro("#define VALUE 42", "x").has_value());       // object-like
 	EXPECT_FALSE(ExpandMacro("#define two(a, b) a + b", "x").has_value());  // too few
 }

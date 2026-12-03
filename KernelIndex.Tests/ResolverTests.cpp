@@ -92,7 +92,11 @@ TEST(Resolver, ExpandMacros) {
 				 "#define MAX_COUNT 16\n"                           // 4
 				 "#define pr_info(...) printk(__VA_ARGS__)\n"       // 5
 				 "#define printk(fmt, ...) printk(fmt, ##__VA_ARGS__)\n"   // 6: itself, not again
-				 "#define PASTE(a, b) a##b\n" },                     // 7
+				 "#define PASTE(a, b) a##b\n"                       // 7
+				 "#define IF_ARGS(then, else, ...) FIRST(__VA_OPT__(then,) else)\n"
+				 "#define FIRST(x, ...) x\n"
+				 "#define NO_ARGS\n"
+				 "#define FOO_ARGS a, b\n" },
 	};
 	std::vector<SourceFile> files{ { "include/m.h", "k-m" } };
 	SymbolDb db;
@@ -119,4 +123,8 @@ TEST(Resolver, ExpandMacros) {
 	// laid out in lines
 	EXPECT_EQ(FormatExpandedCode(e.Full),
 		"do {\n\tprintk(\"name: \" \"count\", (16 * 2));\n} while (0)");
+	// __VA_OPT__: the variable arguments as they expand (xe's IF_ARGS: NO_ARGS is none)
+	EXPECT_EQ(resolver.ExpandMacros("IF_ARGS(yes, no, FOO_ARGS)").Full, "yes");
+	EXPECT_EQ(resolver.ExpandMacros("IF_ARGS(yes, no, NO_ARGS)").Full, "no");
+	EXPECT_EQ(resolver.ExpandMacros("IF_ARGS(yes, no)").Full, "no");
 }

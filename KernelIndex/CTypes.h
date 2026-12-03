@@ -83,7 +83,10 @@ std::vector<std::string> FindCallees(std::string_view body);
 // not), arguments the text between the call's parentheses. Parameters are replaced by the arguments, #param by the
 // argument quoted, a ## b pasted, ... and name... by the rest of the arguments (__VA_ARGS__ or name); white space
 // is collapsed. nullopt when the macro takes no parameters or the arguments don't fit.
-std::optional<std::string> ExpandMacro(std::string_view definition, std::string_view arguments);
+// __VA_OPT__(x) is x when there are more arguments: when expandArguments is given, once it has expanded them (a
+// macro that expands to nothing counts as none), else as written.
+std::optional<std::string> ExpandMacro(std::string_view definition, std::string_view arguments,
+	std::function<std::string(std::string const&)> const& expandArguments = {});
 
 // text, followed by the expansions of the calls in it that expand gives (a name and its arguments' text), and theirs,
 // to depth levels: what a macro calling other macros comes to (DEFINE_LOCK_GUARD_1's typedefs are its callees')

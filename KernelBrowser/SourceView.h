@@ -179,7 +179,7 @@ private:
 	void ClearLink();
 	void FollowLink(Link link);
 
-	bool ShowSymbolTip(Sci_Position pos);
+	bool ShowSymbolTip(Sci_Position pos, bool fullExpansion = false);
 	// where word (at wordStart) is declared as a parameter or local of the function it's in, if it is
 	std::optional<Sci_Position> FindLocalDeclaration(Sci_Position wordStart, std::string const& word) const;
 	// the text between the parentheses after end (a call's arguments), and where it starts
@@ -198,6 +198,7 @@ private:
 	Link m_Link;
 	bool m_TrackingMouse{ false };
 	int m_LastLine{ -1 };
+	Sci_Position m_TipPosition{ -1 };     // the hover's tip shown for (Shift shows it again, fuller)
 
 	inline static std::string s_CodeFontFace = DefaultCodeFont;
 	inline static int s_CodeFontSize = DefaultCodeFontSize;

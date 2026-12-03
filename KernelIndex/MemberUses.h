@@ -144,8 +144,9 @@ private:
 	// the same, and a function-like one's call expanded, with the definition used
 	std::optional<std::pair<std::string, DefinitionLocation>> ObjectMacroDefinition(std::string const& name,
 		std::vector<DefinitionLocation> const& definitions);
+	// expandArguments: what the variable arguments become, for __VA_OPT__ (ExpandMacro's)
 	std::optional<std::pair<std::string, DefinitionLocation>> ExpandCallDefinition(std::string const& name, std::string const& arguments,
-		std::vector<DefinitionLocation> const& definitions);
+		std::vector<DefinitionLocation> const& definitions, std::function<std::string(std::string const&)> const& expandArguments = {});
 	// a name's macros for ExpandMacros, the best first (cached for one expansion)
 	std::vector<DefinitionLocation> const& ExpansionMacros(std::string const& name);
 	std::string m_ExpandFrom;
