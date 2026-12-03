@@ -287,3 +287,44 @@ TEST(Parser, NamedVariadicMacros) {
 	ASSERT_NE(group, nullptr);
 	EXPECT_EQ(group->Line, 0u);
 }
+
+TEST(Parser, StructsMadeInsideOthers) {
+	// a tagged struct group's tag, and a struct whose body is a __STRUCT_ macro's
+	CParser parser;
+	auto defs = parser.Parse(
+		"struct cmd {\n"
+		"\t__struct_group(cmd_hdr, hdr, __packed,\n"
+		"\t\t__le16 code;\n"
+		"\t\t__le16 length;\n"
+		"\t);\n"
+		"\tstruct_group_tagged(other_hdr, other, u8 x;);\n"
+		"\tu8 payload[];\n"
+		"};\n"
+		"struct kfifo __STRUCT_KFIFO_PTR(unsigned char, 0, void);\n"
+		"struct timespec64 ns_to_timespec64(s64 nsec);\n");
+	auto tag = Find(defs, "cmd_hdr", SymbolKind::Struct);
+	ASSERT_NE(tag, nullptr);
+	EXPECT_EQ(tag->Line, 1u);
+	EXPECT_EQ(tag->EndLine, 4u);
+	EXPECT_NE(Find(defs, "other_hdr", SymbolKind::Struct), nullptr);
+	auto fifo = Find(defs, "kfifo", SymbolKind::Struct);
+	ASSERT_NE(fifo, nullptr);
+	EXPECT_EQ(fifo->Line, 8u);
+	EXPECT_EQ(Find(defs, "timespec64", SymbolKind::Struct), nullptr);
+}
+
+TEST(Parser, GeneratorsWithSeveralDefinitions) {
+	// a macro defined again (the tracing headers' stages): each definition's types, whatever the order
+	CParser::Generators macros;
+	CParser::FindMacros(
+		"#define DECLARE_EVENT_CLASS(name, proto) struct trace_event_raw_##name { int x; };\n"
+		"#define DECLARE_EVENT_CLASS(name, proto) static void trace_##name(proto) { }\n"
+		"#define DECLARE_EVENT_CLASS(name, proto) struct trace_event_data_offsets_##name { int y; };\n", macros);
+	auto generators = CParser::SelectGenerators(std::move(macros));
+	ASSERT_TRUE(generators.contains("DECLARE_EVENT_CLASS"));
+	EXPECT_EQ(generators["DECLARE_EVENT_CLASS"].size(), 2u);
+	CParser parser;
+	auto defs = parser.Parse("DECLARE_EVENT_CLASS(sched, int cpu);\n", &generators);
+	EXPECT_NE(Find(defs, "trace_event_raw_sched", SymbolKind::Struct), nullptr);
+	EXPECT_NE(Find(defs, "trace_event_data_offsets_sched", SymbolKind::Struct), nullptr);
+}

@@ -389,6 +389,13 @@ TEST(Layout, MacrosInBodiesAndConstants) {
 	EXPECT_EQ(EvaluateConstant("(unsigned long)5 + 1", context), std::optional<int64_t>(6));
 	EXPECT_EQ(EvaluateConstant("~0 & 0xff", context), std::optional<int64_t>(255));
 	EXPECT_EQ(EvaluateConstant("17 % 5 << 1", context), std::optional<int64_t>(4));
+	// DECLARE_KFIFO's size check, comparisons, logic, GNU's ?:
+	EXPECT_EQ(EvaluateConstant("((16 < 2) || (16 & (16 - 1))) ? -1 : 16", context), std::optional<int64_t>(16));
+	EXPECT_EQ(EvaluateConstant("((12 < 2) || (12 & (12 - 1))) ? -1 : 12", context), std::optional<int64_t>(-1));
+	EXPECT_EQ(EvaluateConstant("4 >> 3 ?: 1", context), std::optional<int64_t>(1));
+	EXPECT_EQ(EvaluateConstant("1 + 3 > 3 + 16 ? 1 + 3 : 3 + 16", context), std::optional<int64_t>(19));
+	EXPECT_EQ(EvaluateConstant("(10 / 4) + ((10 % 4) != 0)", context), std::optional<int64_t>(3));
+	EXPECT_EQ(EvaluateConstant("!0 + (2 <= 2) + (3 >= 4) + (5 ^ 1) + (1 && 0)", context), std::optional<int64_t>(6));
 
 	// member-declaring macros expanded: DECLARE_BITMAP, struct_group
 	LayoutOracle oracle;

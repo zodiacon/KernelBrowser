@@ -139,9 +139,10 @@ namespace {
 			auto comma = type.find(',', from);
 			name = type.substr(from, comma == std::string::npos ? std::string::npos : comma - from);
 			from = comma == std::string::npos ? type.size() + 1 : comma + 1;
-			if (name.starts_with("size:")) {
-				// size:NAME: a tag's size the way a member's is asked
-				auto size = resolver.TypeSizeOf({ name.substr(5), true });
+			if (name.starts_with("size:") || name.starts_with("tsize:")) {
+				// size:NAME: a tag's size the way a member's is asked; tsize:NAME a typedef's
+				bool tag = name.starts_with("size:");
+				auto size = resolver.TypeSizeOf({ name.substr(tag ? 5 : 6), tag });
 				std::cout << std::format("{}: {}\n", name, size ? std::to_string(size->Size) : std::string("unknown"));
 				continue;
 			}
@@ -187,15 +188,19 @@ int main(int argc, char** argv) {
 		auto all = db.DefinitionsOfKinds(source->Version(), kinds);
 		auto queried = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 		std::cout << std::format("{} structs and unions in {:.1f} s\n", all.size(), queried);
-		std::erase_if(all, [](DefinitionLocation const& d) { return !IsPaddingCandidate(d.Path, "x86"); });
+		std::erase_if(all, [](DefinitionLocation const& d) { return !IsPaddingCandidate(d.Path, "x86", d.Name); });
 		MemberResolver resolver(db, source->Version(), [&](std::string const& path) { return source->ReadFile(path); }, "x86");
 		size_t complete = 0, n = 0;
 		std::vector<std::pair<uint64_t, std::string>> wasted;
+		std::map<std::string, std::vector<std::string>> blockers;   // what stopped the incomplete ones
 		for (auto const& d : all) {
-			if (auto layout = resolver.Layout(d); layout && layout->Complete) {
+			auto layout = resolver.Layout(d);
+			if (layout && layout->Complete) {
 				complete++;
 				wasted.emplace_back(layout->HoleBytes + layout->Padding, d.Name + " " + d.Path);
 			}
+			else
+				blockers[layout ? layout->Unknown : std::string("(no layout)")].push_back(d.Name + " " + d.Path);
 			if (++n % 2000 == 0)
 				resolver.TrimCaches();
 		}
@@ -204,6 +209,17 @@ int main(int argc, char** argv) {
 		std::ranges::sort(wasted, std::greater<>());
 		for (size_t i = 0; i < 15 && i < wasted.size(); i++)
 			std::cout << std::format("  {:6} {}\n", wasted[i].first, wasted[i].second);
+		std::vector<std::pair<size_t, std::string>> ranked;
+		for (auto const& [unknown, structs] : blockers)
+			ranked.emplace_back(structs.size(), unknown);
+		std::ranges::sort(ranked, std::greater<>());
+		std::cout << std::format("{} distinct blockers\n", ranked.size());
+		for (size_t i = 0; i < ranked.size(); i++)
+			std::cout << std::format("  {:5} '{}' e.g. {}\n", ranked[i].first, ranked[i].second, blockers[ranked[i].second].front());
+		// those with no layout at all, a sample
+		auto const& none = blockers["(no layout)"];
+		for (size_t i = 0; i < none.size(); i += std::max<size_t>(1, none.size() / 40))
+			std::cout << "  no layout: " << none[i] << "\n";
 		return 0;
 	}
 	if (argc >= 5 && std::string_view(argv[1]) == "--layout")

@@ -450,3 +450,40 @@ TEST(Layout, NestedHolesCounted) {
 	EXPECT_EQ(layout.Holes, 3u);          // 3 bytes after c, 3 after d (the struct's end), 4 before b
 	EXPECT_EQ(layout.HoleBytes, 10u);
 }
+
+TEST(Layout, MacrosInDeclarations) {
+	// an object-like macro declaring members, one after a declarator (an annotation), a macro's call as the type,
+	// and struct foo; (-fms-extensions)
+	LayoutOracle oracle;
+	oracle.ObjectMacro = [](std::string const& name) -> std::optional<std::string> {
+		if (name == "COMMON_HEADER")
+			return " void *next; u8 type; u8 flags";
+		if (name == "NONSTRING")
+			return " __attribute__((__nonstring__))";
+		return std::nullopt;
+	};
+	oracle.Expand = [](std::string const& name, std::string const& arguments) -> std::optional<std::string> {
+		if (name == "FIFO")
+			return "struct { u32 in; u32 out; " + arguments + " *data; }";
+		return std::nullopt;
+	};
+	oracle.SizeOf = [](std::string const& name, bool tag) -> std::optional<TypeSize> {
+		if (tag && name == "hdr")
+			return TypeSize{ 6, 2 };
+		return std::nullopt;
+	};
+	auto layout = LayOut("\tCOMMON_HEADER;\n\tchar sig[4] NONSTRING;\n\tFIFO(u8) fifo;\n\tstruct hdr;\n", false, oracle);
+	ASSERT_TRUE(layout.Complete) << layout.Unknown;
+	// next 0, type 8, flags 9, sig 10, (2) fifo 16 (16 bytes), hdr 32 (6), end padding 2
+	EXPECT_EQ(layout.Size, 40u);
+	auto field = [&](std::string const& name) {
+		auto it = std::ranges::find(layout.Fields, name, &LayoutField::Name);
+		return it == layout.Fields.end() ? ~0ull : it->Offset;
+	};
+	EXPECT_EQ(field("flags"), 9u);
+	EXPECT_EQ(field("sig"), 10u);
+	EXPECT_EQ(field("fifo"), 16u);
+	auto hdr = std::ranges::find(layout.Fields, std::string("struct hdr"), &LayoutField::Type);
+	ASSERT_NE(hdr, layout.Fields.end());
+	EXPECT_EQ(hdr->Offset, 32u);
+}

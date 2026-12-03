@@ -455,7 +455,14 @@ std::vector<DefinitionLocation> const& MemberResolver::Containers(TypeName const
 				start--;
 			auto target = TypedefTarget(file->Lines[start]);
 			if (!target) {
-				auto anonymous = d;     // typedef struct { ... } name: the members are between the two
+				// typedef struct { ... } name: the members are between the two (a typedef of a type that isn't a
+				// struct, typedef u64 pgprotval_t, has no brace: none, or the next line's struct would be taken)
+				bool brace = false;
+				for (auto i = start; i <= d.Line && !brace; i++)
+					brace = file->Lines[i].find('{') != std::string_view::npos;
+				if (!brace)
+					continue;
+				auto anonymous = d;
 				anonymous.Line = start;
 				anonymous.EndLine = d.Line;
 				containers.push_back(anonymous);
@@ -881,7 +888,37 @@ std::optional<StructLayout> MemberResolver::Layout(DefinitionLocation const& def
 	return Layout(definition, 0);
 }
 
-bool IsPaddingCandidate(std::string_view path, std::string_view arch) {
+std::optional<StructLayout> MemberResolver::LayoutText(std::string_view text, bool isUnion) {
+	// from the first '{' to its '}'; __packed after it
+	auto blanked = BlankCommentsAndStrings(text);
+	auto open = blanked.find('{');
+	if (open == std::string::npos)
+		return std::nullopt;
+	int nesting = 0;
+	size_t close = open;
+	for (; close < blanked.size(); close++) {
+		if (blanked[close] == '{')
+			nesting++;
+		else if (blanked[close] == '}' && --nesting == 0)
+			break;
+	}
+	if (close >= blanked.size())
+		return std::nullopt;
+	auto after = std::string_view(blanked).substr(close + 1);
+	after = after.substr(0, after.find(';'));
+	LayoutOracle oracle;
+	oracle.Model = Model;
+	oracle.SizeOf = [&](std::string const& name, bool tag) { return SizeOf(name, tag, 1); };
+	oracle.ValueOf = [&](std::string const& name) { return MacroValue(name, 0); };
+	oracle.Expand = [&](std::string const& name, std::string const& arguments) { return ExpandCall(name, arguments); };
+	oracle.ObjectMacro = [&](std::string const& name) { return ObjectMacro(name); };
+	return LayOut(text.substr(open + 1, close - open - 1), isUnion, oracle, after.find("packed") != std::string_view::npos);
+}
+
+bool IsPaddingCandidate(std::string_view path, std::string_view arch, std::string_view name) {
+	// the tracing headers' (TRACE_EVENT's), whose members are macros each stage defines its own way
+	if (name.starts_with("trace_event_raw_") || name.starts_with("trace_event_data_offsets_"))
+		return false;
 	for (auto prefix : { "tools/", "samples/", "scripts/", "Documentation/", "usr/" })
 		if (path.starts_with(prefix))
 			return false;
@@ -967,6 +1004,7 @@ std::optional<StructLayout> MemberResolver::Layout(DefinitionLocation const& def
 	oracle.SizeOf = [&](std::string const& name, bool tag) { return SizeOf(name, tag, depth + 1); };
 	oracle.ValueOf = [&](std::string const& name) { return MacroValue(name, 0); };
 	oracle.Expand = [&](std::string const& name, std::string const& arguments) { return ExpandCall(name, arguments); };
+	oracle.ObjectMacro = [&](std::string const& name) { return ObjectMacro(name); };
 	std::vector<std::pair<uint32_t, uint32_t>> inactive;
 	if (InactiveLines && !generated)
 		inactive = InactiveLines(definition.Path, file->Text);
@@ -1001,13 +1039,92 @@ std::optional<std::string> MemberResolver::ExpandCall(std::string const& name, s
 	return std::nullopt;
 }
 
+std::optional<std::string> MemberResolver::ObjectMacro(std::string const& name) {
+	for (auto const& d : Definitions(name)) {
+		if (d.Kind != SymbolKind::Macro)
+			continue;
+		// #define NAME body (not NAME(...)), the continuations joined
+		auto text = StripComments(MacroText(d));
+		auto define = text.find("define");
+		auto at = define == std::string::npos ? std::string::npos : text.find(name, define);
+		if (at == std::string::npos || text.compare(at + name.size(), 1, "(") == 0)
+			continue;
+		std::string body;
+		for (char c : std::string_view(text).substr(at + name.size()))
+			body += c == '\\' || c == '\n' || c == '\r' || c == '\t' ? ' ' : c;
+		return body;
+	}
+	return std::nullopt;
+}
+
 std::optional<std::string> MemberResolver::GeneratedText(DefinitionLocation const& definition) {
 	auto file = File(definition.Path);
 	if (!file || definition.Line >= file->Lines.size())
 		return std::nullopt;
 	auto line = file->Lines[definition.Line];
-	if (line.find(definition.Name) != std::string_view::npos)
-		return std::nullopt;
+	if (auto at = line.find(definition.Name); at != std::string_view::npos) {
+		// a tagged struct group's tag (CParser's: struct_group_tagged(TAG, NAME, MEMBERS...), __struct_group(TAG, NAME,
+		// ATTRS, MEMBERS...)): struct TAG { MEMBERS } ATTRS
+		auto tagAt = std::min<size_t>(definition.Column, line.size());
+		auto before = line.substr(0, tagAt);
+		while (!before.empty() && (before.back() == ' ' || before.back() == '\t'))
+			before.remove_suffix(1);
+		if (definition.Kind == SymbolKind::Struct && before.ends_with('(')) {
+			before.remove_suffix(1);
+			while (!before.empty() && (before.back() == ' ' || before.back() == '\t'))
+				before.remove_suffix(1);
+			bool tagged = before.ends_with("struct_group_tagged");
+			if (tagged || before.ends_with("__struct_group")) {
+				// the call's text (to its end line, the parser's), comments out, from its '(' to the matching ')'
+				std::string raw(line.substr(before.size()));
+				for (auto i = definition.Line + 1; i <= definition.EndLine && i < file->Lines.size(); i++)
+					raw += "\n" + std::string(file->Lines[i]);
+				auto whole = StripComments(raw);
+				int nesting = 0;
+				bool closed = false;
+				for (size_t c = 0; c < whole.size(); c++) {
+					if (whole[c] == '(')
+						nesting++;
+					else if (whole[c] == ')' && --nesting == 0) {
+						whole.resize(c);
+						closed = true;
+						break;
+					}
+				}
+				if (!closed || whole.empty())
+					return std::nullopt;
+				auto arguments = SplitArguments(std::string_view(whole).substr(1));
+				size_t first = tagged ? 2 : 3;
+				if (arguments.size() <= first)
+					return std::nullopt;
+				std::string members;
+				for (auto a = first; a < arguments.size(); a++)
+					members += (a > first ? ", " : "") + arguments[a];
+				return "struct " + definition.Name + " { " + members + " } " + (tagged ? std::string() : arguments[2]) + ";";
+			}
+		}
+		// struct kfifo __STRUCT_KFIFO_PTR(unsigned char, 0, void);: the body is the call's expansion (when the line has
+		// no brace and the name's followed by a call)
+		if ((definition.Kind != SymbolKind::Struct && definition.Kind != SymbolKind::Union) || line.find('{') != std::string_view::npos)
+			return std::nullopt;
+		auto nameAt = line.compare(std::min<size_t>(definition.Column, line.size()), definition.Name.size(), definition.Name) == 0 ? definition.Column : at;
+		auto rest = line.substr(std::min<size_t>(nameAt + definition.Name.size(), line.size()));
+		auto start = rest.find_first_not_of(" \t");
+		if (start == std::string_view::npos || !IsIdentStart(rest[start]))
+			return std::nullopt;
+		auto end = start;
+		while (end < rest.size() && IsIdentChar(rest[end]))
+			end++;
+		auto open = rest.find_first_not_of(" \t", end);
+		auto close = open == std::string_view::npos ? open : rest.rfind(')');
+		if (open == std::string_view::npos || rest[open] != '(' || close == std::string_view::npos || close < open)
+			return std::nullopt;
+		auto expansion = ExpandCall(std::string(rest.substr(start, end - start)), std::string(rest.substr(open + 1, close - open - 1)));
+		// (the macros it calls in the body are the layout's to expand, as members')
+		if (!expansion || expansion->find('{') == std::string::npos)
+			return std::nullopt;
+		return std::string(definition.Kind == SymbolKind::Union ? "union " : "struct ") + definition.Name + " " + *expansion;
+	}
 	// the macro called before the definition's column: NAME(..., with the call's text to its ')' (a few lines)
 	auto column = std::min<size_t>(definition.Column, line.size());
 	auto open = line.rfind('(', column);
@@ -1028,12 +1145,24 @@ std::optional<std::string> MemberResolver::GeneratedText(DefinitionLocation cons
 		if (call[i] == '(')
 			nesting++;
 		else if (call[i] == ')' && --nesting == 0) {
-			auto expansion = ExpandCall(macro, call.substr(1, i - 1));
-			if (!expansion)
-				return std::nullopt;
-			// with the macros it calls (__DEFINE_UNLOCK_GUARD's typedef struct { } class_mutex_t)
-			return ExpandNested(std::move(*expansion), [&](std::string const& name, std::string const& arguments) {
-				return ExpandCall(name, arguments); });
+			// with the macros it calls (__DEFINE_UNLOCK_GUARD's typedef struct { } class_mutex_t); of the macro's
+			// definitions, one whose expansion names it (DECLARE_EVENT_CLASS's tracing stages make other things)
+			std::optional<std::string> first;
+			for (auto const& d : Definitions(macro)) {
+				if (d.Kind != SymbolKind::Macro)
+					continue;
+				auto expansion = ExpandMacro(StripComments(MacroText(d)), call.substr(1, i - 1));
+				if (!expansion)
+					continue;
+				auto all = ExpandNested(std::move(*expansion), [&](std::string const& name, std::string const& arguments) {
+					return ExpandCall(name, arguments); });
+				for (size_t at = all.find(definition.Name); at != std::string::npos; at = all.find(definition.Name, at + 1))
+					if ((at == 0 || !IsIdentChar(all[at - 1])) && (at + definition.Name.size() >= all.size() || !IsIdentChar(all[at + definition.Name.size()])))
+						return all;
+				if (!first)
+					first = std::move(all);
+			}
+			return first;
 		}
 	}
 	return std::nullopt;
@@ -1122,6 +1251,8 @@ std::optional<TypeSize> MemberResolver::SizeOf(std::string const& name, bool tag
 		size = TypeSize{ 4, 4 };
 	else if (!tag && IsPointerTypedef(name))
 		size = TypeSize{ Model.Pointer, Model.Pointer };   // typedef struct foo *(*fn_t)(...): not struct foo's
+	else if (!tag && IsEnumTypedef(name))
+		size = TypeSize{ 4, 4 };                            // typedef enum [tag] { ... } name;
 	else {
 		// a struct or union (a typedef's too, an anonymous one's): the best-ranked with a body
 		for (auto const& container : Containers(TypeName{ name, tag })) {
@@ -1193,6 +1324,8 @@ std::optional<TypeSize> MemberResolver::SizeOf(std::string const& name, bool tag
 				std::optional<TypeSize> found;
 				if (type.find('*') != std::string_view::npos)
 					found = TypeSize{ Model.Pointer, Model.Pointer };
+				else if (type.starts_with("enum "))
+					found = TypeSize{ 4, 4 };      // #define bfa_status_t enum bfa_status
 				else if (auto builtin = BuiltinSize(type, Model))
 					found = builtin;
 				else {
@@ -1356,6 +1489,32 @@ std::optional<std::string> MemberResolver::TypedefType(DefinitionLocation const&
 		}
 	}
 	return std::nullopt;
+}
+
+bool MemberResolver::IsEnumTypedef(std::string const& name) {
+	// the best-ranked typedef of the name: its statement (from the "typedef" line, up to 400 lines above the name for
+	// a spelled-out one) names an enum
+	LookupContext context{ name, {}, LookupHint::None, m_Arch };
+	for (auto const& ranked : RankDefinitions(Definitions(name), context)) {
+		auto const& d = ranked.Location;
+		if (d.Kind != SymbolKind::Typedef)
+			continue;
+		auto file = File(d.Path);
+		if (!file || d.Line >= file->Lines.size())
+			return false;
+		auto start = d.Line;
+		while (start > 0 && d.Line - start < 400 && file->Lines[start].find("typedef") == std::string_view::npos)
+			start--;
+		auto line = file->Lines[start];
+		auto at = line.find("typedef");
+		if (at == std::string_view::npos)
+			return false;
+		auto rest = line.substr(at + 7);
+		auto word = rest.find_first_not_of(" \t");
+		return word != std::string_view::npos && rest.substr(word).starts_with("enum") &&
+			(rest.size() == word + 4 || !IsIdentChar(rest[word + 4]));
+	}
+	return false;
 }
 
 bool MemberResolver::IsPointerTypedef(std::string const& name) {

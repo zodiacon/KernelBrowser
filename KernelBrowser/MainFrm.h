@@ -224,7 +224,7 @@ public:
 		COMMAND_ID_HANDLER(ID_GO_CALL_HIERARCHY, OnCallHierarchy)
 		COMMAND_ID_HANDLER(ID_HISTORY_COMPARE, OnCompare)
 		COMMAND_ID_HANDLER(ID_HISTORY_FILE, OnFileHistory)
-		COMMAND_ID_HANDLER(ID_HISTORY_FUNCTION, OnFunctionHistory)
+		COMMAND_ID_HANDLER(ID_HISTORY_FUNCTION, OnSymbolHistory)
 		COMMAND_ID_HANDLER(ID_HISTORY_LINE_CHANGE, OnLineChange)
 		COMMAND_ID_HANDLER(ID_GO_TYPE_HIERARCHY, OnTypeHierarchy)
 		COMMAND_ID_HANDLER(ID_EDIT_COPY_LAYOUT, OnCopyLayout)
@@ -237,6 +237,7 @@ public:
 		COMMAND_ID_HANDLER(ID_GO_PADDING, OnPaddingReport)
 		MESSAGE_HANDLER(WM_PADDING_PROGRESS, OnPaddingProgress)
 		MESSAGE_HANDLER(WM_PADDING_DONE, OnPaddingDone)
+		MESSAGE_HANDLER(WM_SYMBOL_HISTORY_DONE, OnSymbolHistoryDone)
 		MESSAGE_HANDLER(WM_FILE_COMMITS_DONE, OnFileCommitsDone)
 		MESSAGE_HANDLER(WM_HANDLERS_DONE, OnHandlersDone)
 		MESSAGE_HANDLER(WM_COMMIT_DONE, OnCommitDone)
@@ -303,6 +304,7 @@ private:
 	static constexpr UINT WM_COMMIT_DONE = WM_APP + 43;       // wParam: the commit generation, lParam: CommitDone*
 	static constexpr UINT WM_PADDING_PROGRESS = WM_APP + 44;  // wParam: the padding generation, lParam: per mille done
 	static constexpr UINT WM_PADDING_DONE = WM_APP + 45;      // wParam: the padding generation, lParam: PaddingResult*
+	static constexpr UINT WM_SYMBOL_HISTORY_DONE = WM_APP + 46;   // wParam: the history generation, lParam: SymbolHistory*
 	static constexpr UINT WM_CLONE_DONE = WM_APP + 18;        // wParam: git's exit code, lParam: std::wstring* (its last lines)
 
 	struct CloneState {
@@ -392,8 +394,19 @@ private:
 		std::string const& leftPath = {});
 	// History > Compare Tree with Version: the files that changed, in the results pane
 	LRESULT OnCompareTree(WORD, WORD, HWND, BOOL&);
-	// History > Function History: the releases the function at the caret changed in
-	LRESULT OnFunctionHistory(WORD, WORD, HWND, BOOL&);
+	// History > Symbol History: the releases the definition at the caret changed in (a function, struct, union, enum,
+	// typedef or macro this file defines), a struct's size in each (laid out on m_HistoryJob with this version's types)
+	LRESULT OnSymbolHistory(WORD, WORD, HWND, BOOL&);
+	LRESULT OnSymbolHistoryDone(UINT, WPARAM, LPARAM, BOOL&);
+	struct SymbolHistory {
+		std::string Path, Symbol, Name;     // Symbol as shown: "struct foo", "foo()"
+		std::vector<FileChange> Changes;
+		std::vector<std::optional<StructLayout>> Layouts, PreviousLayouts;     // a struct's in each change's two versions
+		std::string Model;
+	};
+	SymbolHistory m_SymbolHistory;      // the History pane's, while it shows that symbol's
+	// a release's two layouts of the symbol shown, side by side
+	void ShowHistoryLayouts(int change);
 	// Index > Manage Indexes
 	LRESULT OnManageIndexes(WORD, WORD, HWND, BOOL&);
 	LRESULT OnTreeDiffDone(UINT, WPARAM generation, LPARAM lParam, BOOL&);

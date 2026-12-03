@@ -74,6 +74,9 @@ public:
 	// a struct's or union's layout from its definition (x86-64; see StructLayout.h); the lines a .config leaves out
 	// of a file, when one's loaded (each #if's counted otherwise)
 	std::optional<StructLayout> Layout(DefinitionLocation const& definition);
+	// a definition given as text (another release's, from git): laid out with this resolver's types and macros (each
+	// #if's first branch, or its second on debugging options only); the fields' lines are the body's
+	std::optional<StructLayout> LayoutText(std::string_view text, bool isUnion);
 	// a type's layout by name (a struct or union tag, or a typedef of one, spelled out or not); the first complete one
 	std::optional<StructLayout> TypeLayout(TypeName const& type);
 	// a member's place in its struct (the one named by its Scope whose lines hold it)
@@ -125,11 +128,14 @@ private:
 	std::optional<int64_t> EnumeratorValue(DefinitionLocation const& enumerator, int depth);
 	// a function-like macro's call expanded one level (the index's definition of it)
 	std::optional<std::string> ExpandCall(std::string const& name, std::string const& arguments);
+	// an object-like macro's body (comments out, one line), nullopt when the index has none of the name
+	std::optional<std::string> ObjectMacro(std::string const& name);
 	// a definition made by a macro's call (its name isn't in its line's text): the call expanded
 	std::optional<std::string> GeneratedText(DefinitionLocation const& definition);
 	EvalContext Evaluation(int depth);
 	std::optional<int64_t> ConfigNumber(std::string const& name, int depth);
 	bool IsPointerTypedef(std::string const& name);
+	bool IsEnumTypedef(std::string const& name);
 	// what a typedef names: the text between "typedef" and the name (on its line, or in its macro's expansion)
 	std::optional<std::string> TypedefType(DefinitionLocation const& d);
 	static constexpr int MaxTypeDepth = 24;     // structs within structs, followed for sizes
@@ -150,8 +156,9 @@ private:
 };
 
 // Whether a struct defined there belongs in a padding report for the architecture: the kernel's own (not tools/,
-// samples/, scripts/, Documentation/), and of arch/ only the architecture's
-bool IsPaddingCandidate(std::string_view path, std::string_view arch);
+// samples/, scripts/, Documentation/), and of arch/ only the architecture's; not the tracing headers' (TRACE_EVENT's
+// trace_event_raw_ and trace_event_data_offsets_ structs, which can't be laid out from their macros)
+bool IsPaddingCandidate(std::string_view path, std::string_view arch, std::string_view name = {});
 
 // Where a struct (or union) is a member's type: embedded (struct foo x;) or pointed to (struct foo *p;); and its own
 // members whose type is a struct, union or typedef (what it contains)

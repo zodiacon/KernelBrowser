@@ -29,7 +29,7 @@ namespace {
 	}
 
 	// a constant expression of numbers, macros (object-like through ValueOf, function-like through Expand), sizeof,
-	// casts: | & << >> + - * / % ~ unary minus and parentheses
+	// casts: ?: (and GNU's a ?: b) || && | ^ & == != < <= > >= << >> + - * / % ~ ! unary minus and parentheses
 	class Evaluator {
 	public:
 		Evaluator(std::string_view text, EvalContext const& context, int depth = 0)
@@ -37,7 +37,7 @@ namespace {
 		std::optional<int64_t> Run() {
 			if (m_Depth > 12)
 				return std::nullopt;
-			auto value = BitOr();
+			auto value = Conditional();
 			Skip();
 			return m_Pos == m_Text.size() ? value : std::nullopt;
 		}
@@ -50,25 +50,101 @@ namespace {
 			Skip();
 			return m_Text.substr(m_Pos).starts_with(op);
 		}
+		// c ? a : b (the branch not taken may be one that can't be worked out); c ?: b
+		std::optional<int64_t> Conditional() {
+			auto condition = LogicalOr();
+			if (!condition || !Peek("?"))
+				return condition;
+			m_Pos++;
+			if (Peek(":")) {
+				m_Pos++;
+				auto other = Conditional();
+				return *condition ? condition : other;
+			}
+			auto yes = Conditional();
+			if (!Peek(":"))
+				return std::nullopt;
+			m_Pos++;
+			auto no = Conditional();
+			return *condition ? yes : no;
+		}
+		std::optional<int64_t> LogicalOr() {
+			auto value = LogicalAnd();
+			while (value && Peek("||")) {
+				m_Pos += 2;
+				auto right = LogicalAnd();
+				if (!right)
+					return std::nullopt;
+				value = (*value || *right) ? 1 : 0;
+			}
+			return value;
+		}
+		std::optional<int64_t> LogicalAnd() {
+			auto value = BitOr();
+			while (value && Peek("&&")) {
+				m_Pos += 2;
+				auto right = BitOr();
+				if (!right)
+					return std::nullopt;
+				value = (*value && *right) ? 1 : 0;
+			}
+			return value;
+		}
 		std::optional<int64_t> BitOr() {
-			auto value = BitAnd();
+			auto value = BitXor();
 			while (value && Peek("|") && !Peek("||")) {
 				m_Pos++;
-				auto right = BitAnd();
+				auto right = BitXor();
 				if (!right)
 					return std::nullopt;
 				value = *value | *right;
 			}
 			return value;
 		}
+		std::optional<int64_t> BitXor() {
+			auto value = BitAnd();
+			while (value && Peek("^")) {
+				m_Pos++;
+				auto right = BitAnd();
+				if (!right)
+					return std::nullopt;
+				value = *value ^ *right;
+			}
+			return value;
+		}
 		std::optional<int64_t> BitAnd() {
-			auto value = Shift();
+			auto value = Equality();
 			while (value && Peek("&") && !Peek("&&")) {
 				m_Pos++;
-				auto right = Shift();
+				auto right = Equality();
 				if (!right)
 					return std::nullopt;
 				value = *value & *right;
+			}
+			return value;
+		}
+		std::optional<int64_t> Equality() {
+			auto value = Relational();
+			while (value && (Peek("==") || Peek("!="))) {
+				bool equal = m_Text[m_Pos] == '=';
+				m_Pos += 2;
+				auto right = Relational();
+				if (!right)
+					return std::nullopt;
+				value = ((*value == *right) == equal) ? 1 : 0;
+			}
+			return value;
+		}
+		std::optional<int64_t> Relational() {
+			auto value = Shift();
+			while (value && ((Peek("<") && !Peek("<<")) || (Peek(">") && !Peek(">>")))) {
+				bool less = m_Text[m_Pos] == '<';
+				bool orEqual = m_Pos + 1 < m_Text.size() && m_Text[m_Pos + 1] == '=';
+				m_Pos += orEqual ? 2 : 1;
+				auto right = Shift();
+				if (!right)
+					return std::nullopt;
+				value = (less ? (orEqual ? *value <= *right : *value < *right) : (orEqual ? *value >= *right : *value > *right)) ? 1 : 0;
 			}
 			return value;
 		}
@@ -114,12 +190,13 @@ namespace {
 		}
 		std::optional<int64_t> Unary() {
 			Skip();
-			if (m_Pos < m_Text.size() && (m_Text[m_Pos] == '-' || m_Text[m_Pos] == '~' || m_Text[m_Pos] == '+')) {
+			if (m_Pos < m_Text.size() && (m_Text[m_Pos] == '-' || m_Text[m_Pos] == '~' || m_Text[m_Pos] == '+' ||
+				(m_Text[m_Pos] == '!' && !m_Text.substr(m_Pos).starts_with("!=")))) {
 				char op = m_Text[m_Pos++];
 				auto value = Unary();
 				if (!value)
 					return std::nullopt;
-				return op == '-' ? -*value : op == '~' ? ~*value : *value;
+				return op == '-' ? -*value : op == '~' ? ~*value : op == '!' ? (*value ? 0 : 1) : *value;
 			}
 			return Term();
 		}
@@ -158,7 +235,7 @@ namespace {
 				if (IsType(*inner))
 					return Unary();
 				m_Pos = save + 1;
-				auto value = BitOr();
+				auto value = Conditional();
 				Skip();
 				if (m_Pos >= m_Text.size() || m_Text[m_Pos] != ')')
 					return std::nullopt;
@@ -299,24 +376,19 @@ namespace {
 						Unknown(std::string(name));
 						return;
 					}
-					m_Depth++;
-					int depth = 0;
-					size_t start = 0;
-					auto const& e = *expansion;
-					for (size_t i = 0; i <= e.size() && m_Layout.Complete; i++) {
-						char c = i < e.size() ? e[i] : ';';
-						if (c == '{' || c == '(')
-							depth++;
-						else if (c == '}' || c == ')')
-							depth--;
-						else if (c == ';' && depth == 0) {
-							Declaration(std::string_view(e).substr(start, std::min(i, e.size()) - start));
-							start = i + 1;
-						}
-					}
-					m_Depth--;
+					Statements(*expansion);
 					return;
 				}
+			}
+			// an object-like macro declaring members (ACPI_OBJECT_COMMON_HEADER; tc_gen): its body's declarations
+			if (IsIdentStart(decl[0]) && std::ranges::all_of(decl, [](char c) { return IsIdentChar(c); }) && m_Oracle.ObjectMacro) {
+				auto body = m_Depth > 8 ? std::nullopt : m_Oracle.ObjectMacro(std::string(decl));
+				if (!body) {
+					Unknown(std::string(decl));
+					return;
+				}
+				Statements(*body);
+				return;
 			}
 			// the annotations out, and what they say (__packed, __aligned(n), ____cacheline_aligned)
 			std::string text;
@@ -454,12 +526,99 @@ namespace {
 			while (typeEnd > 0 && (core[typeEnd - 1] == '*' || core[typeEnd - 1] == ' '))
 				typeEnd--;
 			auto type = Trim(core.substr(0, typeEnd));
+			// struct foo; in a body (-fms-extensions): foo's members are this one's, as an anonymous struct's
+			if ((type == "struct" || type == "union") && nameEnd == core.size() && comma == std::string_view::npos && end == first.size()) {
+				auto tag = std::string(core.substr(nameStart));
+				auto size = m_Oracle.SizeOf ? m_Oracle.SizeOf(tag, true) : std::nullopt;
+				if (!size) {
+					Unknown(std::string(d));
+					return;
+				}
+				if (forcedAlign)
+					size->Align = std::max(size->Align, forcedAlign);
+				Place("", std::string(type) + " " + tag, *size, 0, packed);
+				return;
+			}
 			if (type.empty()) {
 				Unknown(std::string(d));
 				return;
 			}
 			auto base = TypeOf(type);
+			if (!base && Retry(decl, d, type, core.substr(nameStart, nameEnd - nameStart)))
+				return;
 			Declarators(Trim(d.substr(typeEnd)), std::string(type), base, packed, forcedAlign);
+		}
+
+		// declarations in a macro's text, one by one (split at the ';'s outside braces and parentheses)
+		void Statements(std::string const& e) {
+			m_Depth++;
+			int depth = 0;
+			size_t start = 0;
+			for (size_t i = 0; i <= e.size() && m_Layout.Complete; i++) {
+				char c = i < e.size() ? e[i] : ';';
+				if (c == '{' || c == '(')
+					depth++;
+				else if (c == '}' || c == ')')
+					depth--;
+				else if (c == ';' && depth == 0) {
+					Declaration(std::string_view(e).substr(start, std::min(i, e.size()) - start));
+					start = i + 1;
+				}
+			}
+			m_Depth--;
+		}
+
+		// a declaration whose type isn't known, read again with a macro expanded: the type a macro's call
+		// (STRUCT_KFIFO_PTR(u8) fifo; struct __STRUCT_KFIFO_PTR(u8, 0, u8) fifo), or the name taken an annotation
+		// macro after the declarator (char signature[4] ACPI_NONSTRING)
+		bool Retry(std::string_view decl, std::string_view d, std::string_view type, std::string_view name) {
+			if (m_Depth > 8)
+				return false;
+			size_t keyword = type.starts_with("struct ") ? 7 : type.starts_with("union ") ? 6 : 0;
+			auto callStart = type.find_first_not_of(' ', keyword);
+			if (m_Oracle.Expand && callStart != std::string_view::npos && IsIdentStart(type[callStart])) {
+				auto callEnd = callStart;
+				while (callEnd < type.size() && IsIdentChar(type[callEnd]))
+					callEnd++;
+				auto open = type.find_first_not_of(' ', callEnd);
+				if (open != std::string_view::npos && type[open] == '(') {
+					// the call's place in d (type is a part of d, from its start)
+					auto offset = static_cast<size_t>(type.data() - d.data());
+					auto close = Matching(d, offset + open);
+					if (close != std::string_view::npos) {
+						auto expansion = m_Oracle.Expand(std::string(type.substr(callStart, callEnd - callStart)),
+							std::string(d.substr(offset + open + 1, close - offset - open - 1)));
+						if (expansion) {
+							auto rewritten = std::string(d.substr(0, offset + keyword)) + *expansion + " " + std::string(d.substr(close + 1));
+							m_Depth++;
+							Declaration(rewritten);
+							m_Depth--;
+							return true;
+						}
+					}
+				}
+			}
+			if (m_Oracle.ObjectMacro && !name.empty() && IsIdentStart(name[0])) {
+				auto body = m_Oracle.ObjectMacro(std::string(name));
+				if (!body)
+					return false;
+				auto b = Trim(*body);
+				bool annotation = b.empty() || b.starts_with("__attribute__") || IsQualifier(b) || IsCachelineAligned(b) || b == "__packed";
+				if (!annotation)
+					return false;
+				// the last time the word's in the declaration, its body in its place
+				for (auto at = decl.rfind(name); at != std::string_view::npos; at = at ? decl.rfind(name, at - 1) : std::string_view::npos) {
+					bool whole = (at == 0 || !IsIdentChar(decl[at - 1])) && (at + name.size() >= decl.size() || !IsIdentChar(decl[at + name.size()]));
+					if (!whole)
+						continue;
+					auto rewritten = std::string(decl.substr(0, at)) + " " + std::string(b) + " " + std::string(decl.substr(at + name.size()));
+					m_Depth++;
+					Declaration(rewritten);
+					m_Depth--;
+					return true;
+				}
+			}
+			return false;
 		}
 
 		StructLayout Finish() {

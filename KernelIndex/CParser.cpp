@@ -300,7 +300,7 @@ CParser::~CParser() {
 namespace {
 	// a #define whose body pastes a struct's or typedef's name (typedef struct seqcount_##lockname { ... }
 	// seqcount_##lockname##_t;): its text, by its name
-	void CollectGenerator(std::string_view directive, std::unordered_map<std::string, std::string>& generators, bool all = false) {
+	void CollectGenerator(std::string_view directive, CParser::Generators& generators, bool all = false) {
 		auto rest = directive.substr(1);
 		auto skip = [&] {
 			while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t'))
@@ -320,7 +320,16 @@ namespace {
 		if (!all && (body.find("##") == std::string_view::npos || (body.find("struct") == std::string_view::npos &&
 			body.find("union") == std::string_view::npos && body.find("typedef") == std::string_view::npos)))
 			return;
-		generators[std::string(rest.substr(0, end))] = std::string(directive);
+		auto& list = generators[std::string(rest.substr(0, end))];
+		if (std::ranges::find(list, directive) == list.end())
+			list.emplace_back(directive);
+	}
+
+	// whether a #define makes a type by itself (pastes a struct's, union's or typedef's name)
+	bool IsGenerator(std::string const& directive) {
+		CParser::Generators one;
+		CollectGenerator(directive, one);
+		return !one.empty();
 	}
 
 	// the names a macro's body calls (identifiers followed by '(')
@@ -415,21 +424,30 @@ namespace {
 
 CParser::Generators CParser::SelectGenerators(Generators macros) {
 	// pasting a struct's or typedef's name; then, until no more are added, calling one of those
+	// (of a name's definitions, those that do: another DECLARE_EVENT_CLASS of the tracing headers' stages makes none)
 	Generators generators;
 	std::unordered_map<std::string, std::vector<std::string>> calls;
-	for (auto& [name, definition] : macros) {
-		Generators one;
-		CollectGenerator(definition, one);
-		if (!one.empty())
-			generators.emplace(name, definition);
+	for (auto& [name, definitions] : macros) {
+		std::vector<std::string> making;
+		std::vector<std::string> called;
+		for (auto const& definition : definitions) {
+			if (IsGenerator(definition))
+				making.push_back(definition);
+			else
+				std::ranges::move(CalledNames(definition), std::back_inserter(called));
+		}
+		if (!making.empty())
+			generators.emplace(name, std::move(making));
 		else
-			calls.emplace(name, CalledNames(definition));
+			calls.emplace(name, std::move(called));
 	}
+	std::vector<std::string> callers;
 	for (bool added = true; added;) {
 		added = false;
 		for (auto it = calls.begin(); it != calls.end();) {
 			if (std::ranges::any_of(it->second, [&](std::string const& n) { return generators.contains(n); })) {
-				generators.emplace(it->first, std::move(macros[it->first]));
+				generators.emplace(it->first, std::vector<std::string>());
+				callers.push_back(it->first);
 				it = calls.erase(it);
 				added = true;
 			}
@@ -437,14 +455,32 @@ CParser::Generators CParser::SelectGenerators(Generators macros) {
 				++it;
 		}
 	}
+	// a caller's definitions that call one, once they're all known (in whatever order they were found)
+	for (auto const& name : callers)
+		for (auto& definition : macros[name])
+			if (std::ranges::any_of(CalledNames(definition), [&](std::string const& n) { return generators.contains(n); }))
+				generators[name].push_back(std::move(definition));
+	SortGenerators(generators);
 	return generators;
+}
+
+void CParser::SortGenerators(Generators& generators) {
+	for (auto& [name, definitions] : generators) {
+		std::ranges::sort(definitions);
+		definitions.erase(std::unique(definitions.begin(), definitions.end()), definitions.end());
+	}
 }
 
 void CParser::FindGenerators(std::string_view source, Generators& generators) {
 	Generators macros;
 	FindMacros(source, macros);
-	for (auto& [name, definition] : SelectGenerators(std::move(macros)))
-		generators.try_emplace(name, std::move(definition));
+	for (auto& [name, definitions] : SelectGenerators(std::move(macros))) {
+		auto& list = generators[name];
+		for (auto& definition : definitions)
+			if (std::ranges::find(list, definition) == list.end())
+				list.push_back(std::move(definition));
+		std::ranges::sort(list);
+	}
 }
 
 void CParser::FindMacros(std::string_view source, Generators& macros) {
@@ -575,21 +611,73 @@ CParser::PrescanResult CParser::Prescan(std::string_view src, Generators const* 
 			auto end = MatchParens(src, paren, &args);
 			if (!args.empty() && end > paren + 1) {
 				auto arguments = src.substr(paren + 1, end - paren - 2);
-				if (auto expansion = ExpandMacro(generators[std::string(ident)], arguments)) {
-					auto offset = args[0].first;
-					while (offset < args[0].second && (src[offset] == ' ' || src[offset] == '\t'))
-						offset++;
-					auto [argLine, argColumn] = LineColumn(src, offset, start, line, lineStart);
-					// the generators it calls expanded too
+				auto offset = args[0].first;
+				while (offset < args[0].second && (src[offset] == ' ' || src[offset] == '\t'))
+					offset++;
+				auto [argLine, argColumn] = LineColumn(src, offset, start, line, lineStart);
+				// each definition's names (DECLARE_EVENT_CLASS: trace_event_raw_NAME, trace_event_data_offsets_NAME), once
+				std::vector<std::pair<std::string, SymbolKind>> made;
+				for (auto const& definition : generators[std::string(ident)]) {
+					auto expansion = ExpandMacro(definition, arguments);
+					if (!expansion)
+						continue;
+					// the generators it calls expanded too (the first of a name's definitions that fits)
 					auto all = ExpandNested(std::move(*expansion), [&](std::string const& name, std::string const& a) -> std::optional<std::string> {
 						auto it = generators.find(name);
-						return it == generators.end() ? std::nullopt : ExpandMacro(it->second, a);
+						if (it == generators.end())
+							return std::nullopt;
+						for (auto const& d : it->second)
+							if (auto e = ExpandMacro(d, a))
+								return e;
+						return std::nullopt;
 						});
-					for (auto& [name, kind] : GeneratedNames(all))
-						result.Definitions.push_back({ std::move(name), kind, argLine, argColumn, argLine, {} });
+					for (auto& found : GeneratedNames(all))
+						if (std::ranges::find(made, found) == made.end())
+							made.push_back(std::move(found));
 				}
+				for (auto& [name, kind] : made)
+					result.Definitions.push_back({ std::move(name), kind, argLine, argColumn, argLine, {} });
 			}
 			continue;   // the arguments are scanned as usual
+		}
+		if (!call && depth == 0 && ident == "struct") {
+			// struct kfifo __STRUCT_KFIFO_PTR(unsigned char, 0, void);: a struct whose body is a macro's (the kernel's
+			// __STRUCT_ ones; tree-sitter takes it for a declaration of the macro)
+			auto nameStart = src.find_first_not_of(" \t", i);
+			auto nameEnd = nameStart;
+			while (nameEnd < n && IsIdentChar(src[nameEnd]))
+				nameEnd++;
+			auto macroStart = nameEnd < n ? src.find_first_not_of(" \t", nameEnd) : std::string_view::npos;
+			if (nameEnd > nameStart && macroStart != std::string_view::npos && src.substr(macroStart).starts_with("__STRUCT_")) {
+				auto macroEnd = macroStart;
+				while (macroEnd < n && IsIdentChar(src[macroEnd]))
+					macroEnd++;
+				auto open = src.find_first_not_of(" \t", macroEnd);
+				if (open != std::string_view::npos && src[open] == '(') {
+					auto end = MatchParens(src, open);
+					auto [nameLine, nameColumn] = LineColumn(src, nameStart, start, line, lineStart);
+					auto [endLine, endColumn] = LineColumn(src, end > 0 ? end - 1 : end, start, line, lineStart);
+					result.Definitions.push_back({ std::string(src.substr(nameStart, nameEnd - nameStart)), SymbolKind::Struct,
+						nameLine, nameColumn, endLine, {} });
+					continue;
+				}
+			}
+		}
+		if (call && (ident == "struct_group_tagged" || ident == "__struct_group")) {
+			// a struct group with a tag (in a struct's body): struct TAG is its members, defined at TAG; the call's
+			// lines are its own (the members in them are the outer struct's too)
+			std::vector<std::pair<size_t, size_t>> args;
+			auto end = MatchParens(src, paren, &args);
+			if (!args.empty()) {
+				auto tag = Trim(src.substr(args[0].first, args[0].second - args[0].first));
+				if (IsIdentifier(tag)) {
+					auto offset = static_cast<size_t>(tag.data() - src.data());
+					auto [tagLine, tagColumn] = LineColumn(src, offset, start, line, lineStart);
+					auto [endLine, endColumn] = LineColumn(src, end > 0 ? end - 1 : end, start, line, lineStart);
+					result.Definitions.push_back({ std::string(tag), SymbolKind::Struct, tagLine, tagColumn, endLine, {} });
+				}
+			}
+			continue;   // the members are scanned as usual
 		}
 		if (call && ident == "context_lock_struct") {
 			// 7.x's locks: context_lock_struct(mutex) { ... } is struct mutex { ... } (with the context analysis's

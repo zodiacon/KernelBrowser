@@ -143,6 +143,33 @@ TEST(History, FollowsMoveAndRename) {
 	EXPECT_EQ(changes[1].PreviousPath, "drivers/a/foo.c");
 }
 
+TEST(History, DefinitionChanges) {
+	// a struct's history: the releases its definition changed in (not the file's other changes), with its text
+	TestRepository repo;
+	auto file = [](std::string const& members, std::string const& other) {
+		return "struct foo {\n" + members + "};\n\nint " + other + "(void) { return 0; }\n";
+	};
+	repo.Commit({ { "include/foo.h", "int unrelated(void);\n" } }, "v1.0");
+	repo.Commit({ { "include/foo.h", file("\tint a;\n", "f") } }, "v1.1");
+	repo.Commit({ { "include/foo.h", file("\tint a;\n", "g") } }, "v1.2");          // the function, not the struct
+	repo.Commit({ { "include/foo.h", file("\tint a;\n\tlong b;\n", "g") } }, "v1.3");
+	auto changes = DefinitionChanges(repo.Path(), { "v1.3", "v1.2", "v1.1", "v1.0" }, "include/foo.h", "foo",
+		{ SymbolKind::Struct, SymbolKind::Union });
+	ASSERT_EQ(changes.size(), 2u);
+	EXPECT_EQ(changes[0].Version, "v1.3");
+	EXPECT_EQ(changes[0].Previous, "v1.2");
+	EXPECT_NE(changes[0].Text.find("long b;"), std::string::npos);
+	EXPECT_EQ(changes[0].PreviousText.find("long b;"), std::string::npos);
+	EXPECT_NE(changes[0].PreviousText.find("int a;"), std::string::npos);
+	EXPECT_EQ(changes[1].Version, "v1.1");
+	EXPECT_EQ(changes[1].Type, FileChange::Kind::Added);
+	EXPECT_TRUE(changes[1].PreviousText.empty());
+	// the function's history has the other release
+	auto functions = FunctionChanges(repo.Path(), { "v1.3", "v1.2", "v1.1", "v1.0" }, "include/foo.h", "g");
+	ASSERT_EQ(functions.size(), 1u);
+	EXPECT_EQ(functions[0].Version, "v1.2");
+}
+
 TEST(History, CommitsAndTheirFiles) {
 	std::string body;
 	for (int i = 0; i < 30; i++)

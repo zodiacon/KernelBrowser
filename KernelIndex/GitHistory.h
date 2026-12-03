@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Symbols.h"
 #include <cstdint>
 #include <functional>
 #include <stop_token>
@@ -25,6 +26,7 @@ struct FileChange {
 	std::string Previous;       // the older version it's compared with ("" for the oldest)
 	Kind Type;
 	std::string Path, PreviousPath;     // the file's path in each (they differ for a rename; "" when not known)
+	std::string Text, PreviousText;     // a definition's history (DefinitionChanges): its text in each ("" where it isn't)
 };
 std::vector<FileChange> FileChanges(std::vector<std::string> const& versions, std::vector<std::string> const& keys);
 // the same with each version's path (from GitFileVersions): a version whose path differs from the one before is a
@@ -94,6 +96,10 @@ std::optional<std::string> GitCommitText(std::string const& repository, std::str
 // name: #ifdef variants), compared like the file's blobs (FileChanges); "added" where it first appears
 std::vector<FileChange> FunctionChanges(std::string const& repository, std::vector<std::string> const& versions,
 	std::string const& path, std::string const& function);
+// The same for any definition of the kinds given (a struct or union, an enum, a typedef, a macro...); each change
+// carries the definitions' text in both versions (Text, PreviousText), so a struct's can be laid out in each
+std::vector<FileChange> DefinitionChanges(std::string const& repository, std::vector<std::string> const& versions,
+	std::string const& path, std::string const& name, std::vector<SymbolKind> const& kinds);
 
 // A commit: who, when, its message and the files it changed (against its first parent; a root commit's against
 // nothing), with the lines added and removed in each (the first MaxStatFiles files; binary ones have none)

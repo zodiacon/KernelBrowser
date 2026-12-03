@@ -8,6 +8,7 @@
 // The releases a file changed in (the bottom pane's History tab): newest first, each with how it changed and the
 // release it's compared with. Enter or a double click shows that release's change in a diff. A release's commits
 // (ShowCommits) replace the releases until Back to Releases (ShowReleases); Enter on one shows it (OnActivateCommit).
+// A symbol's history (Begin with its name) is the releases its definition changed in, with a struct's size in each.
 //
 class CHistoryView : public CWindowImpl<CHistoryView> {
 public:
@@ -25,6 +26,7 @@ public:
 		m_List.InsertColumn(0, L"Version", LVCFMT_LEFT, Scale(120));
 		m_List.InsertColumn(1, L"Change", LVCFMT_LEFT, Scale(90));
 		m_List.InsertColumn(2, L"Compared with", LVCFMT_LEFT, Scale(360));
+		m_List.InsertColumn(3, L"Size", LVCFMT_LEFT, 0);
 		m_Title = L"History";
 		return m_hWnd;
 	}
@@ -36,20 +38,25 @@ public:
 		Invalidate();
 	}
 
-	// a file's history, or (function given) a function's in it
-	void Begin(std::string path, std::string const& function = {}) {
+	// a file's history, or (symbol given: "foo()", "struct foo") a definition's in it
+	void Begin(std::string path, std::string const& symbol = {}) {
 		m_Path = std::move(path);
+		m_Symbol = symbol;
 		m_Changes.clear();
+		m_Sizes.clear();
 		SetCommitsMode(false);
 		m_List.DeleteAllItems();
-		m_Title = ToWide(function.empty() ? "History: " + m_Path : "History of " + function + "() in " + m_Path);
+		m_Title = ToWide(symbol.empty() ? "History: " + m_Path : "History of " + symbol + " in " + m_Path);
 		m_Status = L"Going through the versions...";
 		Invalidate();
 	}
 
-	void Show(std::vector<FileChange> changes, std::wstring status) {
+	// sizes: a struct's in each release (the Size column; none: no column)
+	void Show(std::vector<FileChange> changes, std::wstring status, std::vector<std::wstring> sizes = {}) {
 		m_Changes = std::move(changes);
+		m_Sizes = std::move(sizes);
 		SetCommitsMode(false);
+		m_List.SetColumnWidth(3, m_Sizes.empty() ? 0 : Scale(300));
 		m_List.DeleteAllItems();
 		for (int i = 0; i < static_cast<int>(m_Changes.size()); i++) {
 			auto const& c = m_Changes[i];
@@ -61,18 +68,25 @@ public:
 			if (!c.PreviousPath.empty() && !c.Path.empty() && c.PreviousPath != c.Path)
 				previous += "  (" + c.PreviousPath + ")";
 			m_List.SetItemText(i, 2, ToWide(previous).c_str());
+			if (i < static_cast<int>(m_Sizes.size()))
+				m_List.SetItemText(i, 3, m_Sizes[i].c_str());
 		}
 		m_Status = std::move(status);
 		Invalidate();
 	}
 
 	std::string const& Path() const noexcept { return m_Path; }
+	std::string const& Symbol() const noexcept { return m_Symbol; }     // "" for a file's history
 	bool IsEmpty() const noexcept { return m_Path.empty(); }
 
 	// the release row selected (in the releases)
 	FileChange const* SelectedChange() const {
 		auto index = m_List.GetSelectedIndex();
 		return !m_Commits && index >= 0 && index < static_cast<int>(m_Changes.size()) ? &m_Changes[index] : nullptr;
+	}
+	int SelectedChangeIndex() const {
+		auto change = SelectedChange();
+		return change ? static_cast<int>(change - m_Changes.data()) : -1;
 	}
 	// the commit row selected (in a release's commits)
 	CommitSummary const* SelectedCommit() const {
@@ -117,7 +131,7 @@ public:
 		auto title = m_ReleasesTitle;
 		auto status = m_ReleasesStatus;
 		auto selected = m_ReleasesSelected;
-		Show(std::move(m_Changes), std::move(status));
+		Show(std::move(m_Changes), std::move(status), std::move(m_Sizes));
 		m_Title = std::move(title);
 		if (selected >= 0 && selected < m_List.GetItemCount()) {
 			m_List.SetItemState(selected, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
@@ -128,7 +142,9 @@ public:
 	// nothing to show: a title and what would fill it
 	void ShowMessage(std::wstring title, std::wstring status) {
 		m_Path.clear();
+		m_Symbol.clear();
 		m_Changes.clear();
+		m_Sizes.clear();
 		SetCommitsMode(false);
 		m_List.DeleteAllItems();
 		m_Title = std::move(title);
@@ -155,7 +171,7 @@ public:
 	std::wstring SelectedText() const {
 		auto index = m_List.GetSelectedIndex();
 		std::wstring text;
-		for (int column = 0; index >= 0 && column < 3; column++) {
+		for (int column = 0; index >= 0 && column < (m_Commits || m_Sizes.empty() ? 3 : 4); column++) {
 			CString cell;
 			m_List.GetItemText(index, column, cell);
 			text += (column ? L"\t" : L"") + std::wstring(cell);
@@ -191,6 +207,8 @@ private:
 		m_List.SetColumnWidth(0, Scale(commits ? 190 : 120));
 		m_List.SetColumnWidth(1, Scale(commits ? 160 : 90));
 		m_List.SetColumnWidth(2, Scale(commits ? 600 : 360));
+		if (commits)
+			m_List.SetColumnWidth(3, 0);
 	}
 
 	int CaptionHeight() const {
@@ -273,8 +291,9 @@ private:
 	CListViewCtrl m_List;
 	HFONT m_Font{ nullptr };
 	ActivateHandler m_OnActivate;
-	std::string m_Path;
+	std::string m_Path, m_Symbol;
 	std::vector<FileChange> m_Changes;
+	std::vector<std::wstring> m_Sizes;
 	std::wstring m_Title, m_Status;
 	bool m_Commits{ false };
 	std::vector<CommitSummary> m_CommitList;

@@ -57,6 +57,9 @@ struct LayoutOracle {
 	DataModel Model;
 	// a function-like macro's call expanded (a member-declaring one like DECLARE_BITMAP, or one in a constant)
 	std::function<std::optional<std::string>(std::string const& name, std::string const& arguments)> Expand;
+	// an object-like macro's body ("" for one defined empty), nullopt if it isn't one: a member-declaring one
+	// (ACPI_OBJECT_COMMON_HEADER), or an annotation after a declarator (char sig[4] ACPI_NONSTRING)
+	std::function<std::optional<std::string>(std::string const& name)> ObjectMacro;
 	// a type's size: a struct, union or enum (tag) or a typedef by name; nullopt if not known
 	std::function<std::optional<TypeSize>(std::string const& name, bool tag)> SizeOf;
 	// a macro's value (an array's size); nullopt if not a number

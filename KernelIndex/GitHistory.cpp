@@ -398,6 +398,16 @@ TreeDiffResult GitTreeDiff(std::string const& repository, std::string const& old
 
 std::vector<FileChange> FunctionChanges(std::string const& repository, std::vector<std::string> const& versions,
 	std::string const& path, std::string const& function) {
+	auto changes = DefinitionChanges(repository, versions, path, function, { SymbolKind::Function });
+	for (auto& change : changes) {
+		change.Text.clear();
+		change.PreviousText.clear();
+	}
+	return changes;
+}
+
+std::vector<FileChange> DefinitionChanges(std::string const& repository, std::vector<std::string> const& versions,
+	std::string const& path, std::string const& name, std::vector<SymbolKind> const& kinds) {
 	auto file = GitFileVersions(repository, versions, path);
 	auto const& keys = file.Keys;
 	Repository r(repository);
@@ -423,12 +433,17 @@ std::vector<FileChange> FunctionChanges(std::string const& repository, std::vect
 					if (text[c] == '\n')
 						starts.push_back(c + 1);
 				for (auto const& d : parser.Parse(text)) {
-					if (d.Kind != SymbolKind::Function || d.Name != function || d.Line >= starts.size())
+					if (d.Name != name || d.Line >= starts.size() || std::ranges::find(kinds, d.Kind) == kinds.end())
 						continue;
 					auto from = starts[d.Line];
 					auto to = d.EndLine + 1 < starts.size() ? starts[d.EndLine + 1] : text.size();
-					body += text.substr(from, to - from);
-					body += '\0';
+					// (the same lines twice, a typedef struct's tag and name: once)
+					auto piece = text.substr(from, to - from);
+					if (body.find(piece) != std::string::npos)
+						continue;
+					if (!body.empty())
+						body += '\0';
+					body += piece;
 				}
 			}
 			it = texts.emplace(keys[i], std::move(body)).first;
@@ -436,11 +451,24 @@ std::vector<FileChange> FunctionChanges(std::string const& repository, std::vect
 		bodies[i] = it->second;
 	}
 	// FileChanges compares keys: the bodies are the keys (a short hash, so equal text is an equal key)
-	for (auto& body : bodies)
-		if (!body.empty())
-			body = std::format("{:016x}", std::hash<std::string>{}(body));
-	// a rename alone isn't the function's change; the paths are for the diffs
-	return FileChanges(versions, bodies, file.Paths, false);
+	std::unordered_map<std::string, std::string> textOf;     // version -> its definitions' text
+	for (size_t i = 0; i < bodies.size(); i++) {
+		if (bodies[i].empty())
+			continue;
+		auto text = bodies[i];
+		std::ranges::replace(text, '\0', '\n');
+		textOf[versions[i]] = std::move(text);
+		bodies[i] = std::format("{:016x}", std::hash<std::string>{}(bodies[i]));
+	}
+	// a rename alone isn't the definition's change; the paths are for the diffs
+	auto changes = FileChanges(versions, bodies, file.Paths, false);
+	for (auto& change : changes) {
+		if (auto t = textOf.find(change.Version); t != textOf.end())
+			change.Text = t->second;
+		if (auto t = textOf.find(change.Previous); t != textOf.end())
+			change.PreviousText = t->second;
+	}
+	return changes;
 }
 
 CommitInfo GitCommitInfo(std::string const& repository, std::string const& commitId) {

@@ -111,11 +111,11 @@ IndexStats Indexer::IndexVersion(std::filesystem::path const& sourceLocation, st
 						CParser::FindMacros(*text, found);
 				}
 				std::lock_guard guard(generatorsLock);
-				for (auto& [name, definition] : found)
-					generators.try_emplace(name, std::move(definition));
+				for (auto& [name, definitions] : found)
+					std::ranges::move(definitions, std::back_inserter(generators[name]));
 			});
 		}
-		scanners.clear();      // joined: every header's macros are in
+		scanners.clear();      // joined: every header's macros are in (sorted by SelectGenerators: in any order here)
 		generators = CParser::SelectGenerators(std::move(generators));
 	}
 	headers.clear();

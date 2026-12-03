@@ -2453,7 +2453,7 @@ void CMainFrame::ShowHistoryMenu(POINT screen) {
 		}
 		return;
 	}
-	enum : UINT { Open = 1, OpenSide, Commits, CopyOne };
+	enum : UINT { Open = 1, OpenSide, Commits, Layouts, CopyOne };
 	bool selected = m_History.HasSelection();
 	std::optional<FileChange> change;
 	if (auto c = m_History.SelectedChange())
@@ -2461,8 +2461,20 @@ void CMainFrame::ShowHistoryMenu(POINT screen) {
 	// not for the oldest (it'd be the whole history before it)
 	bool commits = change && !change->Previous.empty() && HasHistory();
 	std::vector<MenuItem> items{ { Open, L"Show C&hange\tEnter", selected }, { OpenSide, L"Show Change to the &Side\tCtrl+Enter", selected },
-		{ Commits, L"Co&mmits in This Release", commits }, {}, { CopyOne, L"&Copy", selected } };
+		{ Commits, L"Co&mmits in This Release", commits } };
+	// a struct's history: its layouts in the release and the one before
+	auto index = m_History.SelectedChangeIndex();
+	if (!m_SymbolHistory.Layouts.empty() && m_History.Symbol() == m_SymbolHistory.Symbol && m_History.Path() == m_SymbolHistory.Path) {
+		bool both = index >= 0 && index < static_cast<int>(m_SymbolHistory.Layouts.size()) && m_SymbolHistory.Layouts[index] &&
+			m_SymbolHistory.PreviousLayouts[index];
+		items.push_back({ Layouts, L"Compare &Layouts", both });
+	}
+	items.push_back({});
+	items.push_back({ CopyOne, L"&Copy", selected });
 	switch (TrackMenu(items, screen)) {
+		case Layouts:
+			ShowHistoryLayouts(index);
+			break;
 		case OpenSide:
 			m_ForceSide = true;
 			[[fallthrough]];
@@ -2621,6 +2633,10 @@ void CMainFrame::OpenCommitFile(std::string const& commit, CommitFile const& fil
 	OpenDiff(file.Path, commit + "^", commit, file.OldPath);
 }
 
+namespace {
+	bool HasSymbolHistory(SymbolKind kind);     // what Symbol History follows
+}
+
 void CMainFrame::ShowContextMenu(CSourceView* view, POINT screen) {
 	// the view's group is the active one: the commands work on its caret
 	if (SideVisible())
@@ -2685,9 +2701,9 @@ void CMainFrame::ShowContextMenu(CSourceView* view, POINT screen) {
 			add(ID_GO_COMPARE_LAYOUT, L"Compare Layo&ut...");
 			add(ID_EDIT_COPY_LAYOUT, L"Copy La&yout");
 		}
-		if (kind == SymbolKind::Function && HasHistory() && std::ranges::any_of(view->Definitions(), [&](SymbolDef const& d) {
-			return d.Kind == SymbolKind::Function && d.Name == word; }))
-			add(ID_HISTORY_FUNCTION, L"F&unction History\tCtrl+Alt+Shift+H");
+		if (HasHistory() && std::ranges::any_of(view->Definitions(), [&](SymbolDef const& d) {
+			return HasSymbolHistory(d.Kind) && d.Name == word; }))
+			add(ID_HISTORY_FUNCTION, L"Symbol Hi&story\tCtrl+Alt+Shift+H");
 		menu.AppendMenu(MF_SEPARATOR);
 	}
 	else if (!word.empty()) {
@@ -3418,7 +3434,7 @@ LRESULT CMainFrame::OnPaddingReport(WORD, WORD, HWND, BOOL&) {
 		if (db.Open(dbPath)) {
 			SymbolKind kinds[] = { SymbolKind::Struct, SymbolKind::Union };
 			auto all = db.DefinitionsOfKinds(version, kinds);
-			std::erase_if(all, [&](DefinitionLocation const& d) { return !IsPaddingCandidate(d.Path, arch); });
+			std::erase_if(all, [&](DefinitionLocation const& d) { return !IsPaddingCandidate(d.Path, arch, d.Name); });
 			result->Candidates = all.size();
 			MemberResolver resolver(db, version, files, std::move(reader), arch);
 			resolver.Model = model;
@@ -3437,14 +3453,27 @@ LRESULT CMainFrame::OnPaddingReport(WORD, WORD, HWND, BOOL&) {
 			for (size_t i = 0; i < all.size(); i++) {
 				if (stop.stop_requested())
 					return;
+				// the incomplete ones too, with what each stops at
 				auto layout = resolver.Layout(all[i]);
-				if (layout && layout->Complete) {
-					CPaddingPage::Row row{ std::move(all[i]), layout->Size, layout->Holes, layout->HoleBytes, layout->Padding };
+				CPaddingPage::Row row{ std::move(all[i]) };
+				if (layout) {
 					row.Members = static_cast<uint32_t>(std::ranges::count_if(layout->Fields, [](LayoutField const& f) { return !f.Hole; }));
-					result->Rows.push_back(std::move(row));
+					row.Complete = layout->Complete;
+					row.Unknown = layout->Unknown;
+					if (layout->Complete) {
+						row.Size = layout->Size;
+						row.Holes = layout->Holes;
+						row.HoleBytes = layout->HoleBytes;
+						row.Padding = layout->Padding;
+					}
 				}
-				else
+				else {
+					row.Complete = false;
+					row.Unknown = "(its body wasn't found)";
+				}
+				if (!row.Complete)
 					result->Incomplete++;
+				result->Rows.push_back(std::move(row));
 				if ((i + 1) % 2000 == 0) {
 					resolver.TrimCaches();
 					::PostMessage(hWnd, WM_PADDING_PROGRESS, generation, static_cast<LPARAM>((i + 1) * 1000 / all.size()));
@@ -3474,9 +3503,9 @@ LRESULT CMainFrame::OnPaddingDone(UINT, WPARAM generation, LPARAM lParam, BOOL&)
 	// another version or tree since: its report would say another's
 	if (!m_Source || !result->Key.starts_with(m_Source->Version() + "|"))
 		return 0;
-	auto count = result->Rows.size();
-	auto summary = std::format(L"{} structs and unions laid out ({} couldn't be: a member's size isn't known), {:.1f} s;  {}", count,
-		result->Incomplete, result->Seconds, ToWide(LayoutAssumption()));
+	auto count = result->Rows.size() - result->Incomplete;
+	auto summary = std::format(L"{} structs and unions laid out ({} couldn't be: a member's size isn't known; the right-click menu "
+		L"lists them), {:.1f} s;  {}", count, result->Incomplete, result->Seconds, ToWide(LayoutAssumption()));
 	auto page = new CPaddingPage;
 	page->Key = result->Key;
 	page->OnDestroyed = [this](CPaddingPage* p) { m_PaddingPages.erase(p); m_ListPages.erase(p); };
@@ -3485,12 +3514,27 @@ LRESULT CMainFrame::OnPaddingDone(UINT, WPARAM generation, LPARAM lParam, BOOL&)
 		NavigateTo(row.Definition.Path, static_cast<int>(row.Definition.Line), static_cast<int>(row.Definition.Column),
 			static_cast<int>(row.Definition.Name.size()));
 	};
-	page->OnContextMenu = [this, page](CPaddingPage::Row const& row, POINT pt) {
-		enum : UINT { Open = 1, OpenSide, ShowLayout, Copy, CopyAll };
-		std::vector<MenuItem> items{ { Open, L"&Go to Definition	Enter" }, { OpenSide, L"Open to the &Side	Ctrl+Enter" },
-			{ ShowLayout, L"Struct &Layout" }, {}, { Copy, L"&Copy" }, { CopyAll, L"Copy &All" } };
-		auto d = row.Definition;
-		switch (TrackMenu(items, pt)) {
+	page->OnContextMenu = [this, page](CPaddingPage::Row const* row, POINT pt) {
+		enum : UINT { Open = 1, OpenSide, ShowLayout, Copy, CopyAll, Incomplete };
+		auto incomplete = page->ShowingIncomplete();
+		std::vector<MenuItem> items{ { Open, L"&Go to Definition	Enter", row != nullptr },
+			{ OpenSide, L"Open to the &Side	Ctrl+Enter", row != nullptr }, { ShowLayout, L"Struct &Layout", row != nullptr }, {},
+			{ Copy, L"&Copy", row != nullptr }, { CopyAll, L"Copy &All" }, {},
+			{ Incomplete, incomplete ? std::wstring(L"Show the Ones &Laid Out") :
+				std::format(L"Show the &Incomplete Ones ({})", page->IncompleteCount()) } };
+		auto command = TrackMenu(items, pt);
+		if (command == Incomplete) {
+			page->ShowIncomplete(!incomplete);
+			return;
+		}
+		if (command == CopyAll) {
+			CopyToClipboard(m_hWnd, page->Text());
+			return;
+		}
+		if (!row)
+			return;
+		auto d = row->Definition;
+		switch (command) {
 			case OpenSide:
 				m_ForceSide = true;
 				[[fallthrough]];
@@ -3505,11 +3549,9 @@ LRESULT CMainFrame::OnPaddingDone(UINT, WPARAM generation, LPARAM lParam, BOOL&)
 						ShowLayoutPage(d.Name, std::move(*layout));
 				break;
 			case Copy:
-				CopyToClipboard(m_hWnd, std::format(L"{}	{} bytes	{} wasted	{}:{}", ToWide(d.Name), row.Size, row.Wasted(),
-					ToWide(d.Path), d.Line + 1));
-				break;
-			case CopyAll:
-				CopyToClipboard(m_hWnd, page->Text());
+				CopyToClipboard(m_hWnd, row->Complete ? std::format(L"{}	{} bytes	{} wasted	{}:{}", ToWide(d.Name), row->Size,
+					row->Wasted(), ToWide(d.Path), d.Line + 1) : std::format(L"{}	stops at {}	{}:{}", ToWide(d.Name),
+					ToWide(row->Unknown), ToWide(d.Path), d.Line + 1));
 				break;
 		}
 	};
@@ -3820,26 +3862,74 @@ LRESULT CMainFrame::OnLineChange(WORD, WORD, HWND, BOOL&) {
 	return 0;
 }
 
-LRESULT CMainFrame::OnFunctionHistory(WORD, WORD, HWND, BOOL&) {
+namespace {
+	bool HasSymbolHistory(SymbolKind kind) {
+		return kind == SymbolKind::Function || kind == SymbolKind::Struct || kind == SymbolKind::Union || kind == SymbolKind::Enum ||
+			kind == SymbolKind::Typedef || kind == SymbolKind::Macro;
+	}
+
+	// a resolver's .config: its values, and the lines it leaves out
+	void UseConfig(MemberResolver& resolver, std::shared_ptr<KernelConfig const> config) {
+		if (!config)
+			return;
+		resolver.ConfigValue = [config](std::string const& name) -> std::optional<std::string> {
+			auto it = config->Values.find(name);
+			return it == config->Values.end() ? std::string() : it->second;
+		};
+		resolver.InactiveLines = [config](std::string const&, std::string_view text) {
+			std::vector<std::pair<uint32_t, uint32_t>> ranges;
+			for (auto const& r : FindInactiveLines(text, *config))
+				ranges.emplace_back(r.First, r.Last);
+			return ranges;
+		};
+	}
+}
+
+LRESULT CMainFrame::OnSymbolHistory(WORD, WORD, HWND, BOOL&) {
 	auto view = ActiveView();
 	if (!view || !HasHistory())
 		return 0;
-	// the function the caret is in (the innermost), else a function this file defines named at the caret
-	std::string function;
-	auto line = static_cast<uint32_t>(view->CurrentLine());
+	// the word at the caret when this file defines it (a function, struct, union, enum, typedef or macro), else the
+	// innermost function, struct, union or enum the caret is in
+	std::optional<SymbolDef> symbol;
+	auto word = view->WordAtCaret().first;
 	for (auto const& d : view->Definitions())
-		if (d.Kind == SymbolKind::Function && d.Line <= line && line <= d.EndLine)
-			function = d.Name;
-	if (function.empty()) {
-		auto word = view->WordAtCaret().first;
-		if (std::ranges::any_of(view->Definitions(), [&](SymbolDef const& d) { return d.Kind == SymbolKind::Function && d.Name == word; }))
-			function = word;
+		if (HasSymbolHistory(d.Kind) && d.Name == word) {
+			symbol = d;
+			break;
+		}
+	if (!symbol) {
+		auto line = static_cast<uint32_t>(view->CurrentLine());
+		for (auto const& d : view->Definitions())
+			if ((d.Kind == SymbolKind::Function || d.Kind == SymbolKind::Struct || d.Kind == SymbolKind::Union || d.Kind == SymbolKind::Enum) &&
+				!d.Name.empty() && d.Line <= line && line <= d.EndLine)
+				symbol = d;
 	}
-	if (function.empty()) {
+	if (!symbol) {
 		::MessageBeep(MB_ICONWARNING);
-		SetStatusText(StatusMessage, L"Function History: the caret isn't in (or on) a function this file defines");
+		SetStatusText(StatusMessage, L"Symbol History: the caret isn't on (or in) a function, struct, enum, typedef or macro this file defines");
 		return 0;
 	}
+	// what it's looked for as, and shown as
+	std::vector<SymbolKind> kinds{ symbol->Kind };
+	std::string shown = symbol->Name;
+	switch (symbol->Kind) {
+		case SymbolKind::Function: shown += "()"; break;
+		case SymbolKind::Struct:
+		case SymbolKind::Union:
+			kinds = { SymbolKind::Struct, SymbolKind::Union };
+			shown = (symbol->Kind == SymbolKind::Union ? "union " : "struct ") + shown;
+			break;
+		case SymbolKind::Enum: shown = "enum " + shown; break;
+		case SymbolKind::Typedef: shown += " (typedef)"; break;
+		case SymbolKind::Macro: shown += " (macro)"; break;
+		default: break;
+	}
+	// a struct's sizes: laid out with this version's types, when it's indexed (typedef struct { } name too)
+	bool layouts = (symbol->Kind == SymbolKind::Struct || symbol->Kind == SymbolKind::Union || symbol->Kind == SymbolKind::Typedef) &&
+		m_Db.IsOpen() && m_Db.IsVersionIndexed(m_Source->Version());
+	bool isUnion = symbol->Kind == SymbolKind::Union;
+
 	// each version's file read and parsed (each distinct one once), on a thread
 	auto generation = ++m_HistoryGeneration;
 	if (m_HistoryJob.joinable()) {
@@ -3848,15 +3938,146 @@ LRESULT CMainFrame::OnFunctionHistory(WORD, WORD, HWND, BOOL&) {
 	}
 	ShowResults(true);
 	m_BottomPane.ShowPage(2);
-	m_History.Begin(view->Path(), function);
+	m_History.Begin(view->Path(), shown);
+	m_SymbolHistory = {};
+	auto model = LayoutModel();
+	std::shared_ptr<KernelConfig const> config = m_Config ? std::make_shared<KernelConfig>(*m_Config) : nullptr;
 	m_HistoryJob = std::jthread([hWnd = m_hWnd, generation, repository = m_Source->Location(), versions = m_Source->Versions(),
-		path = view->Path(), function](std::stop_token stop) {
-		::SetThreadDescription(::GetCurrentThread(), L"Function history");
-		auto changes = new std::vector<FileChange>(FunctionChanges(repository, versions, path, function));
-		if (stop.stop_requested() || !::PostMessage(hWnd, WM_HISTORY_DONE, generation, reinterpret_cast<LPARAM>(changes)))
-			delete changes;
+		path = view->Path(), name = symbol->Name, shown, kinds, layouts, isUnion, dbPath = m_DbPath, version = m_Source->Version(),
+		files = layouts ? AllFiles() : std::vector<SourceFile>(), reader = layouts ? m_Source->CreateReader() : nullptr,
+		arch = m_PreferredArch, model, config](std::stop_token stop) mutable {
+		::SetThreadDescription(::GetCurrentThread(), L"Symbol history");
+		auto result = std::make_unique<SymbolHistory>();
+		result->Path = path;
+		result->Symbol = shown;
+		result->Name = name;
+		result->Changes = DefinitionChanges(repository, versions, path, name, kinds);
+		SymbolDb db;
+		if (layouts && !stop.stop_requested() && db.Open(dbPath)) {
+			MemberResolver resolver(db, version, files, std::move(reader), arch);
+			resolver.Model = model;
+			UseConfig(resolver, config);
+			result->Model = model.Name;
+			// a typedef's only when it's a struct's or union's
+			auto layOut = [&](std::string const& text) -> std::optional<StructLayout> {
+				if (text.empty() || stop.stop_requested())
+					return std::nullopt;
+				auto open = text.find('{');
+				if (open == std::string::npos)
+					return std::nullopt;
+				auto head = std::string_view(text).substr(0, open);
+				bool u = isUnion || (head.find("union") != std::string_view::npos && head.find("struct") == std::string_view::npos);
+				if (head.find("enum") != std::string_view::npos && head.find("struct") == std::string_view::npos && !u)
+					return std::nullopt;
+				return resolver.LayoutText(text, u);
+			};
+			for (auto const& change : result->Changes) {
+				result->Layouts.push_back(layOut(change.Text));
+				result->PreviousLayouts.push_back(layOut(change.PreviousText));
+			}
+		}
+		if (!stop.stop_requested() && ::PostMessage(hWnd, WM_SYMBOL_HISTORY_DONE, generation, reinterpret_cast<LPARAM>(result.get())))
+			result.release();
 		});
 	return 0;
+}
+
+LRESULT CMainFrame::OnSymbolHistoryDone(UINT, WPARAM generation, LPARAM lParam, BOOL&) {
+	std::unique_ptr<SymbolHistory> result(reinterpret_cast<SymbolHistory*>(lParam));
+	if (generation != m_HistoryGeneration)
+		return 0;
+	if (m_HistoryJob.joinable())
+		m_HistoryJob.join();
+	// a struct's size in each release, and how it changed from the one before
+	std::vector<std::wstring> sizes;
+	size_t laidOut = 0;
+	for (size_t i = 0; i < result->Layouts.size(); i++) {
+		auto const& layout = result->Layouts[i];
+		auto const& previous = result->PreviousLayouts[i];
+		if (!layout) {
+			sizes.emplace_back();
+			continue;
+		}
+		laidOut++;
+		if (!layout->Complete) {
+			sizes.push_back(std::format(L"stops at {}", ToWide(layout->Unknown)));
+			continue;
+		}
+		auto text = std::format(L"{} bytes", layout->Size);
+		if (previous && previous->Complete && previous->Size != layout->Size)
+			text += std::format(L" ({}{})", layout->Size > previous->Size ? L"+" : L"\x2212",
+				layout->Size > previous->Size ? layout->Size - previous->Size : previous->Size - layout->Size);
+		if (layout->Holes)
+			text += std::format(L", {} hole{} ({} bytes)", layout->Holes, layout->Holes == 1 ? L"" : L"s", layout->HoleBytes);
+		sizes.push_back(std::move(text));
+	}
+	if (!laidOut)
+		sizes.clear();
+	auto versions = m_Source ? m_Source->Versions().size() : 0;
+	std::wstring status;
+	if (result->Changes.empty())
+		status = std::format(L"not found in {} in any of the {} versions", ToWide(result->Path), versions);
+	else {
+		// the oldest row is where it first appears (in this file, as far as its renames are followed)
+		auto const& oldest = result->Changes.back();
+		status = std::format(L"changed in {} of {} versions{}", result->Changes.size(), versions,
+			oldest.Type == FileChange::Kind::Added ? std::format(L", first in {}", ToWide(oldest.Version)) : std::wstring());
+		if (laidOut)
+			status += std::format(L"; sizes with {}'s types ({}): the right-click menu compares a release's layouts", ToWide(m_Source->Version()),
+				ToWide(result->Model));
+		else
+			status += L"; Enter shows a release's change";
+	}
+	m_History.Show(result->Changes, status, std::move(sizes));
+	m_SymbolHistory = std::move(*result);
+	return 0;
+}
+
+void CMainFrame::ShowHistoryLayouts(int index) {
+	auto const& h = m_SymbolHistory;
+	if (index < 0 || index >= static_cast<int>(h.Layouts.size()) || !h.Layouts[index] || !h.PreviousLayouts[index] ||
+		m_History.Symbol() != h.Symbol || m_History.Path() != h.Path) {
+		::MessageBeep(MB_ICONWARNING);
+		return;
+	}
+	auto const& change = h.Changes[index];
+	auto left = *h.PreviousLayouts[index];
+	auto right = *h.Layouts[index];
+	auto diff = CompareLayouts(left, right);
+	auto summary = std::format(L"{}: {}  \x2192  {}: {};  {} added, {} removed, {} moved, {} resized, {} retyped;  with {}'s types ({})",
+		ToWide(change.Previous), LayoutSizeText(left), ToWide(change.Version), LayoutSizeText(right), diff.Added, diff.Removed, diff.Moved,
+		diff.Resized, diff.Retyped, ToWide(m_Source->Version()), ToWide(h.Model));
+	auto key = std::format("history|{}|{}|{}|{}|{}", h.Path, h.Symbol, change.Previous, change.Version, h.Model);
+	for (auto page : m_LayoutComparePages)
+		if (page->Key == key && ShowListPage(page))
+			return;
+	auto page = new CLayoutComparePage;
+	page->Key = key;
+	page->OnDestroyed = [this](CLayoutComparePage* p) { m_LayoutComparePages.erase(p); m_ListPages.erase(p); };
+	// a row: the release's change to the file (the members' lines are their bodies', not the file's)
+	auto showChange = [this, path = h.Path, change] {
+		ToSideIfCtrl();
+		OpenDiff(change.Path.empty() ? path : change.Path, change.Previous, change.Version, change.PreviousPath);
+	};
+	page->OnOpen = [showChange](LayoutField const*, LayoutField const*) { showChange(); };
+	page->OnContextMenu = [this, page, showChange](LayoutField const*, LayoutField const*, POINT pt) {
+		enum : UINT { Change = 1, ChangesOnly, Copy };
+		std::vector<MenuItem> items{ { Change, L"&Show the Change to the File\tEnter" }, {},
+			{ ChangesOnly, L"Show &Changes Only", true, page->ChangesOnly() }, { Copy, L"Copy &All" } };
+		switch (TrackMenu(items, pt)) {
+			case Change: showChange(); break;
+			case ChangesOnly: page->SetChangesOnly(!page->ChangesOnly()); break;
+			case Copy: CopyToClipboard(m_hWnd, page->Text()); break;
+		}
+	};
+	auto title = std::format(L"{} ({} \x2192 {})", ToWide(h.Name), ToWide(change.Previous), ToWide(change.Version));
+	page->Create(Tabs(), title, std::move(summary), std::move(left), std::move(right), ToWide(change.Previous), ToWide(change.Version), m_UIFont);
+	m_LayoutComparePages.insert(page);
+	m_ListPages.insert(page);
+	Tabs().AddPage(page->m_hWnd, title.c_str(), TabImageFor(h.Path), page);
+	SetStatusText(StatusMessage, std::format(L"{}: {} added, {} removed, {} moved, {} resized", ToWide(h.Name), diff.Added, diff.Removed,
+		diff.Moved, diff.Resized).c_str());
+	page->SetFocus();
 }
 
 LRESULT CMainFrame::OnManageIndexes(WORD, WORD, HWND, BOOL&) {

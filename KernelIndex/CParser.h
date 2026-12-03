@@ -23,8 +23,11 @@ public:
 	CParser& operator=(CParser const&) = delete;
 
 	// macros that make types (a #define pasting a struct's or typedef's name: SEQCOUNT_LOCKNAME, DEFINE_CLASS): their
-	// #define's text by name. A file's own are found as it's parsed; others' (the headers') are given.
-	using Generators = std::unordered_map<std::string, std::string>;
+	// #define's text by name: every distinct one (DECLARE_EVENT_CLASS is defined again at each stage of the tracing
+	// headers), sorted (the same index whatever order the headers are read in). A file's own are found as it's
+	// parsed; others' (the headers') are given.
+	using Generators = std::unordered_map<std::string, std::vector<std::string>>;
+	static void SortGenerators(Generators& generators);
 	// a file's function-like #defines, all of them (by name); then those making types: pasting a struct's or typedef's
 	// name, or calling one that does (DEFINE_LOCK_GUARD_1 calls __DEFINE_UNLOCK_GUARD)
 	static void FindMacros(std::string_view source, Generators& macros);

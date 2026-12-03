@@ -10,7 +10,8 @@
 // A tab among the editors with every struct and union of the version laid out (the padding report): size, holes,
 // the bytes in them, the padding at the end, what's wasted (both) and its share of the size, the cache lines it
 // takes, and where it's defined. Most wasted first; a header sorts by its column; the box on top filters by name or
-// path. Enter or a double click goes to the definition; the right-click menu also opens its layout.
+// path. Enter or a double click goes to the definition; the right-click menu also opens its layout. The structs that
+// couldn't be laid out (a member's size isn't known) are listed instead with ShowIncomplete: where each stops.
 //
 class CPaddingPage : public CWindowImpl<CPaddingPage> {
 public:
@@ -19,7 +20,9 @@ public:
 	struct Row {
 		DefinitionLocation Definition;
 		uint64_t Size{ 0 }, Holes{ 0 }, HoleBytes{ 0 }, Padding{ 0 };
-		uint32_t Members{ 0 };
+		uint32_t Members{ 0 };              // an incomplete one's: those before where it stops
+		bool Complete{ true };
+		std::string Unknown;                // an incomplete one's: what it stops at
 		uint64_t Wasted() const noexcept { return HoleBytes + Padding; }
 		double Share() const noexcept { return Size ? 100.0 * static_cast<double>(Wasted()) / static_cast<double>(Size) : 0; }
 		uint64_t Cachelines() const noexcept { return (Size + 63) / 64; }
@@ -27,7 +30,7 @@ public:
 
 	std::function<void(CPaddingPage*)> OnDestroyed;
 	std::function<void(Row const&)> OnOpen;
-	std::function<void(Row const&, POINT screen)> OnContextMenu;
+	std::function<void(Row const*, POINT screen)> OnContextMenu;     // no row: below the rows
 	std::string Key;
 
 	HWND Create(HWND parent, std::wstring title, std::wstring summary, std::vector<Row> rows, HFONT font) {
@@ -52,11 +55,35 @@ public:
 		m_List.InsertColumn(ColumnWasted, L"Wasted", LVCFMT_RIGHT, Scale(70));
 		m_List.InsertColumn(ColumnShare, L"Wasted %", LVCFMT_RIGHT, Scale(80));
 		m_List.InsertColumn(ColumnCachelines, L"Cache lines", LVCFMT_RIGHT, Scale(90));
+		m_List.InsertColumn(ColumnStops, L"Stops at", LVCFMT_LEFT, 0);
 		m_List.InsertColumn(ColumnLocation, L"Defined in", LVCFMT_LEFT, Scale(460));
 		m_SortColumn = ColumnWasted;
 		m_Ascending = false;
 		Sort();
 		return m_hWnd;
+	}
+
+	// the incomplete ones (where each stops) or the ones laid out
+	bool ShowingIncomplete() const noexcept { return m_Incomplete; }
+	size_t IncompleteCount() const {
+		return static_cast<size_t>(std::ranges::count(m_Rows, false, &Row::Complete));
+	}
+	void ShowIncomplete(bool incomplete) {
+		if (incomplete == m_Incomplete)
+			return;
+		m_Incomplete = incomplete;
+		// the columns that say something: the numbers, or where it stops
+		for (int c = ColumnSize; c <= ColumnCachelines; c++) {
+			if (c == ColumnMembers)
+				continue;
+			if (incomplete)
+				m_Widths[c] = m_List.GetColumnWidth(c);
+			m_List.SetColumnWidth(c, incomplete ? 0 : (m_Widths[c] ? m_Widths[c] : Scale(70)));
+		}
+		m_List.SetColumnWidth(ColumnStops, incomplete ? Scale(320) : 0);
+		m_SortColumn = incomplete ? ColumnStops : ColumnWasted;
+		m_Ascending = incomplete;
+		Sort();
 	}
 
 	std::wstring const& Title() const noexcept { return m_Title; }
@@ -71,10 +98,14 @@ public:
 
 	// the rows shown, as text (Copy All)
 	std::wstring Text() const {
-		std::wstring text = L"Name\tSize\tMembers\tHoles\tIn holes\tPadding\tWasted\tWasted %\tCache lines\tDefined in\n";
+		std::wstring text = m_Incomplete ? L"Name\tMembers\tStops at\tDefined in\n" :
+			L"Name\tSize\tMembers\tHoles\tIn holes\tPadding\tWasted\tWasted %\tCache lines\tDefined in\n";
 		for (auto index : m_Visible)
-			for (int c = ColumnName; c <= ColumnLocation; c++)
+			for (int c = ColumnName; c <= ColumnLocation; c++) {
+				if (m_Incomplete ? (c != ColumnName && c != ColumnMembers && c != ColumnStops && c != ColumnLocation) : c == ColumnStops)
+					continue;
 				text += CellText(m_Rows[index], c) + (c == ColumnLocation ? L"\n" : L"\t");
+			}
 		return text;
 	}
 
@@ -94,7 +125,7 @@ public:
 
 private:
 	enum Column { ColumnName, ColumnSize, ColumnMembers, ColumnHoles, ColumnHoleBytes, ColumnPadding, ColumnWasted, ColumnShare,
-		ColumnCachelines, ColumnLocation };
+		ColumnCachelines, ColumnStops, ColumnLocation, ColumnCount };
 	enum { FilterId = 100 };
 
 	int Scale(int value) const {
@@ -146,6 +177,7 @@ private:
 			case ColumnWasted: return std::to_wstring(row.Wasted());
 			case ColumnShare: return std::format(L"{:.1f}", row.Share());
 			case ColumnCachelines: return std::to_wstring(row.Cachelines());
+			case ColumnStops: return Wide(row.Unknown);
 			case ColumnLocation: return std::format(L"{}:{}", Wide(row.Definition.Path), row.Definition.Line + 1);
 		}
 		return {};
@@ -169,6 +201,8 @@ private:
 				case ColumnWasted: return SortHelper::Sort(a.Wasted(), b.Wasted(), ascending);
 				case ColumnShare: return SortHelper::Sort(a.Share(), b.Share(), ascending);
 				case ColumnCachelines: return SortHelper::Sort(a.Cachelines(), b.Cachelines(), ascending);
+				case ColumnStops: return a.Unknown != b.Unknown ? SortHelper::Sort(a.Unknown, b.Unknown, ascending) :
+					SortHelper::Sort(a.Definition.Name, b.Definition.Name, true);
 				case ColumnLocation: return a.Definition.Path != b.Definition.Path ? SortHelper::Sort(a.Definition.Path, b.Definition.Path, ascending) :
 					SortHelper::Sort(a.Definition.Line, b.Definition.Line, ascending);
 				default: return false;
@@ -191,15 +225,23 @@ private:
 		m_Filter.GetWindowText(text);
 		auto filter = Lower(std::wstring(text.Trim().GetString()));
 		m_Visible.clear();
+		size_t mode = 0;        // the rows of the kind shown
 		for (int i = 0; i < static_cast<int>(m_Rows.size()); i++) {
+			if (m_Rows[i].Complete == m_Incomplete)
+				continue;
+			mode++;
 			if (!filter.empty()) {
+				// (an incomplete one's also by what it stops at)
 				auto const& d = m_Rows[i].Definition;
-				if (Lower(Wide(d.Name)).find(filter) == std::wstring::npos && Lower(Wide(d.Path)).find(filter) == std::wstring::npos)
+				if (Lower(Wide(d.Name)).find(filter) == std::wstring::npos && Lower(Wide(d.Path)).find(filter) == std::wstring::npos &&
+					(!m_Incomplete || Lower(Wide(m_Rows[i].Unknown)).find(filter) == std::wstring::npos))
 					continue;
 			}
 			m_Visible.push_back(i);
 		}
-		m_Shown = filter.empty() ? std::wstring() : std::format(L"{} of {}", m_Visible.size(), m_Rows.size());
+		m_Shown = filter.empty() ? std::wstring() : std::format(L"{} of {}", m_Visible.size(), mode);
+		if (m_Incomplete)
+			m_Shown = std::format(L"Couldn't be laid out: {}", m_Shown.empty() ? std::to_wstring(mode) : m_Shown);
 		m_List.SetItemState(-1, 0, LVIS_SELECTED | LVIS_FOCUSED);
 		m_List.SetItemCountEx(static_cast<int>(m_Visible.size()), 0);
 		m_List.Invalidate();
@@ -297,12 +339,13 @@ private:
 	LRESULT OnRightClick(int, LPNMHDR hdr, BOOL&) {
 		auto info = reinterpret_cast<NMITEMACTIVATE*>(hdr);
 		auto row = RowAt(info->iItem);
-		if (!row || !OnContextMenu)
+		if (!OnContextMenu)
 			return 0;
-		m_List.SetItemState(info->iItem, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+		if (row)
+			m_List.SetItemState(info->iItem, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
 		POINT pt = info->ptAction;
 		m_List.ClientToScreen(&pt);
-		OnContextMenu(*row, pt);
+		OnContextMenu(row, pt);
 		return 0;
 	}
 
@@ -314,4 +357,6 @@ private:
 	std::wstring m_Title, m_Summary, m_Shown, m_Buffer;
 	int m_SortColumn{ -1 };
 	bool m_Ascending{ true };
+	bool m_Incomplete{ false };
+	int m_Widths[ColumnCount]{};
 };
