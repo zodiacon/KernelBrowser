@@ -729,6 +729,114 @@ LRESULT CMainFrame::OnDpiChanged(UINT, WPARAM, LPARAM lParam, BOOL&) {
 // Clone: git (Git for Windows) in the background, its progress in the status bar
 //
 
+namespace {
+	// git with arguments (command: the whole line, git's path quoted first), input written to it (on a thread of its
+	// own, so a long output can't block it), its output (stdout and stderr) read; the exit code (-1: it didn't run)
+	int RunGit(std::wstring command, std::string const& input, std::string& output) {
+		SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
+		HANDLE outRead = nullptr, outWrite = nullptr, inRead = nullptr, inWrite = nullptr;
+		if (!::CreatePipe(&outRead, &outWrite, &sa, 0))
+			return -1;
+		if (!::CreatePipe(&inRead, &inWrite, &sa, 0)) {
+			::CloseHandle(outRead);
+			::CloseHandle(outWrite);
+			return -1;
+		}
+		::SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
+		::SetHandleInformation(inWrite, HANDLE_FLAG_INHERIT, 0);
+		STARTUPINFOW si{ sizeof(si) };
+		si.dwFlags = STARTF_USESTDHANDLES;
+		si.hStdOutput = si.hStdError = outWrite;
+		si.hStdInput = inRead;
+		PROCESS_INFORMATION pi{};
+		auto ok = ::CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+		::CloseHandle(outWrite);
+		::CloseHandle(inRead);
+		if (!ok) {
+			::CloseHandle(outRead);
+			::CloseHandle(inWrite);
+			return -1;
+		}
+		::CloseHandle(pi.hThread);
+		std::thread writer([inWrite, &input] {
+			for (size_t at = 0; at < input.size();) {
+				DWORD written = 0;
+				if (!::WriteFile(inWrite, input.data() + at, static_cast<DWORD>(std::min<size_t>(input.size() - at, 65536)), &written, nullptr))
+					break;
+				at += written;
+			}
+			::CloseHandle(inWrite);
+			});
+		char buffer[8192];
+		DWORD bytes = 0;
+		while (::ReadFile(outRead, buffer, sizeof(buffer), &bytes, nullptr) && bytes > 0)
+			output.append(buffer, bytes);
+		::CloseHandle(outRead);
+		writer.join();
+		::WaitForSingleObject(pi.hProcess, INFINITE);
+		DWORD code = 1;
+		::GetExitCodeProcess(pi.hProcess, &code);
+		::CloseHandle(pi.hProcess);
+		return static_cast<int>(code);
+	}
+
+	// After a shallow clone made without tags (each old tag would bring its own history: a clone "since" would be
+	// nearly a whole one): the remote's tags whose commits it has, made as tags here (to the commit: the versions
+	// are these). "" when done, else what failed.
+	std::string AddPresentTags(std::wstring const& git, std::wstring const& url, std::wstring const& folder, size_t& added) {
+		added = 0;
+		std::string listing;
+		if (RunGit(std::format(L"\"{}\" ls-remote --tags -- \"{}\"", git, url), {}, listing) != 0)
+			return "git ls-remote failed: " + listing.substr(0, 300);
+		// <id>\trefs/tags/<name>, and for an annotated tag <commit>\trefs/tags/<name>^{} too
+		std::map<std::string, std::string> tags;
+		for (size_t start = 0; start < listing.size();) {
+			auto end = listing.find('\n', start);
+			if (end == std::string::npos)
+				end = listing.size();
+			std::string_view l(listing.data() + start, end - start);
+			start = end + 1;
+			auto tab = l.find('\t');
+			if (tab == std::string_view::npos || !l.substr(tab + 1).starts_with("refs/tags/"))
+				continue;
+			auto id = std::string(l.substr(0, tab));
+			auto name = l.substr(tab + 11);
+			while (!name.empty() && (name.back() == '\r' || name.back() == ' '))
+				name.remove_suffix(1);
+			if (name.ends_with("^{}"))
+				tags[std::string(name.substr(0, name.size() - 3))] = id;
+			else
+				tags.try_emplace(std::string(name), id);
+		}
+		// which commits are here
+		std::string ids, present;
+		for (auto const& [name, id] : tags)
+			ids += id + "\n";
+		if (RunGit(std::format(L"\"{}\" -C \"{}\" cat-file --batch-check", git, folder), ids, present) != 0)
+			return "git cat-file failed: " + present.substr(0, 300);
+		std::unordered_set<std::string> here;
+		for (size_t start = 0; start < present.size();) {
+			auto end = present.find('\n', start);
+			if (end == std::string::npos)
+				end = present.size();
+			std::string_view l(present.data() + start, end - start);
+			start = end + 1;
+			if (l.find(" commit ") != std::string_view::npos)
+				here.emplace(l.substr(0, l.find(' ')));
+		}
+		std::string updates;
+		for (auto const& [name, id] : tags)
+			if (here.contains(id)) {
+				updates += "create refs/tags/" + name + " " + id + "\n";
+				added++;
+			}
+		std::string result;
+		if (!updates.empty() && RunGit(std::format(L"\"{}\" -C \"{}\" update-ref --stdin", git, folder), updates, result) != 0)
+			return "git update-ref failed: " + result.substr(0, 300);
+		return {};
+	}
+}
+
 LRESULT CMainFrame::OnClone(WORD, WORD, HWND, BOOL&) {
 	if (m_Clone) {
 		AtlMessageBox(m_hWnd, L"A clone is already running (File > Cancel Clone stops it).", IDR_MAINFRAME, MB_ICONINFORMATION);
@@ -758,22 +866,29 @@ LRESULT CMainFrame::OnClone(WORD, WORD, HWND, BOOL&) {
 		base = *profile ? profile : L"C:\\";
 	}
 	dlg.Folder = (base / L"linux.git").wstring();
+	dlg.Git = git;
 	if (dlg.DoModal(m_hWnd) != IDOK)
 		return 0;
 
-	// git clone --progress [--bare] [--no-single-branch --shallow-since=date] -- url folder
+	// git clone --progress [--bare] [--no-single-branch --no-tags --shallow-exclude=release | --shallow-since=date] -- url folder
+	// (since a release: what the release before it has is left out). A shallow one is made without tags, which would
+	// each bring their own history (nearly the whole repository), then gets the tags of the commits it has
 	auto command = std::format(L"\"{}\" clone --progress", git);
 	if (dlg.Bare)
 		command += L" --bare";
-	if (dlg.Since)
-		command += std::format(L" --no-single-branch --shallow-since={:04}-{:02}-{:02}", dlg.SinceDate.wYear, dlg.SinceDate.wMonth, dlg.SinceDate.wDay);
+	if (dlg.Since && !dlg.ExcludeRelease.empty())
+		command += std::format(L" --no-single-branch --no-tags --shallow-exclude={}", dlg.ExcludeRelease);
+	else if (dlg.Since)
+		command += std::format(L" --no-single-branch --no-tags --shallow-since={:04}-{:02}-{:02}", dlg.SinceDate.wYear, dlg.SinceDate.wMonth,
+			dlg.SinceDate.wDay);
 	command += std::format(L" -- \"{}\" \"{}\"", dlg.Url, dlg.Folder);
+	bool shallow = dlg.Since;
 
 	auto state = std::make_shared<CloneState>();
 	state->Folder = dlg.Folder;
 	m_Clone = state;
 	SetStatusText(StatusMessage, std::format(L"Cloning {} into {}...", dlg.Url, dlg.Folder).c_str());
-	m_CloneThread = std::jthread([hWnd = m_hWnd, command, state] {
+	m_CloneThread = std::jthread([hWnd = m_hWnd, command, state, shallow, git = std::wstring(git), url = dlg.Url, folder = dlg.Folder] {
 		::SetThreadDescription(::GetCurrentThread(), L"Clone");
 		::SetEnvironmentVariableW(L"GIT_TERMINAL_PROMPT", L"0");    // no password prompt nobody can answer
 		SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
@@ -827,6 +942,17 @@ LRESULT CMainFrame::OnClone(WORD, WORD, HWND, BOOL&) {
 		::GetExitCodeProcess(pi.hProcess, &code);
 		state->Process = nullptr;
 		::CloseHandle(pi.hProcess);
+		// a shallow one's tags: those of the commits it has
+		if (code == 0 && shallow && !state->Cancelled) {
+			::PostMessage(hWnd, WM_CLONE_PROGRESS, 0, reinterpret_cast<LPARAM>(new std::wstring(L"Adding the tags of the releases cloned...")));
+			size_t added = 0;
+			if (auto error = AddPresentTags(git, url, folder, added); !error.empty()) {
+				code = 1;
+				output += "\n" + error + "\n";
+			}
+			else
+				output += std::format("{} tags added\n", added);
+		}
 		// the end of what it said, for a failure's message
 		auto tail = output.size() > 1500 ? output.substr(output.size() - 1500) : output;
 		::PostMessage(hWnd, WM_CLONE_DONE, code, reinterpret_cast<LPARAM>(new std::wstring(ToWide(tail))));

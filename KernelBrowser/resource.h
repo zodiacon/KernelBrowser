@@ -52,6 +52,7 @@
 #define IDC_COMPARE_CONFIG              1022
 #define IDC_COMPARE_FILE                1023
 #define IDC_COMPARE_BROWSE              1024
+#define IDC_CLONE_SINCE_PICK            1025
 
 #define ID_FILE_OPEN_SOURCE             32771
 #define ID_GO_BACK                      32772
@@ -131,7 +132,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        221
 #define _APS_NEXT_COMMAND_VALUE         32850
-#define _APS_NEXT_CONTROL_VALUE         1025
+#define _APS_NEXT_CONTROL_VALUE         1026
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

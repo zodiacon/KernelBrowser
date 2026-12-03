@@ -4,7 +4,7 @@ A native Windows (C++/WTL) browser for the Linux kernel sources: syntax highligh
 
 ## Using it
 
-- **File → Clone Kernel Repository** clones the stable or mainline tree from kernel.org (or any URL) with Git for Windows: without a checkout (Kernel Browser reads the history itself), and if wanted only the history since a date, which keeps it a few GB. Progress shows in the status bar (File → Cancel Clone stops it); the clone opens when it's done.
+- **File → Clone Kernel Repository** clones the stable or mainline tree from kernel.org (or any URL) with Git for Windows: without a checkout (Kernel Browser reads the history itself), and if wanted only the history since one of the repository's last ten releases (listed as the dialog opens, from the repository chosen) or since a date, which keeps it a fraction of a whole clone; only the tags of the releases it has come with it. Progress shows in the status bar (File → Cancel Clone stops it); the clone opens when it's done.
 - **File → Recent Repositories** lists the last ten trees opened (the palette has them too); each opens with its tabs as they were.
 - **File → Open Repository or Folder** (Ctrl+O): a kernel git clone (any tag can then be picked in *Version*) or a plain source folder, such as an extracted tarball. The folder's version is read from its top-level `Makefile`.
 - **Index → Manage Indexes** lists the indexes (one per repository or folder) with their trees, versions, sizes and dates; deleting one frees its space (the open tree's is made again at once).
