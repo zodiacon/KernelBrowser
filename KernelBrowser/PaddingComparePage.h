@@ -10,7 +10,8 @@
 // Two padding reports side by side (another version, architecture or .config): the structs laid out completely on
 // both sides, matched by name and file, with each side's size, waste and holes and how they changed. Those that
 // changed first, the waste's growth first; a header sorts by its column, the box filters by name or path, the
-// right-click menu shows all of them or only the changed ones. Enter goes to the definition (the report's side).
+// right-click menu shows all of them, the changed ones, or those whose waste changed by at least 4, 8, 16 or 64
+// bytes. Enter goes to the definition (the report's side).
 //
 class CPaddingComparePage : public CWindowImpl<CPaddingComparePage> {
 public:
@@ -62,9 +63,12 @@ public:
 	}
 
 	std::wstring const& Title() const noexcept { return m_Title; }
-	bool ChangedOnly() const noexcept { return m_ChangedOnly; }
-	void SetChangedOnly(bool changedOnly) {
-		m_ChangedOnly = changedOnly;
+	// which rows show: all (ShowAll), the changed ones (0), or those whose waste changed by at least so many bytes
+	// (another architecture changes most structs' sizes by its pointers', not their padding)
+	static constexpr int ShowAll = -1;
+	int Threshold() const noexcept { return m_Threshold; }
+	void SetThreshold(int threshold) {
+		m_Threshold = threshold;
 		ApplyFilter();
 	}
 
@@ -214,7 +218,9 @@ private:
 			auto const& row = m_Rows[i];
 			if (row.Changed())
 				changed++;
-			if (m_ChangedOnly && !row.Changed())
+			if (m_Threshold == 0 && !row.Changed())
+				continue;
+			if (m_Threshold > 0 && std::abs(row.WasteChange()) < m_Threshold)
 				continue;
 			if (!filter.empty() && Lower(Wide(row.Definition.Name)).find(filter) == std::wstring::npos &&
 				Lower(Wide(row.Definition.Path)).find(filter) == std::wstring::npos)
@@ -337,5 +343,5 @@ private:
 	std::wstring m_Title, m_Summary, m_Shown, m_Buffer;
 	int m_SortColumn{ -1 };
 	bool m_Ascending{ true };
-	bool m_ChangedOnly{ true };
+	int m_Threshold{ 0 };
 };

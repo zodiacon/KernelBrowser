@@ -504,6 +504,8 @@ bool CMainFrame::SwitchVersion(std::string const& version) {
 			auto view = static_cast<CSourceView*>(data);
 			if (!view->IsLoaded())
 				continue;   // read (in this version) when it's shown
+			if (CSourceView::IsVirtualPath(view->Path()) && !view->Expanded.empty())
+				continue;   // a macro's expansion: expanded again (ReExpandMacros)
 			if (auto text = m_Source->ReadFile(view->Path())) {
 				auto line = view->CurrentLine(), first = view->FirstVisibleLine();
 				view->SetText(*text);
@@ -516,6 +518,7 @@ bool CMainFrame::SwitchVersion(std::string const& version) {
 			}
 		}
 	}
+	ReExpandMacros();
 	UpdateOutline();
 	// history entries may point to files this version doesn't have: they're skipped when reached
 
@@ -611,9 +614,11 @@ LRESULT CMainFrame::OnIndexDone(UINT, WPARAM, LPARAM lParam, BOOL&) {
 		SetStatusText(StatusIndex, ToWide(stats->Error).c_str());
 	else if (stats->Cancelled)
 		SetStatusText(StatusIndex, L"Indexing cancelled");
-	else
+	else {
 		SetStatusText(StatusIndex, std::format(L"Indexed: {} files, {} definitions, {:.0f} s",
 			FormatCount(stats->Files), FormatCount(stats->Definitions), stats->Seconds).c_str());
+		ReExpandMacros();       // those waiting for this version's index
+	}
 	return 0;
 }
 
@@ -1167,6 +1172,60 @@ CSourceView* CMainFrame::ActiveView() const {
 	return page < 0 ? nullptr : ViewAt(page);
 }
 
+std::string CMainFrame::ExpansionText(std::string const& source, std::string const& from, MemberResolver::MacroExpansion& expansion,
+	bool indexedOnly) {
+	// what was expanded, on a line
+	auto oneLine = source;
+	std::ranges::replace(oneLine, '\n', ' ');
+	std::ranges::replace(oneLine, '\r', ' ');
+	std::ranges::replace(oneLine, '\t', ' ');
+	if (oneLine.size() > 200)
+		oneLine = oneLine.substr(0, 200) + "...";
+	auto version = m_Source ? m_Source->Version() : std::string();
+	auto resolver = Resolver();
+	expansion = {};
+	if (!resolver || !m_Db.IsVersionIndexed(version)) {
+		if (!indexedOnly && resolver)
+			expansion = resolver->ExpandMacros(source, from);
+		if (expansion.Macros.empty())
+			return std::format("// {}\n// {} isn't indexed yet: this is expanded again when it is\n", oneLine, version);
+	}
+	else
+		expansion = resolver->ExpandMacros(source, from);
+	resolver->TrimCaches();
+	if (expansion.Macros.empty())
+		return std::format("// {}\n// {}'s index has no macro here\n", oneLine, version);
+	// a C view of it: what was expanded, one level, all of it, and the macros' definitions
+	auto text = std::format("// {}\n// expanded with {}'s index: each macro's best-ranked definition that fits\n\n", oneLine, version);
+	auto oneLevel = FormatExpandedCode(expansion.OneLevel), full = FormatExpandedCode(expansion.Full);
+	if (oneLevel != full)
+		text += "// one level:\n" + oneLevel + "\n\n";
+	text += std::format("// fully expanded{}:\n{}\n\n// the macros expanded ({}):\n", expansion.Truncated ? " (cut short: too deep or too long)" : "",
+		full, expansion.Macros.size());
+	for (auto const& d : expansion.Macros)
+		text += std::format("//   {:<32} {}:{}\n", d.Name, d.Path, d.Line + 1);
+	return text;
+}
+
+void CMainFrame::ReExpandMacros() {
+	// the expansion tabs, with this version's index (a version not indexed yet: a note, and again when it is)
+	for (auto tabs : { &m_Tabs, &m_SideTabs }) {
+		for (int i = 0; i < tabs->GetPageCount(); i++) {
+			auto data = tabs->GetPageData(i);
+			if (!IsViewData(data))
+				continue;
+			auto view = static_cast<CSourceView*>(data);
+			if (!CSourceView::IsVirtualPath(view->Path()) || view->Expanded.empty())
+				continue;
+			MemberResolver::MacroExpansion expansion;
+			auto text = ExpansionText(view->Expanded, view->ExpandedFrom, expansion, true);
+			auto line = view->CurrentLine(), first = view->FirstVisibleLine();
+			view->SetText(text);
+			view->RestorePosition(line, first);
+		}
+	}
+}
+
 CSourceView* CMainFrame::FileView() const {
 	auto view = ActiveView();
 	return view && !CSourceView::IsVirtualPath(view->Path()) ? view : nullptr;
@@ -1187,34 +1246,22 @@ LRESULT CMainFrame::OnExpandMacro(WORD, WORD, HWND, BOOL&) {
 		return 0;
 	}
 	CWaitCursor wait;
-	auto expansion = resolver->ExpandMacros(source, CSourceView::IsVirtualPath(view->Path()) ? std::string() : view->Path());
-	resolver->TrimCaches();
+	// (an expansion's own text: expanded as if it were in no file)
+	auto from = CSourceView::IsVirtualPath(view->Path()) ? std::string() : view->Path();
+	MemberResolver::MacroExpansion expansion;
+	auto text = ExpansionText(source, from, expansion, false);
 	if (expansion.Macros.empty()) {
 		::MessageBeep(MB_ICONWARNING);
 		SetStatusText(StatusMessage, L"Expand Macro: the index has no macro there");
 		return 0;
 	}
-	// a C view of it: what was expanded, one level, all of it, and the macros' definitions
-	auto oneLine = source;
-	std::ranges::replace(oneLine, '\n', ' ');
-	std::ranges::replace(oneLine, '\r', ' ');
-	std::ranges::replace(oneLine, '\t', ' ');
-	if (oneLine.size() > 200)
-		oneLine = oneLine.substr(0, 200) + "...";
-	auto text = std::format("// {}\n// expanded with {}'s index: each macro's best-ranked definition that fits\n\n", oneLine,
-		m_Source->Version());
-	auto oneLevel = FormatExpandedCode(expansion.OneLevel), full = FormatExpandedCode(expansion.Full);
-	if (oneLevel != full)
-		text += "// one level:\n" + oneLevel + "\n\n";
-	text += std::format("// fully expanded{}:\n{}\n\n// the macros expanded ({}):\n", expansion.Truncated ? " (cut short: too deep or too long)" : "",
-		full, expansion.Macros.size());
-	for (auto const& d : expansion.Macros)
-		text += std::format("//   {:<32} {}:{}\n", d.Name, d.Path, d.Line + 1);
 	auto name = expansion.Macros.front().Name;
 	auto path = std::format("<expansion {}>/{}.h", ++m_Expansions, name);
 	auto page = new CSourceView(this, path);
 	page->Create(Tabs(), rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN);
 	page->SetText(text);
+	page->Expanded = source;     // expanded again in another version
+	page->ExpandedFrom = from;
 	PushHistory();
 	Tabs().AddPage(page->m_hWnd, std::format(L"{} (expanded)", ToWide(name)).c_str(), TabImageFor(path), page);
 	UpdateOutline();
@@ -3707,6 +3754,30 @@ void CMainFrame::ShowLayoutPage(std::string const& name, StructLayout layout) {
 		ToSideIfCtrl();
 		NavigateTo(path, static_cast<int>(line), 0, 0);
 	};
+	page->OnContextMenu = [this, page, name](LayoutField const* field, POINT pt) {
+		enum : UINT { Open = 1, OpenSide, CopyAll, SaveCsv };
+		auto const& path = page->Fields().Path;
+		std::vector<MenuItem> items{ { Open, L"&Go to Declaration\tEnter", field && !path.empty() },
+			{ OpenSide, L"Open to the &Side\tCtrl+Enter", field && !path.empty() }, {},
+			{ CopyAll, L"Copy &All" }, { SaveCsv, L"Save As CS&V..." } };
+		switch (TrackMenu(items, pt)) {
+			case OpenSide:
+				m_ForceSide = true;
+				[[fallthrough]];
+			case Open:
+				ToSideIfCtrl();
+				NavigateTo(path, static_cast<int>(field->Line), 0, 0);
+				m_ForceSide = false;
+				break;
+			case CopyAll:
+				CopyToClipboard(m_hWnd, page->Table());
+				break;
+			case SaveCsv:
+				SaveAsCsv(page->Table(), CsvName(L"layout-" + ToWide(name) + L"-" + ToWide(m_Source ? m_Source->Version() : std::string()) +
+					L"-" + ToWide(LayoutModel().Name)));
+				break;
+		}
+	};
 	auto title = std::format(L"{} (layout)", ToWide(name));
 	page->Create(Tabs(), title, std::move(summary), std::move(layout), m_UIFont);
 	m_LayoutPages.insert(page);
@@ -3867,8 +3938,8 @@ LRESULT CMainFrame::OnPaddingDone(UINT, WPARAM generation, LPARAM lParam, BOOL&)
 			return;
 		}
 		if (command == SaveCsv) {
-			SaveAsCsv(page->Text(), std::format(L"padding-{}-{}{}.csv", ToWide(page->Version), ToWide(page->Arch),
-				incomplete ? L"-incomplete" : L""));
+			SaveAsCsv(page->Text(), CsvName(std::format(L"padding-{}-{}{}", ToWide(page->Version), ToWide(page->Arch),
+				incomplete ? L"-incomplete" : L"")));
 			return;
 		}
 		if (!row)
@@ -4123,10 +4194,22 @@ LRESULT CMainFrame::OnPaddingCompareDone(UINT, WPARAM generation, LPARAM lParam,
 			static_cast<int>(row.Definition.Name.size()));
 	};
 	page->OnContextMenu = [this, page, left = result->LeftName, right = result->RightName](CPaddingComparePage::Row const* row, POINT pt) {
-		enum : UINT { Open = 1, ShowLayout, ChangedOnly, CopyAll, SaveCsv };
+		enum : UINT { Open = 1, ShowLayout, CopyAll, SaveCsv, ShowAll, ShowChanged, Waste = 100 };
+		auto threshold = page->Threshold();
 		std::vector<MenuItem> items{ { Open, L"&Go to Definition\tEnter", row != nullptr }, { ShowLayout, L"Struct &Layout", row != nullptr }, {},
-			{ ChangedOnly, L"Show &Changed Only", true, page->ChangedOnly() }, { CopyAll, L"Copy &All" }, { SaveCsv, L"Save As CS&V..." } };
-		switch (TrackMenu(items, pt)) {
+			{ ShowAll, L"Show &All", true, threshold == CPaddingComparePage::ShowAll },
+			{ ShowChanged, L"Show the &Changed Ones", true, threshold == 0 } };
+		// the waste's change: another architecture's pointers change most sizes, but not their padding
+		for (int bytes : { 4, 8, 16, 64 })
+			items.push_back({ static_cast<UINT>(Waste + bytes), std::format(L"Show Waste Changes of &{} Bytes or More", bytes), true,
+				threshold == bytes });
+		items.insert(items.end(), { {}, { CopyAll, L"C&opy All" }, { SaveCsv, L"Save As CS&V..." } });
+		auto command = TrackMenu(items, pt);
+		if (command > Waste) {
+			page->SetThreshold(static_cast<int>(command - Waste));
+			return;
+		}
+		switch (command) {
 			case Open:
 				ToSideIfCtrl();
 				NavigateTo(row->Definition.Path, static_cast<int>(row->Definition.Line), static_cast<int>(row->Definition.Column),
@@ -4137,21 +4220,18 @@ LRESULT CMainFrame::OnPaddingCompareDone(UINT, WPARAM generation, LPARAM lParam,
 					if (auto layout = resolver->Layout(row->Definition))
 						ShowLayoutPage(row->Definition.Name, std::move(*layout));
 				break;
-			case ChangedOnly:
-				page->SetChangedOnly(!page->ChangedOnly());
+			case ShowAll:
+				page->SetThreshold(CPaddingComparePage::ShowAll);
+				break;
+			case ShowChanged:
+				page->SetThreshold(0);
 				break;
 			case CopyAll:
 				CopyToClipboard(m_hWnd, page->Text());
 				break;
-			case SaveCsv: {
-				// the sides' names, made fit for a file name
-				auto name = L"padding-" + left + L"-vs-" + right;
-				for (auto& c : name)
-					if (std::wstring_view(L"\\/:*?\"<>| ").find(c) != std::wstring_view::npos)
-						c = L'_';
-				SaveAsCsv(page->Text(), name + L".csv");
+			case SaveCsv:
+				SaveAsCsv(page->Text(), CsvName(L"padding-" + left + L"-vs-" + right));
 				break;
-			}
 		}
 	};
 	auto title = std::format(L"Padding ({} \x2192 {})", result->LeftName, result->RightName);
@@ -4366,14 +4446,18 @@ LRESULT CMainFrame::OnCompareLayout(WORD, WORD, HWND, BOOL&) {
 		NavigateTo(rightPath, static_cast<int>(r->Line), 0, 0);
 	};
 	page->OnContextMenu = [this, page, version, current, leftPath, rightPath](LayoutField const*, LayoutField const* r, POINT pt) {
-		enum : UINT { Open = 1, OpenSide, CompareFile, ChangesOnly, Copy };
+		enum : UINT { Open = 1, OpenSide, CompareFile, ChangesOnly, Copy, SaveCsv };
 		std::vector<MenuItem> items{ { Open, L"&Go to Declaration\tEnter", r != nullptr }, { OpenSide, L"Open to the &Side\tCtrl+Enter", r != nullptr } };
 		if (version != current && HasHistory() && !leftPath.empty() && !rightPath.empty())
 			items.push_back({ CompareFile, L"Compare the &File" });
 		items.push_back({});
 		items.push_back({ ChangesOnly, L"Show &Changes Only", true, page->ChangesOnly() });
 		items.push_back({ Copy, L"Copy &All" });
+		items.push_back({ SaveCsv, L"Save As CS&V..." });
 		switch (TrackMenu(items, pt)) {
+			case SaveCsv:
+				SaveAsCsv(page->Table(), CsvName(page->Title()));
+				break;
 			case OpenSide:
 				m_ForceSide = true;
 				[[fallthrough]];
@@ -4721,13 +4805,14 @@ void CMainFrame::ShowHistoryLayouts(int index) {
 	};
 	page->OnOpen = [showChange](LayoutField const*, LayoutField const*) { showChange(); };
 	page->OnContextMenu = [this, page, showChange](LayoutField const*, LayoutField const*, POINT pt) {
-		enum : UINT { Change = 1, ChangesOnly, Copy };
+		enum : UINT { Change = 1, ChangesOnly, Copy, SaveCsv };
 		std::vector<MenuItem> items{ { Change, L"&Show the Change to the File\tEnter" }, {},
-			{ ChangesOnly, L"Show &Changes Only", true, page->ChangesOnly() }, { Copy, L"Copy &All" } };
+			{ ChangesOnly, L"Show &Changes Only", true, page->ChangesOnly() }, { Copy, L"Copy &All" }, { SaveCsv, L"Save As CS&V..." } };
 		switch (TrackMenu(items, pt)) {
 			case Change: showChange(); break;
 			case ChangesOnly: page->SetChangesOnly(!page->ChangesOnly()); break;
 			case Copy: CopyToClipboard(m_hWnd, page->Text()); break;
+			case SaveCsv: SaveAsCsv(page->Table(), CsvName(page->Title())); break;
 		}
 	};
 	auto title = std::format(L"{} ({} \x2192 {})", ToWide(h.Name), ToWide(change.Previous), ToWide(change.Version));
@@ -4940,6 +5025,21 @@ LRESULT CMainFrame::OnExportResults(WORD, WORD, HWND, BOOL&) {
 	file << ToUtf8(m_Results.Title()) << "\r\n\r\n" << m_Results.Text(false);
 	SetStatusText(StatusMessage, file ? std::format(L"Saved {} results to {}", m_Results.Count(), path.GetString()).c_str() : L"Saving failed");
 	return 0;
+}
+
+std::wstring CMainFrame::CsvName(std::wstring name) {
+	// what a file name can't have (and spaces, arrows) as '_', runs of them as one
+	std::wstring out;
+	for (auto c : name) {
+		bool bad = std::wstring_view(L"\\/:*?\"<>| (),~").find(c) != std::wstring_view::npos || c < 32 || c == 0x2192;
+		if (!bad)
+			out += c;
+		else if (!out.empty() && out.back() != L'_')
+			out += L'_';
+	}
+	while (!out.empty() && out.back() == L'_')
+		out.pop_back();
+	return (out.empty() ? std::wstring(L"table") : out) + L".csv";
 }
 
 void CMainFrame::SaveAsCsv(std::wstring const& table, std::wstring const& name) {

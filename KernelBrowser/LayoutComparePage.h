@@ -74,6 +74,30 @@ public:
 		return text;
 	}
 
+	// the rows under the columns' names, tab-separated (Save As CSV)
+	std::wstring Table() const {
+		std::wstring text;
+		for (int c = ColumnMember; c <= ColumnChange; c++) {
+			wchar_t header[128]{};
+			LVCOLUMNW column{ LVCF_TEXT };
+			column.pszText = header;
+			column.cchTextMax = _countof(header);
+			m_List.GetColumn(c, &column);
+			text += std::wstring(header) + (c == ColumnChange ? L"\n" : L"\t");
+		}
+		for (auto index : m_Rows)
+			for (int c = ColumnMember; c <= ColumnChange; c++) {
+				auto cell = CellText(m_Diff.Rows[index], c);
+				cell.erase(0, cell.find_first_not_of(L' '));
+				// an offset as a number ("16 (0x10)": 16)
+				if (c == ColumnLeftOffset || c == ColumnRightOffset)
+					if (auto hex = cell.find(L" (0x"); hex != std::wstring::npos)
+						cell.erase(hex);
+				text += cell + (c == ColumnChange ? L"\n" : L"\t");
+			}
+		return text;
+	}
+
 	BEGIN_MSG_MAP(CLayoutComparePage)
 		MESSAGE_HANDLER(WM_PAINT, OnPaint)
 		MESSAGE_HANDLER(WM_ERASEBKGND, OnEraseBkgnd)

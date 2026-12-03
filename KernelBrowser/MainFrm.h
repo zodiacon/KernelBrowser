@@ -396,6 +396,8 @@ private:
 	LRESULT OnExportResults(WORD, WORD, HWND, BOOL&);
 	// a list's Copy All text (tab-separated, a header first) saved as a .csv the user picks
 	void SaveAsCsv(std::wstring const& table, std::wstring const& name);
+	// a file name for it: what a name can't have made '_', ".csv" added
+	static std::wstring CsvName(std::wstring name);
 	// history: a diff tab between two versions of a file, and what's needed for it
 	void OpenDiff(std::string const& path, std::string const& leftVersion, std::string const& rightVersion,
 		std::string const& leftPath = {});
@@ -594,6 +596,12 @@ private:
 	// Go > Expand Macro: the macro at the caret (or the selection) expanded through the index, in a C view of its own
 	// (its path "<expansion N>/NAME.h": not a file, so not in the session, closed by a version switch)
 	LRESULT OnExpandMacro(WORD, WORD, HWND, BOOL&);
+	// an expansion tab's text (expansion: what ExpandMacros found; no macros: a note); indexedOnly: not with a
+	// version that isn't indexed yet (a note that it's expanded again when it is)
+	std::string ExpansionText(std::string const& source, std::string const& from, MemberResolver::MacroExpansion& expansion,
+		bool indexedOnly);
+	// the expansion tabs again, with the current version's index (a version switch, its indexing done)
+	void ReExpandMacros();
 	int m_Expansions{ 0 };
 	int FindTab(std::string_view path) const;
 	CSourceView* OpenFile(std::string const& path);

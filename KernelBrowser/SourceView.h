@@ -51,6 +51,8 @@ public:
 	std::string ExpansionSource() const;
 	// a view of text that isn't a file (a macro's expansion): its path starts with '<'
 	static bool IsVirtualPath(std::string_view path) noexcept { return path.starts_with('<'); }
+	// an expansion tab's: what was expanded and the file it was in (expanded again in another version)
+	std::string Expanded, ExpandedFrom;
 	bool HasSelection() const;
 	// the search results' lines in this file, for the overview ruler
 	void SetResultLines(std::vector<uint32_t> lines);

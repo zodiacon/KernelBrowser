@@ -38,7 +38,24 @@ public:
 		return m_hWnd;
 	}
 
+	std::function<void(LayoutField const* field, POINT screen)> OnContextMenu;
+
 	std::wstring const& Title() const noexcept { return m_Title; }
+	StructLayout const& Fields() const noexcept { return m_Layout; }
+
+	// the members in the order shown (not the cache lines), tab-separated under a header: Copy All, Save As CSV
+	std::wstring Table() const {
+		std::wstring text = L"Offset\tSize\tMember\tType\tDepth\n";
+		for (auto const& row : m_Rows) {
+			if (row.Field < 0)
+				continue;
+			auto const& field = m_Layout.Fields[row.Field];
+			auto member = MemberText(field);
+			member.erase(0, member.find_first_not_of(L' '));
+			text += std::format(L"{}\t{}\t{}\t{}\t{}\n", field.Offset, field.Size, member, ToWideText(field.Type), field.Depth);
+		}
+		return text;
+	}
 
 	void SetFont(HFONT font) {
 		m_Font = font;
@@ -56,6 +73,7 @@ public:
 		NOTIFY_CODE_HANDLER(LVN_GETDISPINFO, OnGetDispInfo)
 		NOTIFY_CODE_HANDLER(LVN_COLUMNCLICK, OnColumnClick)
 		NOTIFY_CODE_HANDLER(LVN_ITEMACTIVATE, OnItemActivate)
+		NOTIFY_CODE_HANDLER(NM_RCLICK, OnRightClick)
 		NOTIFY_CODE_HANDLER(NM_CUSTOMDRAW, OnCustomDraw)
 	END_MSG_MAP()
 
@@ -266,6 +284,23 @@ private:
 		auto const& field = m_Layout.Fields[m_Rows[index].Field];
 		if (!m_Layout.Path.empty())
 			OnOpen(m_Layout.Path, field.Line);
+		return 0;
+	}
+
+	LRESULT OnRightClick(int, LPNMHDR hdr, BOOL& handled) {
+		if (hdr->hwndFrom != m_List || !OnContextMenu) {
+			handled = FALSE;
+			return 0;
+		}
+		auto info = reinterpret_cast<NMITEMACTIVATE*>(hdr);
+		LayoutField const* field = nullptr;
+		if (info->iItem >= 0 && info->iItem < static_cast<int>(m_Rows.size()) && m_Rows[info->iItem].Field >= 0) {
+			field = &m_Layout.Fields[m_Rows[info->iItem].Field];
+			m_List.SetItemState(info->iItem, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+		}
+		POINT pt = info->ptAction;
+		m_List.ClientToScreen(&pt);
+		OnContextMenu(field, pt);
 		return 0;
 	}
 
