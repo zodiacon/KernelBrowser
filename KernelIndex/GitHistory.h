@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <stop_token>
 #include <string_view>
 #include <optional>
 #include <string>
@@ -93,3 +94,41 @@ std::optional<std::string> GitCommitText(std::string const& repository, std::str
 // name: #ifdef variants), compared like the file's blobs (FileChanges); "added" where it first appears
 std::vector<FileChange> FunctionChanges(std::string const& repository, std::vector<std::string> const& versions,
 	std::string const& path, std::string const& function);
+
+// A commit: who, when, its message and the files it changed (against its first parent; a root commit's against
+// nothing), with the lines added and removed in each (the first MaxStatFiles files; binary ones have none)
+struct CommitFile {
+	TreeChange::Kind Type{ TreeChange::Kind::Changed };
+	std::string Path, OldPath;      // OldPath: a renamed file's before
+	uint32_t Added{ 0 }, Removed{ 0 };
+	bool Binary{ false }, Counted{ false };
+};
+struct CommitInfo {
+	std::string Id;
+	std::string Author, Email, Committer;
+	int64_t Time{ 0 }, CommitTime{ 0 };     // the author's and the committer's (seconds since 1970)
+	std::string Message;
+	std::vector<std::string> Parents;
+	std::vector<CommitFile> Files;
+	std::string Error;
+};
+constexpr size_t MaxStatFiles = 2000;
+CommitInfo GitCommitInfo(std::string const& repository, std::string const& commit);
+
+// The commits between two versions that changed a file (in newer, not in older: "" for all of its history) at any of
+// the paths given (before and after a rename), newest first; merges aren't (their changes are their branches')
+struct CommitSummary {
+	std::string Id;
+	std::string Author;
+	int64_t Time{ 0 };
+	std::string Summary;
+	std::string Path;           // the file's path in it
+};
+struct FileCommitsResult {
+	std::vector<CommitSummary> Commits;
+	size_t Walked{ 0 };         // the commits looked at
+	std::string Error;
+	double Seconds{ 0 };
+};
+FileCommitsResult GitFileCommits(std::string const& repository, std::string const& newer, std::string const& older,
+	std::vector<std::string> const& paths, std::stop_token stop = {});

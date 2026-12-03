@@ -24,6 +24,9 @@
 #include "SyscallsPage.h"
 #include "LayoutPage.h"
 #include "IoctlsPage.h"
+#include "LayoutComparePage.h"
+#include "CompareLayoutDlg.h"
+#include "CommitPage.h"
 #include <Syscalls.h>
 #include "CloneDlg.h"
 #include "IndexesDlg.h"
@@ -88,6 +91,17 @@ public:
 	uint64_t m_ResultMarks{ 0 };      // the next list item opened goes to the other group (a menu's Open to the Side)
 	void ShowCommit(CSourceView* view, std::string const& commit, int line) override;
 	void ShowCommitChange(CSourceView* view, std::string const& commit, std::string const& path) override;
+	void ShowBlameMenu(CSourceView* view, std::string const& commit, std::string const& path, int line, POINT screen) override;
+	// a commit in a tab: its message and the files it changed (an open one shown)
+	void OpenCommit(std::string const& commit);
+	// what a commit (its short id) changed in a file: its parent's against it
+	void OpenCommitFile(std::string const& commit, CommitFile const& file);
+	// the History pane's release: the commits that changed the file in it (on m_HistoryJob)
+	void ShowReleaseCommits(FileChange const& change);
+	LRESULT OnFileCommitsDone(UINT, WPARAM, LPARAM, BOOL&);
+	std::wstring m_ReleaseCommitsTitle;
+	std::unordered_set<CCommitPage*> m_CommitPages;
+	LRESULT OnHandlersDone(UINT, WPARAM, LPARAM, BOOL&);
 	LRESULT OnLineChange(WORD, WORD, HWND, BOOL&);
 	// Go > Type Hierarchy: what a struct contains, the structs embedding it and those pointing to it
 	LRESULT OnTypeHierarchy(WORD, WORD, HWND, BOOL&);
@@ -210,6 +224,9 @@ public:
 		COMMAND_ID_HANDLER(ID_GO_LAYOUT, OnShowLayout)
 		COMMAND_ID_HANDLER(ID_SEARCH_IOCTLS, OnIoctls)
 		COMMAND_ID_HANDLER(ID_SEARCH_IOCTLS_TAB, OnIoctlsTab)
+		COMMAND_ID_HANDLER(ID_GO_COMPARE_LAYOUT, OnCompareLayout)
+		MESSAGE_HANDLER(WM_FILE_COMMITS_DONE, OnFileCommitsDone)
+		MESSAGE_HANDLER(WM_HANDLERS_DONE, OnHandlersDone)
 		COMMAND_ID_HANDLER(ID_INDEX_MANAGE, OnManageIndexes)
 		COMMAND_ID_HANDLER(ID_HISTORY_COMPARE_TREE, OnCompareTree)
 		COMMAND_ID_HANDLER(ID_GO_HEADER_SOURCE, OnHeaderSource)
@@ -268,6 +285,8 @@ private:
 	static constexpr UINT WM_CLONE_PROGRESS = WM_APP + 17;    // lParam: std::wstring* (git's latest line)
 	static constexpr UINT WM_TREEDIFF_DONE = WM_APP + 19;     // wParam: the generation, lParam: TreeDiffResult*
 	static constexpr UINT WM_SELECTORS_DONE = WM_APP + 40;    // lParam: SelectorsResult*
+	static constexpr UINT WM_FILE_COMMITS_DONE = WM_APP + 41; // wParam: the history generation, lParam: FileCommitsResult*
+	static constexpr UINT WM_HANDLERS_DONE = WM_APP + 42;     // wParam: the search generation, lParam: HandlersResult*
 	static constexpr UINT WM_CLONE_DONE = WM_APP + 18;        // wParam: git's exit code, lParam: std::wstring* (its last lines)
 
 	struct CloneState {
@@ -403,6 +422,13 @@ private:
 	std::string FormatLayout(StructLayout const& layout) const;
 	std::string LayoutAssumption() const;
 	DataModel LayoutModel() const;
+	static DataModel LayoutModelFor(std::string const& arch, KernelConfig const* config);
+	// a resolver for another version, architecture or .config (the UI's connection: on this thread, for now)
+	std::unique_ptr<MemberResolver> MakeResolver(std::string const& version, std::string const& arch,
+		std::shared_ptr<KernelConfig const> config);
+	// Go > Compare Layout: the struct at the caret against another version, architecture or .config
+	LRESULT OnCompareLayout(WORD, WORD, HWND, BOOL&);
+	std::unordered_set<CLayoutComparePage*> m_LayoutComparePages;
 	LRESULT OnCopyLayout(WORD, WORD, HWND, BOOL&);
 	LRESULT OnSyscalls(WORD, WORD, HWND, BOOL&);
 	LRESULT OnSyscallsTab(WORD, WORD, HWND, BOOL&);
@@ -437,7 +463,8 @@ private:
 	LRESULT OnIoctlsTab(WORD, WORD, HWND, BOOL&);
 	std::unordered_set<CIoctlsPage*> m_IoctlPages;
 	void DecodeIoctl(CIoctlsPage::Row& row);
-	// the switch cases on an ioctl command: its handlers
+	// an ioctl command's handlers: the switch cases and comparisons on it, the tables naming it, and where the
+	// functions with the cases are installed (.unlocked_ioctl = f) or called from; on m_SearchThread
 	void FindIoctlHandlers(std::string const& name);
 	bool IsUapiHeader(std::string const& path) const;
 	// the call hierarchy of the function at the caret (or the one it's in); false if there's none

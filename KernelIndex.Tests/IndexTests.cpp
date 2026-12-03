@@ -143,6 +143,45 @@ TEST(History, FollowsMoveAndRename) {
 	EXPECT_EQ(changes[1].PreviousPath, "drivers/a/foo.c");
 }
 
+TEST(History, CommitsAndTheirFiles) {
+	std::string body;
+	for (int i = 0; i < 30; i++)
+		body += std::format("static int line{} = {};\n", i, i);
+	TestRepository repo;
+	repo.Commit({ { "drivers/a/foo.c", body + "int old;\n" }, { "drivers/a/other.c", "int other;\n" } }, "v1.0");
+	repo.Commit({ { "drivers/b/bar.c", body + "int new;\n" }, { "drivers/a/other.c", "int other;\n" } }, "v1.1");
+	repo.Commit({ { "drivers/b/bar.c", body + "int newer;\nint more;\n" }, { "drivers/a/other.c", "int other;\n" } }, "v1.2");
+	repo.Commit({ { "drivers/b/bar.c", body + "int newer;\nint more;\n" }, { "drivers/a/other.c", "int changed;\n" } }, "v1.3");
+
+	// what changed the file (at either path) between the versions: not v1.3, which changed another one
+	auto commits = GitFileCommits(repo.Path(), "v1.3", "v1.0", { "drivers/b/bar.c", "drivers/a/foo.c" });
+	EXPECT_TRUE(commits.Error.empty());
+	ASSERT_EQ(commits.Commits.size(), 2u);
+	EXPECT_EQ(commits.Commits[0].Summary, "v1.2");
+	EXPECT_EQ(commits.Commits[1].Summary, "v1.1");
+	EXPECT_EQ(commits.Walked, 3u);
+	// the whole history: v1.0 added it
+	EXPECT_EQ(GitFileCommits(repo.Path(), "v1.3", "", { "drivers/b/bar.c", "drivers/a/foo.c" }).Commits.size(), 3u);
+
+	auto info = GitCommitInfo(repo.Path(), "v1.1");
+	EXPECT_TRUE(info.Error.empty());
+	EXPECT_EQ(info.Message, "v1.1");
+	EXPECT_EQ(info.Author, "test");
+	EXPECT_EQ(info.Parents.size(), 1u);
+	ASSERT_EQ(info.Files.size(), 1u);
+	EXPECT_EQ(info.Files[0].Type, TreeChange::Kind::Renamed);
+	EXPECT_EQ(info.Files[0].Path, "drivers/b/bar.c");
+	EXPECT_EQ(info.Files[0].OldPath, "drivers/a/foo.c");
+	EXPECT_EQ(info.Files[0].Added, 1u);
+	EXPECT_EQ(info.Files[0].Removed, 1u);
+	// a root commit: everything added
+	info = GitCommitInfo(repo.Path(), "v1.0");
+	EXPECT_TRUE(info.Parents.empty());
+	ASSERT_EQ(info.Files.size(), 2u);
+	EXPECT_EQ(info.Files[0].Type, TreeChange::Kind::Added);
+	EXPECT_EQ(info.Files[0].Added, 31u);
+}
+
 TEST(Language, FromPath) {
 	EXPECT_EQ(LanguageFromPath("kernel/sched/core.c"), SourceLanguage::C);
 	EXPECT_EQ(LanguageFromPath("include/linux/sched.h"), SourceLanguage::C);

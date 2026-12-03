@@ -51,6 +51,8 @@ struct IMainFrame {
 	virtual void ShowCommit(CSourceView* view, std::string const& commit, int line) = 0;
 	// what a commit changed in a file (path: the file's in that commit): a diff from its parent's
 	virtual void ShowCommitChange(CSourceView* view, std::string const& commit, std::string const& path) = 0;
+	// a right-click on a blame mark: the commit's menu (show it in a tab, its change to the file, its message)
+	virtual void ShowBlameMenu(CSourceView* view, std::string const& commit, std::string const& path, int line, POINT screen) = 0;
 	// the font for everything but the code (the find bar's)
 	virtual HFONT UIFont() const = 0;
 	// the editor's right-click menu for what's at the caret (screen coordinates)

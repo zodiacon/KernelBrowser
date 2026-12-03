@@ -26,7 +26,7 @@ public:
 
 	// a new search: the list is emptied; numberHeader: the Number column's title, shown when not empty (shown also
 	// when a classifier isn't given, for Kind)
-	void Begin(std::wstring title, Classifier classify = {}, std::wstring numberHeader = {});
+	void Begin(std::wstring title, Classifier classify = {}, std::wstring numberHeader = {}, int kindWidth = 90);
 	void Add(std::vector<SearchHit>&& hits);
 	// hits with their classes given (a list made all at once, not a search's)
 	void Add(std::vector<std::pair<SearchHit, Class>>&& rows);

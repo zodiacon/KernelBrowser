@@ -6,7 +6,8 @@
 
 //
 // The releases a file changed in (the bottom pane's History tab): newest first, each with how it changed and the
-// release it's compared with. Enter or a double click shows that release's change in a diff.
+// release it's compared with. Enter or a double click shows that release's change in a diff. A release's commits
+// (ShowCommits) replace the releases until Back to Releases (ShowReleases); Enter on one shows it (OnActivateCommit).
 //
 class CHistoryView : public CWindowImpl<CHistoryView> {
 public:
@@ -39,6 +40,7 @@ public:
 	void Begin(std::string path, std::string const& function = {}) {
 		m_Path = std::move(path);
 		m_Changes.clear();
+		SetCommitsMode(false);
 		m_List.DeleteAllItems();
 		m_Title = ToWide(function.empty() ? "History: " + m_Path : "History of " + function + "() in " + m_Path);
 		m_Status = L"Going through the versions...";
@@ -47,6 +49,7 @@ public:
 
 	void Show(std::vector<FileChange> changes, std::wstring status) {
 		m_Changes = std::move(changes);
+		SetCommitsMode(false);
 		m_List.DeleteAllItems();
 		for (int i = 0; i < static_cast<int>(m_Changes.size()); i++) {
 			auto const& c = m_Changes[i];
@@ -65,10 +68,68 @@ public:
 
 	std::string const& Path() const noexcept { return m_Path; }
 	bool IsEmpty() const noexcept { return m_Path.empty(); }
+
+	// the release row selected (in the releases)
+	FileChange const* SelectedChange() const {
+		auto index = m_List.GetSelectedIndex();
+		return !m_Commits && index >= 0 && index < static_cast<int>(m_Changes.size()) ? &m_Changes[index] : nullptr;
+	}
+	// the commit row selected (in a release's commits)
+	CommitSummary const* SelectedCommit() const {
+		auto index = m_List.GetSelectedIndex();
+		return m_Commits && index >= 0 && index < static_cast<int>(m_CommitList.size()) ? &m_CommitList[index] : nullptr;
+	}
+	bool ShowingCommits() const noexcept { return m_Commits; }
+	std::function<void(CommitSummary const&)> OnActivateCommit;
+
+	// a release's commits, in place of the releases (kept for ShowReleases); commits empty: still looking (status)
+	void ShowCommits(std::wstring title, std::vector<CommitSummary> commits, std::wstring status) {
+		if (!m_Commits) {
+			m_ReleasesTitle = m_Title;
+			m_ReleasesStatus = m_Status;
+			m_ReleasesSelected = m_List.GetSelectedIndex();
+		}
+		SetCommitsMode(true);
+		m_CommitList = std::move(commits);
+		m_List.DeleteAllItems();
+		for (int i = 0; i < static_cast<int>(m_CommitList.size()); i++) {
+			auto const& c = m_CommitList[i];
+			std::time_t when = c.Time;
+			std::tm tm{};
+			gmtime_s(&tm, &when);
+			wchar_t date[32];
+			std::wcsftime(date, _countof(date), L"%Y-%m-%d", &tm);
+			m_List.InsertItem(i, std::format(L"{}  {}", ToWide(c.Id.substr(0, 12)), date).c_str());
+			m_List.SetItemText(i, 1, ToWide(c.Author).c_str());
+			m_List.SetItemText(i, 2, ToWide(c.Summary).c_str());
+		}
+		if (!m_CommitList.empty())
+			m_List.SetItemState(0, LVIS_FOCUSED, LVIS_FOCUSED);
+		m_Title = std::move(title);
+		m_Status = std::move(status);
+		Invalidate();
+	}
+
+	// back from a release's commits
+	void ShowReleases() {
+		if (!m_Commits)
+			return;
+		auto title = m_ReleasesTitle;
+		auto status = m_ReleasesStatus;
+		auto selected = m_ReleasesSelected;
+		Show(std::move(m_Changes), std::move(status));
+		m_Title = std::move(title);
+		if (selected >= 0 && selected < m_List.GetItemCount()) {
+			m_List.SetItemState(selected, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+			m_List.EnsureVisible(selected, FALSE);
+		}
+		Invalidate();
+	}
 	// nothing to show: a title and what would fill it
 	void ShowMessage(std::wstring title, std::wstring status) {
 		m_Path.clear();
 		m_Changes.clear();
+		SetCommitsMode(false);
 		m_List.DeleteAllItems();
 		m_Title = std::move(title);
 		m_Status = std::move(status);
@@ -88,9 +149,7 @@ public:
 	// a right-click: the row under it selected first (screen coordinates); showing it, its text
 	std::function<void(POINT)> OnContextMenu;
 	void ActivateSelected() {
-		auto index = m_List.GetSelectedIndex();
-		if (index >= 0 && index < static_cast<int>(m_Changes.size()) && m_OnActivate)
-			m_OnActivate(m_Path, m_Changes[index]);
+		Activate(m_List.GetSelectedIndex());
 	}
 	bool HasSelection() const { return m_List.GetSelectedIndex() >= 0; }
 	std::wstring SelectedText() const {
@@ -107,6 +166,31 @@ public:
 private:
 	int Scale(int value) const {
 		return ::MulDiv(value, m_hWnd ? ::GetDpiForWindow(m_hWnd) : ::GetDpiForSystem(), 96);
+	}
+
+	void Activate(int index) {
+		if (m_Commits) {
+			if (index >= 0 && index < static_cast<int>(m_CommitList.size()) && OnActivateCommit)
+				OnActivateCommit(m_CommitList[index]);
+		}
+		else if (index >= 0 && index < static_cast<int>(m_Changes.size()) && m_OnActivate)
+			m_OnActivate(m_Path, m_Changes[index]);
+	}
+
+	// the columns' headers for the releases or a release's commits
+	void SetCommitsMode(bool commits) {
+		m_Commits = commits;
+		if (!commits)
+			m_CommitList.clear();
+		PCWSTR headers[2][3] = { { L"Version", L"Change", L"Compared with" }, { L"Commit", L"Author", L"Summary" } };
+		for (int i = 0; i < 3; i++) {
+			LVCOLUMNW column{ LVCF_TEXT };
+			column.pszText = const_cast<PWSTR>(headers[commits][i]);
+			m_List.SetColumn(i, &column);
+		}
+		m_List.SetColumnWidth(0, Scale(commits ? 190 : 120));
+		m_List.SetColumnWidth(1, Scale(commits ? 160 : 90));
+		m_List.SetColumnWidth(2, Scale(commits ? 600 : 360));
 	}
 
 	int CaptionHeight() const {
@@ -182,9 +266,7 @@ private:
 	}
 
 	LRESULT OnItemActivate(int, LPNMHDR hdr, BOOL&) {
-		auto index = reinterpret_cast<NMITEMACTIVATE*>(hdr)->iItem;
-		if (index >= 0 && index < static_cast<int>(m_Changes.size()) && m_OnActivate)
-			m_OnActivate(m_Path, m_Changes[index]);
+		Activate(reinterpret_cast<NMITEMACTIVATE*>(hdr)->iItem);
 		return 0;
 	}
 
@@ -194,4 +276,8 @@ private:
 	std::string m_Path;
 	std::vector<FileChange> m_Changes;
 	std::wstring m_Title, m_Status;
+	bool m_Commits{ false };
+	std::vector<CommitSummary> m_CommitList;
+	std::wstring m_ReleasesTitle, m_ReleasesStatus;
+	int m_ReleasesSelected{ -1 };
 };

@@ -41,14 +41,14 @@ void CResultsView::Layout() {
 	m_List.SetWindowPos(nullptr, &rc, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
-void CResultsView::Begin(std::wstring title, Classifier classify, std::wstring numberHeader) {
+void CResultsView::Begin(std::wstring title, Classifier classify, std::wstring numberHeader, int kindWidth) {
 	m_Title = std::move(title);
 	m_Status = L"Searching...";
 	m_Classify = std::move(classify);
 	m_Rows.clear();
 	m_Generation++;
 	m_List.SetItemCount(0);
-	m_List.SetColumnWidth(ColumnKind, m_Classify || !numberHeader.empty() ? Scale(90) : 0);
+	m_List.SetColumnWidth(ColumnKind, m_Classify || !numberHeader.empty() ? Scale(kindWidth) : 0);
 	if (!numberHeader.empty()) {
 		LVCOLUMNW column{ LVCF_TEXT };
 		column.pszText = numberHeader.data();

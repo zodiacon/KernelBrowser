@@ -25,6 +25,7 @@
 #define IDI_HEADER_SOURCE               219
 #define IDD_CLONE                       102
 #define IDD_INDEXES                     103
+#define IDD_COMPARE_LAYOUT              104
 
 #define IDC_VERSION_COMBO               1001
 #define IDC_ARCH_COMBO                  1002
@@ -44,6 +45,12 @@
 #define IDC_INDEX_LIST                  1016
 #define IDC_INDEX_DELETE                1017
 #define IDC_INDEX_TOTAL                 1018
+#define IDC_COMPARE_WHAT                1019
+#define IDC_COMPARE_VERSION             1020
+#define IDC_COMPARE_ARCH                1021
+#define IDC_COMPARE_CONFIG              1022
+#define IDC_COMPARE_FILE                1023
+#define IDC_COMPARE_BROWSE              1024
 
 #define ID_FILE_OPEN_SOURCE             32771
 #define ID_GO_BACK                      32772
@@ -114,14 +121,15 @@
 #define ID_GO_SYSCALLS_TAB              32845
 #define ID_GO_LAYOUT                    32846
 #define ID_SEARCH_IOCTLS_TAB            32847
+#define ID_GO_COMPARE_LAYOUT            32848
 
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NEXT_RESOURCE_VALUE        220
-#define _APS_NEXT_COMMAND_VALUE         32848
-#define _APS_NEXT_CONTROL_VALUE         1019
+#define _APS_NEXT_COMMAND_VALUE         32849
+#define _APS_NEXT_CONTROL_VALUE         1025
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

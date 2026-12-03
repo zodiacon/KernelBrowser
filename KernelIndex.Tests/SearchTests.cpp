@@ -342,3 +342,101 @@ TEST(Syscalls, IoctlEncoding) {
 	EXPECT_EQ(EvaluateConstant("'f'", [](std::string const&) { return std::optional<int64_t>(); }), std::optional<int64_t>(0x66));
 	EXPECT_EQ(EvaluateConstant("'\\x12' + 1", [](std::string const&) { return std::optional<int64_t>(); }), std::optional<int64_t>(0x13));
 }
+
+TEST(Syscalls, UnpackIoctl) {
+	auto x86 = IoctlEncodingFor("x86");
+	auto fields = UnpackIoctl(x86, 0x40104D00);       // MTRRIOC_ADD_ENTRY: _IOW('M', 0, struct mtrr_sentry)
+	EXPECT_EQ(fields.Direction, "write");
+	EXPECT_EQ(fields.Type, 'M');
+	EXPECT_EQ(fields.Number, 0u);
+	EXPECT_EQ(fields.Size, 16u);
+	EXPECT_EQ(UnpackIoctl(x86, 0x8090ae81).Direction, "read");
+	EXPECT_EQ(UnpackIoctl(x86, 0xC0186201).Direction, "read/write");
+	EXPECT_EQ(UnpackIoctl(x86, 0x5401).Direction, "none");
+	// the round trip, powerpc's way too
+	auto ppc = IoctlEncodingFor("powerpc");
+	auto value = EncodeIoctl(ppc, "read/write", 'f', 3, 200);
+	fields = UnpackIoctl(ppc, value);
+	EXPECT_EQ(fields.Direction, "read/write");
+	EXPECT_EQ(fields.Size, 200u);
+	EXPECT_EQ(fields.Type, 'f');
+	EXPECT_EQ(fields.Number, 3u);
+
+	EXPECT_EQ(ParseIoctlNumber("0x40104d00"), 0x40104D00u);
+	EXPECT_EQ(ParseIoctlNumber(" 0X5401 "), 0x5401u);
+	EXPECT_EQ(ParseIoctlNumber("21505"), 21505u);
+	EXPECT_EQ(ParseIoctlNumber("0x40104d00UL"), 0x40104D00u);
+	EXPECT_FALSE(ParseIoctlNumber("KVM_RUN"));
+	EXPECT_FALSE(ParseIoctlNumber("0x"));
+	EXPECT_FALSE(ParseIoctlNumber("0x1234567890"));
+}
+
+TEST(Layout, Compare) {
+	LayoutOracle oracle;
+	auto before = LayOut("\tint a;\n\tvoid *p;\n\tchar name[16];\n\tunion {\n\t\tint x;\n\t\tlong y;\n\t};\n", false, oracle);
+	auto after = LayOut("\tint a;\n\tint added;\n\tvoid *p;\n\tchar name[32];\n\tunion {\n\t\tint x;\n\t\tlong y;\n\t};\n", false, oracle);
+	ASSERT_TRUE(before.Complete && after.Complete);
+	auto diff = CompareLayouts(before, after);
+	EXPECT_EQ(diff.Added, 1u);
+	EXPECT_EQ(diff.Removed, 0u);
+	EXPECT_EQ(diff.Resized, 1u);                          // name
+	EXPECT_EQ(diff.Moved, 2u);                            // the anonymous union's x and y (p and name stay)
+	EXPECT_EQ(diff.Retyped, 0u);                          // an array's type is its element's: the size says it
+	// in order: a, the hole (before only), added, p, ...
+	ASSERT_GE(diff.Rows.size(), 4u);
+	EXPECT_TRUE(diff.Rows[0].Before && diff.Rows[0].After && !diff.Rows[0].Changed());
+	EXPECT_TRUE(diff.Rows[1].Before && !diff.Rows[1].After);
+	EXPECT_TRUE(before.Fields[*diff.Rows[1].Before].Hole);
+	EXPECT_TRUE(!diff.Rows[2].Before && diff.Rows[2].After);
+	EXPECT_EQ(after.Fields[*diff.Rows[2].After].Name, "added");
+	EXPECT_EQ(after.Fields[*diff.Rows[3].After].Name, "p");
+	EXPECT_FALSE(diff.Rows[3].Moved);
+}
+
+TEST(Syscalls, IoctlTables) {
+	auto text =
+		"static const struct drm_ioctl_desc drm_ioctls[] = {\n"
+		"\tDRM_IOCTL_DEF(DRM_IOCTL_VERSION, drm_version, DRM_RENDER_ALLOW),\n"
+		"\t/* DRM_IOCTL_DEF(DRM_IOCTL_VERSION, commented, 0), */\n"
+		"\t{ DRM_IOCTL_VERSION_X, other },\n"
+		"};\n"
+		"static const struct { unsigned cmd; void *fn; } t[] = { { DRM_IOCTL_VERSION, &legacy_version } };\n"
+		"int f(void) { return g(a, DRM_IOCTL_VERSION, x); }\n";
+	auto entries = FindIoctlTableEntries(text, "DRM_IOCTL_VERSION");
+	ASSERT_EQ(entries.size(), 2u);
+	EXPECT_EQ(entries[0].Handler, "drm_version");
+	EXPECT_EQ(entries[0].Line, 1u);
+	EXPECT_EQ(entries[0].Column, 15u);
+	EXPECT_EQ(entries[1].Handler, "legacy_version");
+	EXPECT_EQ(entries[1].Line, 5u);
+
+	// a short name: only in the macro's arguments
+	auto drv =
+		"\tDRM_IOCTL_DEF_DRV(VERSION, my_version_ioctl, DRM_RENDER_ALLOW),\n"
+		"\tpr_info(\"version \" VERSION, timeout);\n"
+		"\tFEAT_OPR(VERSION, version, false),\n";
+	entries = FindIoctlTableEntries(drv, "VERSION", "DRM_IOCTL_DEF_DRV");
+	ASSERT_EQ(entries.size(), 1u);
+	EXPECT_EQ(entries[0].Handler, "my_version_ioctl");
+	EXPECT_EQ(FindIoctlTableEntries(drv, "VERSION").size(), 3u);
+}
+
+TEST(Syscalls, DrmIoctlDefines) {
+	auto define = ParseIoctlDefine("#define DRM_IOCTL_VERSION\t\tDRM_IOWR(0x00, struct drm_version)");
+	ASSERT_TRUE(define);
+	EXPECT_EQ(define->Name, "DRM_IOCTL_VERSION");
+	EXPECT_EQ(define->Direction, "read/write");
+	EXPECT_EQ(define->Type, "DRM_IOCTL_BASE");
+	EXPECT_EQ(define->Number, "0x00");
+	EXPECT_EQ(define->Argument, "struct drm_version");
+	define = ParseIoctlDefine("#define DRM_IOCTL_AMDGPU_GEM_CREATE\tDRM_IOWR(DRM_COMMAND_BASE + DRM_AMDGPU_GEM_CREATE, union drm_amdgpu_gem_create)");
+	ASSERT_TRUE(define);
+	EXPECT_EQ(define->Number, "DRM_COMMAND_BASE + DRM_AMDGPU_GEM_CREATE");
+	define = ParseIoctlDefine("#define DRM_IOCTL_DROP_MASTER DRM_IO(0x1f)");
+	ASSERT_TRUE(define);
+	EXPECT_EQ(define->Direction, "none");
+	EXPECT_EQ(define->Number, "0x1f");
+	EXPECT_TRUE(define->Argument.empty());
+	// the wrappers themselves aren't commands
+	EXPECT_FALSE(ParseIoctlDefine("#define DRM_IOWR(nr,type)\t\t_IOWR(DRM_IOCTL_BASE,nr,type)"));
+}

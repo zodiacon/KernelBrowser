@@ -442,3 +442,188 @@ std::vector<FileChange> FunctionChanges(std::string const& repository, std::vect
 	// a rename alone isn't the function's change; the paths are for the diffs
 	return FileChanges(versions, bodies, file.Paths, false);
 }
+
+CommitInfo GitCommitInfo(std::string const& repository, std::string const& commitId) {
+	CommitInfo info;
+	info.Id = commitId;
+	Repository r(repository);
+	if (!r.Repo) {
+		info.Error = LastError();
+		return info;
+	}
+	auto oid = CommitOf(r.Repo, commitId);
+	git_commit* commit = nullptr;
+	if (!oid || git_commit_lookup(&commit, r.Repo, &*oid) != 0) {
+		info.Error = LastError();
+		return info;
+	}
+	info.Id = OidText(git_commit_id(commit));
+	if (auto author = git_commit_author(commit)) {
+		info.Author = author->name ? author->name : "";
+		info.Email = author->email ? author->email : "";
+		info.Time = author->when.time;
+	}
+	if (auto committer = git_commit_committer(commit)) {
+		info.Committer = committer->name ? committer->name : "";
+		info.CommitTime = committer->when.time;
+	}
+	if (auto message = git_commit_message(commit))
+		info.Message = message;
+	while (!info.Message.empty() && (info.Message.back() == '\n' || info.Message.back() == '\r'))
+		info.Message.pop_back();
+	auto parents = git_commit_parentcount(commit);
+	for (unsigned i = 0; i < parents; i++)
+		info.Parents.push_back(OidText(git_commit_parent_id(commit, i)));
+
+	// the files, against the first parent
+	git_tree* tree = nullptr;
+	git_tree* parentTree = nullptr;
+	git_commit* parent = nullptr;
+	git_diff* diff = nullptr;
+	auto cleanup = [&] {
+		git_diff_free(diff);
+		git_tree_free(tree);
+		git_tree_free(parentTree);
+		git_commit_free(parent);
+		git_commit_free(commit);
+	};
+	if (git_commit_tree(&tree, commit) != 0 ||
+		(parents && (git_commit_parent(&parent, commit, 0) != 0 || git_commit_tree(&parentTree, parent) != 0))) {
+		info.Error = LastError();
+		cleanup();
+		return info;
+	}
+	git_diff_options options = GIT_DIFF_OPTIONS_INIT;
+	if (git_diff_tree_to_tree(&diff, r.Repo, parentTree, tree, &options) != 0) {
+		info.Error = LastError();
+		cleanup();
+		return info;
+	}
+	git_diff_find_options find = GIT_DIFF_FIND_OPTIONS_INIT;
+	find.flags = GIT_DIFF_FIND_RENAMES;
+	git_diff_find_similar(diff, &find);
+	auto count = git_diff_num_deltas(diff);
+	for (size_t i = 0; i < count; i++) {
+		auto delta = git_diff_get_delta(diff, i);
+		CommitFile file;
+		switch (delta->status) {
+		case GIT_DELTA_ADDED: file.Type = TreeChange::Kind::Added; break;
+		case GIT_DELTA_DELETED: file.Type = TreeChange::Kind::Removed; break;
+		case GIT_DELTA_RENAMED: file.Type = TreeChange::Kind::Renamed; break;
+		case GIT_DELTA_MODIFIED: file.Type = TreeChange::Kind::Changed; break;
+		default: continue;
+		}
+		file.Path = delta->status == GIT_DELTA_DELETED ? delta->old_file.path : delta->new_file.path;
+		if (delta->status == GIT_DELTA_RENAMED)
+			file.OldPath = delta->old_file.path;
+		file.Binary = (delta->flags & GIT_DIFF_FLAG_BINARY) != 0;
+		if (i < MaxStatFiles) {
+			git_patch* patch = nullptr;
+			if (git_patch_from_diff(&patch, diff, i) == 0 && patch) {
+				size_t context = 0, added = 0, removed = 0;
+				if (git_patch_line_stats(&context, &added, &removed, patch) == 0) {
+					file.Added = static_cast<uint32_t>(added);
+					file.Removed = static_cast<uint32_t>(removed);
+					file.Counted = true;
+				}
+				if (git_patch_get_delta(patch)->flags & GIT_DIFF_FLAG_BINARY)
+					file.Binary = true;
+				git_patch_free(patch);
+			}
+		}
+		info.Files.push_back(std::move(file));
+	}
+	cleanup();
+	return info;
+}
+
+FileCommitsResult GitFileCommits(std::string const& repository, std::string const& newer, std::string const& older,
+	std::vector<std::string> const& paths, std::stop_token stop) {
+	FileCommitsResult result;
+	auto start = std::chrono::steady_clock::now();
+	Repository r(repository);
+	if (!r.Repo) {
+		result.Error = LastError();
+		return result;
+	}
+	auto from = CommitOf(r.Repo, newer);
+	if (!from) {
+		result.Error = LastError();
+		return result;
+	}
+	// the older one not found (a shallow clone's oldest tags): not the whole history instead
+	std::optional<git_oid> to;
+	if (!older.empty() && !(to = CommitOf(r.Repo, older))) {
+		result.Error = older + " isn't in the repository: " + LastError();
+		return result;
+	}
+	git_revwalk* walk = nullptr;
+	if (git_revwalk_new(&walk, r.Repo) != 0) {
+		result.Error = LastError();
+		return result;
+	}
+	git_revwalk_sorting(walk, GIT_SORT_TOPOLOGICAL | GIT_SORT_TIME);
+	git_revwalk_push(walk, &*from);
+	if (to)
+		git_revwalk_hide(walk, &*to);
+	std::vector<std::string> wanted;
+	for (auto const& path : paths)
+		if (!path.empty() && std::ranges::find(wanted, path) == wanted.end())
+			wanted.push_back(path);
+	// the blob at a path in a tree (zero when it isn't there)
+	auto blobAt = [](git_tree* tree, std::string const& path) {
+		git_oid oid{};
+		git_tree_entry* entry = nullptr;
+		if (tree && git_tree_entry_bypath(&entry, tree, path.c_str()) == 0) {
+			oid = *git_tree_entry_id(entry);
+			git_tree_entry_free(entry);
+		}
+		return oid;
+	};
+	git_oid oid;
+	while (!stop.stop_requested() && git_revwalk_next(&oid, walk) == 0) {
+		result.Walked++;
+		git_commit* commit = nullptr;
+		if (git_commit_lookup(&commit, r.Repo, &oid) != 0)
+			continue;
+		auto parents = git_commit_parentcount(commit);
+		if (parents > 1) {
+			git_commit_free(commit);
+			continue;
+		}
+		git_tree* tree = nullptr;
+		git_tree* parentTree = nullptr;
+		git_commit* parent = nullptr;
+		git_commit_tree(&tree, commit);
+		if (parents == 1 && git_commit_parent(&parent, commit, 0) == 0)
+			git_commit_tree(&parentTree, parent);
+		std::string changedPath;
+		for (auto const& path : wanted) {
+			auto now = blobAt(tree, path);
+			auto before = blobAt(parentTree, path);
+			if (!git_oid_equal(&now, &before)) {
+				changedPath = path;
+				break;
+			}
+		}
+		if (!changedPath.empty()) {
+			CommitSummary summary;
+			summary.Id = OidText(&oid);
+			if (auto author = git_commit_author(commit)) {
+				summary.Author = author->name ? author->name : "";
+				summary.Time = author->when.time;
+			}
+			if (auto text = git_commit_summary(commit))
+				summary.Summary = text;
+			summary.Path = std::move(changedPath);
+			result.Commits.push_back(std::move(summary));
+		}
+		git_tree_free(tree);
+		git_tree_free(parentTree);
+		git_commit_free(parent);
+		git_commit_free(commit);
+	}
+	git_revwalk_free(walk);
+	result.Seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+	return result;
+}

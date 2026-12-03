@@ -133,6 +133,98 @@ uint64_t EncodeIoctl(IoctlEncoding const& encoding, std::string const& direction
 	return (dir << dirShift) | ((size & ((1ull << encoding.SizeBits) - 1)) << sizeShift) | ((type & 0xff) << 8) | (number & 0xff);
 }
 
+std::vector<IoctlTableEntry> FindIoctlTableEntries(std::string_view text, std::string_view name, std::string_view macro) {
+	std::vector<IoctlTableEntry> entries;
+	if (name.empty() || text.find(name) == std::string_view::npos)
+		return entries;
+	auto code = BlankCommentsAndStrings(text);
+	std::string_view all = code;
+	auto space = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
+	for (auto at = all.find(name); at != std::string_view::npos; at = all.find(name, at + 1)) {
+		auto end = at + name.size();
+		if ((at > 0 && IsIdentChar(all[at - 1])) || (end < all.size() && IsIdentChar(all[end])))
+			continue;
+		// first in a list: ( or { before it
+		auto before = at;
+		while (before > 0 && space(all[before - 1]))
+			before--;
+		if (before == 0 || (all[before - 1] != '(' && all[before - 1] != '{'))
+			continue;
+		if (!macro.empty()) {
+			// the macro's name before the parenthesis
+			auto end = before - 1;
+			if (all[end] != '(')
+				continue;
+			while (end > 0 && space(all[end - 1]))
+				end--;
+			auto start = end;
+			while (start > 0 && IsIdentChar(all[start - 1]))
+				start--;
+			if (all.substr(start, end - start) != macro)
+				continue;
+		}
+		// then , handler (or &handler)
+		auto next = end;
+		while (next < all.size() && space(all[next]))
+			next++;
+		if (next >= all.size() || all[next] != ',')
+			continue;
+		next++;
+		while (next < all.size() && space(all[next]))
+			next++;
+		if (next < all.size() && all[next] == '&')
+			next++;
+		auto start = next;
+		while (next < all.size() && IsIdentChar(all[next]))
+			next++;
+		if (next == start || !IsIdentStart(all[start]))
+			continue;
+		IoctlTableEntry entry;
+		entry.Handler = std::string(all.substr(start, next - start));
+		auto lineStart = all.rfind('\n', at);
+		lineStart = lineStart == std::string_view::npos ? 0 : lineStart + 1;
+		entry.Line = static_cast<uint32_t>(std::count(all.begin(), all.begin() + lineStart, '\n'));
+		entry.Column = static_cast<uint32_t>(at - lineStart);
+		entries.push_back(std::move(entry));
+	}
+	return entries;
+}
+
+IoctlFields UnpackIoctl(IoctlEncoding const& encoding, uint64_t command) {
+	IoctlFields fields;
+	fields.Number = command & 0xff;
+	fields.Type = (command >> 8) & 0xff;
+	fields.Size = (command >> 16) & ((1ull << encoding.SizeBits) - 1);
+	auto dir = (command >> (16 + encoding.SizeBits)) & ((1ull << encoding.DirBits) - 1);
+	if (dir == encoding.None)
+		fields.Direction = "none";
+	else if (dir == encoding.Read)
+		fields.Direction = "read";
+	else if (dir == encoding.Write)
+		fields.Direction = "write";
+	else if (dir == (encoding.Read | encoding.Write))
+		fields.Direction = "read/write";
+	return fields;
+}
+
+std::optional<uint64_t> ParseIoctlNumber(std::string_view text) {
+	text = Trim(text);
+	int base = 10;
+	if (text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
+		text.remove_prefix(2);
+		base = 16;
+	}
+	while (!text.empty() && (text.back() == 'u' || text.back() == 'U' || text.back() == 'l' || text.back() == 'L'))
+		text.remove_suffix(1);
+	if (text.empty())
+		return std::nullopt;
+	uint64_t value = 0;
+	auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value, base);
+	if (ec != std::errc() || end != text.data() + text.size() || value > 0xffffffffull)
+		return std::nullopt;
+	return value;
+}
+
 std::optional<IoctlDefine> ParseIoctlDefine(std::string_view line) {
 	line = Trim(line);
 	if (!line.starts_with('#'))
@@ -146,8 +238,10 @@ std::optional<IoctlDefine> ParseIoctlDefine(std::string_view line) {
 		i++;
 	IoctlDefine define{ std::string(line.substr(0, i)) };
 	auto rest = Trim(line.substr(i));
+	// DRM's wrappers (DRM_IOWR(nr, type)) are _IOWR(DRM_IOCTL_BASE, nr, type)
 	static constexpr std::pair<std::string_view, std::string_view> kinds[] = {
-		{ "_IOWR", "read/write" }, { "_IOR", "read" }, { "_IOW", "write" }, { "_IO", "none" } };
+		{ "_IOWR", "read/write" }, { "_IOR", "read" }, { "_IOW", "write" }, { "_IO", "none" },
+		{ "DRM_IOWR", "read/write" }, { "DRM_IOR", "read" }, { "DRM_IOW", "write" }, { "DRM_IO", "none" } };
 	for (auto [macro, direction] : kinds) {
 		if (!rest.starts_with(macro))
 			continue;
@@ -173,6 +267,8 @@ std::optional<IoctlDefine> ParseIoctlDefine(std::string_view line) {
 			current += c;
 		}
 		arguments.emplace_back(Trim(current));
+		if (macro.starts_with("DRM_"))
+			arguments.insert(arguments.begin(), "DRM_IOCTL_BASE");
 		if (arguments.size() < 2 || define.Name.empty())
 			return std::nullopt;
 		define.Type = arguments[0];

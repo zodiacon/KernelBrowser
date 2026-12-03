@@ -600,6 +600,16 @@ LRESULT CSourceView::OnSciContextMenu(UINT, WPARAM, LPARAM lParam, BOOL&) {
 		// the mouse's: the caret goes to the word clicked, unless that's within the selection (for Copy)
 		POINT client = pt;
 		m_Sci.ScreenToClient(&client);
+		// on the blame margin: the commit's menu
+		if (!m_Blame.empty() && client.x >= 0 && client.x < Sci(SCI_GETMARGINWIDTHN, MarginBlame)) {
+			auto height = std::max<sptr_t>(1, Sci(SCI_TEXTHEIGHT, 0));
+			auto line = static_cast<int>(Sci(SCI_DOCLINEFROMVISIBLE, Sci(SCI_GETFIRSTVISIBLELINE) + client.y / height));
+			if (auto mark = BlameAt(line)) {
+				Sci(SCI_CALLTIPCANCEL);
+				Frame()->ShowBlameMenu(this, mark->Commit, mark->Path.empty() ? m_Path : mark->Path, line, pt);
+			}
+			return 0;
+		}
 		auto pos = Sci(SCI_POSITIONFROMPOINTCLOSE, client.x, client.y);
 		if (pos >= 0 && (pos < Sci(SCI_GETSELECTIONSTART) || pos > Sci(SCI_GETSELECTIONEND)))
 			Sci(SCI_GOTOPOS, pos);

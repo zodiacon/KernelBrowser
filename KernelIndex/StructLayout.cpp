@@ -795,3 +795,83 @@ StructLayout LayOut(std::string_view body, bool isUnion, LayoutOracle const& ora
 	}
 	return Layouter::LayOutText(blanked, isUnion, packed, oracle);
 }
+
+namespace {
+	// what matches a member on the other side: its name, an unnamed one's kind (struct, union, a bitfield's type)
+	// with which of them it is; "" for a hole
+	std::vector<std::string> LayoutKeys(StructLayout const& layout) {
+		std::vector<std::string> keys;
+		std::unordered_map<std::string, int> seen;
+		for (auto const& field : layout.Fields) {
+			if (field.Hole) {
+				keys.emplace_back();
+				continue;
+			}
+			auto key = field.Name.empty() ? "(" + field.Type + ")" : field.Name;
+			key += "#" + std::to_string(field.Depth) + "#" + std::to_string(seen[key]++);
+			keys.push_back(std::move(key));
+		}
+		return keys;
+	}
+
+	std::string SquashSpaces(std::string_view text) {
+		std::string out;
+		for (auto c : text) {
+			bool space = c == ' ' || c == '\t' || c == '\n' || c == '\r';
+			if (space) {
+				if (!out.empty() && out.back() != ' ')
+					out += ' ';
+			}
+			else
+				out += c;
+		}
+		while (!out.empty() && out.back() == ' ')
+			out.pop_back();
+		return out;
+	}
+}
+
+LayoutDiff CompareLayouts(StructLayout const& before, StructLayout const& after) {
+	auto a = LayoutKeys(before);
+	auto b = LayoutKeys(after);
+	auto n = a.size(), m = b.size();
+	// the longest common sequence of keys (holes never match)
+	std::vector<uint32_t> table((n + 1) * (m + 1), 0);
+	auto at = [&](size_t i, size_t j) -> uint32_t& { return table[i * (m + 1) + j]; };
+	for (size_t i = n; i-- > 0;)
+		for (size_t j = m; j-- > 0;)
+			at(i, j) = !a[i].empty() && a[i] == b[j] ? at(i + 1, j + 1) + 1 : std::max(at(i + 1, j), at(i, j + 1));
+	LayoutDiff diff;
+	auto unmatched = [&](std::optional<size_t> i, std::optional<size_t> j) {
+		LayoutDiffRow row{ i, j };
+		auto const& field = i ? before.Fields[*i] : after.Fields[*j];
+		if (!field.Hole)
+			(i ? diff.Removed : diff.Added)++;
+		diff.Rows.push_back(row);
+	};
+	size_t i = 0, j = 0;
+	while (i < n && j < m) {
+		if (!a[i].empty() && a[i] == b[j]) {
+			auto const& x = before.Fields[i];
+			auto const& y = after.Fields[j];
+			LayoutDiffRow row{ i, j };
+			row.Moved = x.Offset != y.Offset;
+			row.Resized = x.Size != y.Size || x.Bits != y.Bits;
+			row.Retyped = SquashSpaces(x.Type) != SquashSpaces(y.Type);
+			diff.Moved += row.Moved;
+			diff.Resized += row.Resized;
+			diff.Retyped += row.Retyped;
+			diff.Rows.push_back(row);
+			i++, j++;
+		}
+		else if (at(i + 1, j) >= at(i, j + 1))
+			unmatched(i++, std::nullopt);
+		else
+			unmatched(std::nullopt, j++);
+	}
+	for (; i < n; i++)
+		unmatched(i, std::nullopt);
+	for (; j < m; j++)
+		unmatched(std::nullopt, j);
+	return diff;
+}

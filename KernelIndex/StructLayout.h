@@ -82,3 +82,17 @@ std::optional<bool> DebugOnlyCondition(std::string_view directive);
 
 // a C type's size by itself (int, unsigned long, a pointer, u32, spinlock_t...); nullopt for one it doesn't know
 std::optional<TypeSize> BuiltinSize(std::string_view type, DataModel const& model = {});
+
+// Two layouts of a struct side by side (another version, architecture or .config): the members matched by name (the
+// longest common sequence, so the order of each is kept), each row with what changed; a hole, and a member only one
+// side has, is a row of its own, where it falls in that side's order
+struct LayoutDiffRow {
+	std::optional<size_t> Before, After;    // indices into each side's Fields
+	bool Moved{ false }, Resized{ false }, Retyped{ false };
+	bool Changed() const noexcept { return !Before || !After || Moved || Resized || Retyped; }
+};
+struct LayoutDiff {
+	std::vector<LayoutDiffRow> Rows;
+	size_t Added{ 0 }, Removed{ 0 }, Moved{ 0 }, Resized{ 0 }, Retyped{ 0 };
+};
+LayoutDiff CompareLayouts(StructLayout const& before, StructLayout const& after);

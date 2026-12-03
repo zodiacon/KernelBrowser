@@ -6,6 +6,10 @@
 #include "AboutDlg.h"
 #include "FindInFilesDlg.h"
 #include <CodeText.h>
+#include <CParser.h>
+#include <CallHierarchy.h>
+#include <MemberUses.h>
+#include <set>
 #include <fstream>
 #include <sstream>
 #include <ctime>
@@ -156,6 +160,7 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_GO_SYSCALLS, m_Source != nullptr);
 	UIEnable(ID_GO_SYSCALLS_TAB, m_Source != nullptr);
 	UIEnable(ID_GO_LAYOUT, view != nullptr);
+	UIEnable(ID_GO_COMPARE_LAYOUT, view != nullptr);
 	UIEnable(ID_SEARCH_IOCTLS, m_Source != nullptr);
 	UIEnable(ID_SEARCH_IOCTLS_TAB, m_Source != nullptr);
 	UISetCheck(ID_WINDOW_SPLIT_EDITOR, SideVisible());
@@ -261,6 +266,7 @@ LRESULT CMainFrame::OnCreate(UINT, WPARAM, LPARAM, BOOL&) {
 		// each side at its own path (a rename's older one)
 		OpenDiff(change.Path.empty() ? path : change.Path, change.Previous, change.Version, change.PreviousPath);
 		});
+	m_History.OnActivateCommit = [this](CommitSummary const& commit) { OpenCommit(commit.Id); };
 	m_BottomPane.AddPage(m_History, L"History");
 	m_BottomPane.OnPageShown = [this](int page) { OnBottomPageShown(page); };
 	m_EditorSplitter.SetSplitterPanes(m_GroupSplitter, m_BottomPane);
@@ -1264,6 +1270,10 @@ void CMainFrame::ApplyUIFont() {
 		page->SetFont(font);
 	for (auto page : m_IoctlPages)
 		page->SetFont(font);
+	for (auto page : m_LayoutComparePages)
+		page->SetFont(font);
+	for (auto page : m_CommitPages)
+		page->SetFont(font, m_CodeFont);
 	m_BottomPane.SetFont(font);
 	m_Tabs.SetFont(font);
 	m_SideTabs.SetFont(font);
@@ -1960,11 +1970,14 @@ std::string CMainFrame::LayoutAssumption() const {
 }
 
 DataModel CMainFrame::LayoutModel() const {
+	return LayoutModelFor(m_PreferredArch, m_Config ? &*m_Config : nullptr);
+}
+
+DataModel CMainFrame::LayoutModelFor(std::string const& arch, KernelConfig const* config) {
 	// the architecture picked; 32 or 64 bits by the .config's CONFIG_64BIT, else by what the architecture usually is
 	static const std::set<std::string, std::less<>> only32{ "arc", "arm", "csky", "hexagon", "m68k", "microblaze", "nios2",
 		"openrisc", "xtensa", "sh", "parisc", "mips" };
-	auto const& arch = m_PreferredArch;
-	bool is64 = m_Config ? m_Config->Values.contains("CONFIG_64BIT") : !only32.contains(arch);
+	bool is64 = config ? config->Values.contains("CONFIG_64BIT") : !only32.contains(arch);
 	if (arch == "arm64" || arch == "alpha")     // 64-bit only
 		is64 = true;
 	if (is64)
@@ -2116,6 +2129,8 @@ void CMainFrame::UpdateCodeFontHandle() {
 		if (diff)
 			diff->SetFont(created);
 		});
+	for (auto page : m_CommitPages)
+		page->SetFont(m_UIFont, created);
 	auto old = m_CodeFont.Detach();
 	m_CodeFont.Attach(created.Detach());
 	if (old)
@@ -2402,10 +2417,48 @@ void CMainFrame::ShowCallTreeMenu(POINT screen) {
 }
 
 void CMainFrame::ShowHistoryMenu(POINT screen) {
-	enum : UINT { Open = 1, OpenSide, CopyOne };
+	if (m_History.ShowingCommits()) {
+		// a release's commits
+		enum : UINT { Show = 1, Change, ChangeSide, Back, CopyOne };
+		std::optional<CommitSummary> commit;
+		if (auto selected = m_History.SelectedCommit())
+			commit = *selected;
+		bool selected = commit.has_value();
+		std::vector<MenuItem> items{ { Show, L"Show C&ommit\tEnter", selected }, { Change, L"Show Its C&hange to the File", selected },
+			{ ChangeSide, L"Show Its Change to the File to the &Side", selected }, {}, { Back, L"&Back to Releases" }, {},
+			{ CopyOne, L"&Copy", selected } };
+		switch (TrackMenu(items, screen)) {
+			case Show:
+				OpenCommit(commit->Id);
+				break;
+			case ChangeSide:
+				m_ForceSide = true;
+				[[fallthrough]];
+			case Change: {
+				ToSideIfCtrl();
+				auto shortId = commit->Id.substr(0, 12);
+				OpenDiff(commit->Path, shortId + "^", shortId);
+				m_ForceSide = false;
+				break;
+			}
+			case Back:
+				m_History.ShowReleases();
+				break;
+			case CopyOne:
+				CopyToClipboard(m_hWnd, m_History.SelectedText());
+				break;
+		}
+		return;
+	}
+	enum : UINT { Open = 1, OpenSide, Commits, CopyOne };
 	bool selected = m_History.HasSelection();
-	std::vector<MenuItem> items{ { Open, L"&Show Change\tEnter", selected }, { OpenSide, L"Show Change to the &Side\tCtrl+Enter", selected },
-		{}, { CopyOne, L"&Copy", selected } };
+	std::optional<FileChange> change;
+	if (auto c = m_History.SelectedChange())
+		change = *c;
+	// not for the oldest (it'd be the whole history before it)
+	bool commits = change && !change->Previous.empty() && HasHistory();
+	std::vector<MenuItem> items{ { Open, L"Show C&hange\tEnter", selected }, { OpenSide, L"Show Change to the &Side\tCtrl+Enter", selected },
+		{ Commits, L"Co&mmits in This Release", commits }, {}, { CopyOne, L"&Copy", selected } };
 	switch (TrackMenu(items, screen)) {
 		case OpenSide:
 			m_ForceSide = true;
@@ -2414,10 +2467,135 @@ void CMainFrame::ShowHistoryMenu(POINT screen) {
 			m_History.ActivateSelected();
 			m_ForceSide = false;
 			break;
+		case Commits:
+			ShowReleaseCommits(*change);
+			break;
 		case CopyOne:
 			CopyToClipboard(m_hWnd, m_History.SelectedText());
 			break;
 	}
+}
+
+void CMainFrame::ShowReleaseCommits(FileChange const& change) {
+	if (!m_Source || !HasHistory())
+		return;
+	auto generation = ++m_HistoryGeneration;
+	if (m_HistoryJob.joinable()) {
+		m_HistoryJob.request_stop();
+		m_HistoryJob.join();
+	}
+	auto path = change.Path.empty() ? m_History.Path() : change.Path;
+	m_ReleaseCommitsTitle = std::format(L"Commits to {} in {}", ToWide(path), ToWide(change.Version));
+	m_History.ShowCommits(m_ReleaseCommitsTitle, {}, std::format(L"Going through the commits since {}...", ToWide(change.Previous)));
+	std::vector<std::string> paths{ path };
+	if (!change.PreviousPath.empty() && change.PreviousPath != path)
+		paths.push_back(change.PreviousPath);
+	m_HistoryJob = std::jthread([hWnd = m_hWnd, generation, repository = m_Source->Location(), newer = change.Version,
+		older = change.Previous, paths](std::stop_token stop) {
+		::SetThreadDescription(::GetCurrentThread(), L"Release commits");
+		auto result = new FileCommitsResult(GitFileCommits(repository, newer, older, paths, stop));
+		if (stop.stop_requested() || !::PostMessage(hWnd, WM_FILE_COMMITS_DONE, generation, reinterpret_cast<LPARAM>(result)))
+			delete result;
+		});
+}
+
+LRESULT CMainFrame::OnFileCommitsDone(UINT, WPARAM generation, LPARAM lParam, BOOL&) {
+	std::unique_ptr<FileCommitsResult> result(reinterpret_cast<FileCommitsResult*>(lParam));
+	if (generation != m_HistoryGeneration || !m_History.ShowingCommits())
+		return 0;
+	if (m_HistoryJob.joinable())
+		m_HistoryJob.join();
+	std::wstring status;
+	if (!result->Error.empty())
+		status = ToWide(result->Error);
+	else
+		status = std::format(L"{} commit{} of {} looked at ({:.1f} s; merges aren't counted); Enter shows one", result->Commits.size(),
+			result->Commits.size() == 1 ? L"" : L"s", result->Walked, result->Seconds);
+	m_History.ShowCommits(m_ReleaseCommitsTitle, std::move(result->Commits), std::move(status));
+	return 0;
+}
+
+void CMainFrame::ShowBlameMenu(CSourceView* view, std::string const& commit, std::string const& path, int line, POINT screen) {
+	enum : UINT { Show = 1, Change, Message, CopyId };
+	std::vector<MenuItem> items{ { Show, L"Show &Commit" }, { Change, L"Show Its Change to This &File\tCtrl+Click" },
+		{ Message, L"Commit &Message\tClick" }, {}, { CopyId, L"Copy Commit &Id" } };
+	switch (TrackMenu(items, screen)) {
+		case Show:
+			OpenCommit(commit);
+			break;
+		case Change:
+			ShowCommitChange(view, commit, path);
+			break;
+		case Message:
+			ShowCommit(view, commit, line);
+			break;
+		case CopyId:
+			CopyToClipboard(m_hWnd, ToWide(commit));
+			break;
+	}
+}
+
+void CMainFrame::OpenCommit(std::string const& commit) {
+	if (!m_Source || !HasHistory() || commit.empty())
+		return;
+	for (auto page : m_CommitPages)
+		if (page->Info().Id.starts_with(commit) && ShowListPage(page))
+			return;
+	CWaitCursor wait;
+	auto info = GitCommitInfo(m_Source->Location(), commit);
+	if (!info.Error.empty()) {
+		::MessageBeep(MB_ICONWARNING);
+		SetStatusText(StatusMessage, std::format(L"Show Commit: {}", ToWide(info.Error)).c_str());
+		return;
+	}
+	for (auto page : m_CommitPages)
+		if (page->Info().Id == info.Id && ShowListPage(page))
+			return;
+	auto id = info.Id.substr(0, 12);
+	auto page = new CCommitPage;
+	page->Key = info.Id;
+	page->OnDestroyed = [this](CCommitPage* p) { m_CommitPages.erase(p); m_ListPages.erase(p); };
+	page->OnOpenFile = [this, id](CommitFile const& file) {
+		ToSideIfCtrl();
+		OpenCommitFile(id, file);
+	};
+	page->OnContextMenu = [this, page, id](CommitFile const* file, POINT pt) {
+		enum : UINT { Diff = 1, DiffSide, Open, CopyPath, CopyId };
+		bool selected = file != nullptr;
+		std::vector<MenuItem> items{ { Diff, L"Show &Change\tEnter", selected }, { DiffSide, L"Show Change to the &Side\tCtrl+Enter", selected },
+			{ Open, L"&Open File (the version shown)", selected && file->Type != TreeChange::Kind::Removed }, {},
+			{ CopyPath, L"Copy &Path", selected }, { CopyId, L"Copy Commit &Id" } };
+		switch (TrackMenu(items, pt)) {
+			case DiffSide:
+				m_ForceSide = true;
+				[[fallthrough]];
+			case Diff:
+				ToSideIfCtrl();
+				OpenCommitFile(id, *file);
+				m_ForceSide = false;
+				break;
+			case Open:
+				ToSideIfCtrl();
+				NavigateTo(file->Path, 0, 0, 0);
+				break;
+			case CopyPath:
+				CopyToClipboard(m_hWnd, ToWide(file->Path));
+				break;
+			case CopyId:
+				CopyToClipboard(m_hWnd, ToWide(page->Info().Id));
+				break;
+		}
+	};
+	page->Create(Tabs(), std::move(info), m_UIFont, m_CodeFont);
+	m_CommitPages.insert(page);
+	m_ListPages.insert(page);
+	Tabs().AddPage(page->m_hWnd, page->Title().c_str(), TabImageFor("commit.txt"), page);
+	page->SetFocus();
+}
+
+void CMainFrame::OpenCommitFile(std::string const& commit, CommitFile const& file) {
+	// each side at its path (a renamed file's older one on the left); a removed file's right side is empty
+	OpenDiff(file.Path, commit + "^", commit, file.OldPath);
 }
 
 void CMainFrame::ShowContextMenu(CSourceView* view, POINT screen) {
@@ -2481,6 +2659,7 @@ void CMainFrame::ShowContextMenu(CSourceView* view, POINT screen) {
 			add(ID_GO_TYPE_HIERARCHY, L"T&ype Hierarchy\tCtrl+Alt+T");
 		if ((isType || kind == SymbolKind::Typedef) && code) {
 			add(ID_GO_LAYOUT, L"Struct &Layout");
+			add(ID_GO_COMPARE_LAYOUT, L"Compare Layo&ut...");
 			add(ID_EDIT_COPY_LAYOUT, L"Copy La&yout");
 		}
 		if (kind == SymbolKind::Function && HasHistory() && std::ranges::any_of(view->Definitions(), [&](SymbolDef const& d) {
@@ -2806,6 +2985,7 @@ LRESULT CMainFrame::OnIoctlsTab(WORD, WORD, HWND, BOOL&) {
 		NavigateTo(row.Path, static_cast<int>(row.Line), 0, 0);
 	};
 	page->Decoder = [this](CIoctlsPage::Row& row) { DecodeIoctl(row); };
+	page->Encoding = IoctlEncodingFor(m_PreferredArch);
 	page->OnContextMenu = [this](CIoctlsPage::Row const& row, POINT pt) {
 		enum : UINT { Open = 1, OpenSide, Handlers, Copy };
 		std::vector<MenuItem> items{ { Open, L"&Go to Definition\tEnter" }, { OpenSide, L"Open to the &Side\tCtrl+Enter" }, {},
@@ -2869,41 +3049,266 @@ void CMainFrame::DecodeIoctl(CIoctlsPage::Row& row) {
 			static_cast<uint64_t>(*row.NumberValue), *row.Size);
 }
 
+namespace {
+	// an ioctl command's handlers, found on a thread with its own reader and connection to the index
+	struct HandlersResult {
+		std::vector<std::pair<SearchHit, CResultsView::Class>> Rows;
+		size_t Cases{ 0 }, Tables{ 0 }, Installs{ 0 }, Calls{ 0 };
+	};
+
+	class HandlerFinder {
+	public:
+		HandlerFinder(IContentReader& reader, SymbolDb& db, std::string version, std::stop_token stop)
+			: m_Reader(reader), m_Db(db), m_Version(std::move(version)), m_Stop(stop) {}
+
+		HandlersResult Result;
+
+		// switch cases and comparisons on the name (the functions they're in are the dispatchers), and tables
+		// naming it with a function
+		void Cases(std::string const& name, std::vector<SourceFile> const& files) {
+			SearchOptions options;
+			options.Pattern = "\\bcase\\s+" + name + "\\b|\\b" + name + "\\s*[!=]=|[!=]=\\s*" + name + "\\b";
+			options.Regex = true;
+			options.MatchCase = true;
+			options.CodeOnly = true;
+			TextMatcher matcher;
+			std::string error;
+			if (!matcher.Compile(options, error))
+				return;
+			for (auto const& file : files) {
+				if (m_Stop.stop_requested())
+					return;
+				auto data = Get(file);
+				if (!data)
+					continue;
+				for (auto const& hit : TextSearch::SearchText(matcher, options, file.Path, data->Text)) {
+					auto function = FunctionAt(*data, hit.Line);
+					if (Add(file.Path, *data, hit.Line, hit.Column, hit.Length,
+						function.empty() ? std::wstring(L"case") : ToWide(function) + L"()", 0))
+						Result.Cases++;
+					if (!function.empty() && std::ranges::find(m_Dispatchers, function) == m_Dispatchers.end())
+						m_Dispatchers.push_back(function);
+				}
+				Tables(name, file, *data);
+			}
+		}
+
+		// tables only (DRM_IOCTL_DEF_DRV(NAME, ...) names the command without its DRM_IOCTL_ prefix)
+		void Tables(std::string const& name, std::vector<SourceFile> const& files, std::string_view macro) {
+			for (auto const& file : files) {
+				if (m_Stop.stop_requested())
+					return;
+				if (auto data = Get(file))
+					Tables(name, file, *data, macro);
+			}
+		}
+
+		// where the dispatchers are installed (.unlocked_ioctl = f, ops->ioctl = f); one that isn't, where it's
+		// called from, and where those callers are installed
+		void Entries() {
+			std::set<std::string> done;
+			for (size_t i = 0; i < m_Dispatchers.size() && i < 10 && !m_Stop.stop_requested(); i++) {
+				auto const& function = m_Dispatchers[i];
+				if (!done.insert(function).second || Installed(function))
+					continue;
+				size_t callers = 0;
+				for (auto const& file : CFiles(function)) {
+					if (m_Stop.stop_requested())
+						return;
+					auto data = Get(file);
+					if (!data || data->Text.find(function + "(") == std::string::npos)
+						continue;
+					for (auto const& caller : FindCallersInText(data->Text, file.Path, function, Definitions(*data))) {
+						if (Add(file.Path, *data, caller.SiteLine, caller.SiteColumn, static_cast<uint32_t>(function.size()),
+							std::format(L"{}() called from {}()", ToWide(function), ToWide(caller.Name)), 3))
+							Result.Calls++;
+						if (callers++ < 5 && done.insert(caller.Name).second)
+							Installed(caller.Name);
+					}
+				}
+			}
+		}
+
+	private:
+		struct FileData {
+			std::string Text;
+			std::vector<std::string_view> Lines;
+			std::optional<std::vector<SymbolDef>> Definitions;
+		};
+
+		FileData* Get(SourceFile const& file) {
+			auto it = m_Files.find(file.Path);
+			if (it != m_Files.end())
+				return it->second.get();
+			std::unique_ptr<FileData> data;
+			if (auto text = m_Reader.Read(file)) {
+				data = std::make_unique<FileData>();
+				data->Text = std::move(*text);
+				std::string_view all = data->Text;
+				for (size_t start = 0; start <= all.size();) {
+					auto end = all.find('\n', start);
+					if (end == std::string_view::npos)
+						end = all.size();
+					data->Lines.push_back(all.substr(start, end - start));
+					start = end + 1;
+				}
+			}
+			return m_Files.emplace(file.Path, std::move(data)).first->second.get();
+		}
+
+		std::vector<SymbolDef> const& Definitions(FileData& data) {
+			if (!data.Definitions)
+				data.Definitions = m_Parser.Parse(data.Text);
+			return *data.Definitions;
+		}
+
+		std::string FunctionAt(FileData& data, uint32_t line) {
+			for (auto const& d : Definitions(data))
+				if (d.Kind == SymbolKind::Function && d.Line <= line && line <= d.EndLine)
+					return d.Name;
+			return {};
+		}
+
+		bool IsFunction(std::string const& name) {
+			auto [it, added] = m_Functions.try_emplace(name, false);
+			if (added)
+				for (auto const& d : m_Db.FindDefinitions(m_Version, name))
+					if (d.Kind == SymbolKind::Function)
+						it->second = true;
+			return it->second;
+		}
+
+		std::vector<SourceFile> CFiles(std::string const& name) {
+			std::vector<SourceFile> files;
+			for (auto& file : m_Db.FindReferenceFiles(m_Version, name))
+				if (LanguageFromPath(file.Path) == SourceLanguage::C && !file.Path.starts_with("tools/"))
+					files.push_back(std::move(file));
+			return files;
+		}
+
+		bool Add(std::string const& path, FileData const& data, uint32_t line, uint32_t column, uint32_t length, std::wstring kind, int rank) {
+			if (line >= data.Lines.size() || !m_Seen.insert(path + ":" + std::to_string(line)).second)
+				return false;
+			SearchHit hit;
+			hit.Path = path;
+			hit.Line = line;
+			hit.Column = column;
+			hit.Length = length;
+			hit.Text = std::string(data.Lines[line].substr(0, 512));
+			while (!hit.Text.empty() && hit.Text.back() == '\r')
+				hit.Text.pop_back();
+			Result.Rows.push_back({ std::move(hit), CResultsView::Class{ std::move(kind), rank } });
+			return true;
+		}
+
+		void Tables(std::string const& name, SourceFile const& file, FileData& data, std::string_view macro = {}) {
+			for (auto const& entry : FindIoctlTableEntries(data.Text, name, macro))
+				if (IsFunction(entry.Handler) && Add(file.Path, data, entry.Line, entry.Column, static_cast<uint32_t>(name.size()),
+					std::format(L"table: {}()", ToWide(entry.Handler)), 1))
+					Result.Tables++;
+		}
+
+		bool Installed(std::string const& function) {
+			bool found = false;
+			for (auto const& file : CFiles(function)) {
+				if (m_Stop.stop_requested())
+					break;
+				auto data = Get(file);
+				// "= function" in the text first, cheaply
+				if (!data || FindFunctionStoresInText(data->Text, file.Path, function, {}).empty())
+					continue;
+				for (auto const& use : FindFunctionStoresInText(data->Text, file.Path, function, Definitions(*data))) {
+					std::wstring where = use.Kind == MemberUseKind::Initializer ?
+						L"." + ToWide(use.Member) + (use.Struct.empty() ? std::wstring() : L" in struct " + ToWide(use.Struct)) :
+						ToWide(use.Object.empty() ? use.Member : use.Object);
+					if (Add(file.Path, *data, use.Line, use.Column, static_cast<uint32_t>(use.Member.size()),
+						std::format(L"{}() installed as {}", ToWide(function), where), 2))
+						Result.Installs++;
+					found = true;
+				}
+			}
+			return found;
+		}
+
+		IContentReader& m_Reader;
+		SymbolDb& m_Db;
+		std::string m_Version;
+		std::stop_token m_Stop;
+		CParser m_Parser;
+		std::unordered_map<std::string, std::unique_ptr<FileData>> m_Files;
+		std::unordered_map<std::string, bool> m_Functions;
+		std::set<std::string> m_Seen;
+		std::vector<std::string> m_Dispatchers;
+	};
+}
+
 void CMainFrame::FindIoctlHandlers(std::string const& name) {
 	if (!m_Source || !m_Db.IsOpen() || !m_Db.IsVersionIndexed(m_Source->Version())) {
 		::MessageBeep(MB_ICONWARNING);
 		SetStatusText(StatusMessage, L"Find Handlers: the version isn't indexed yet");
 		return;
 	}
-	// the C files using the name (not the user-space headers): its switch cases, each with its function
-	std::vector<SourceFile> files;
-	for (auto const& file : m_Db.FindReferenceFiles(m_Source->Version(), name))
-		if (LanguageFromPath(file.Path) == SourceLanguage::C && file.Path.find("/uapi/") == std::string::npos)
-			files.push_back(file);
-	SearchOptions options;
-	// case NAME, NAME == / != x, x == / != NAME
-	options.Pattern = "\\bcase\\s+" + name + "\\b|\\b" + name + "\\s*[!=]=|[!=]=\\s*" + name + "\\b";
-	options.Regex = true;
-	options.MatchCase = true;
-	options.CodeOnly = true;
+	// the C files using the name (not the user-space headers), and DRM's tables' short name's
+	auto const& version = m_Source->Version();
+	auto cFiles = [&](std::string const& word) {
+		std::vector<SourceFile> files;
+		// not user space's (tools/)
+		for (auto const& file : m_Db.FindReferenceFiles(version, word))
+			if (LanguageFromPath(file.Path) == SourceLanguage::C && file.Path.find("/uapi/") == std::string::npos &&
+				!file.Path.starts_with("tools/"))
+				files.push_back(file);
+		return files;
+	};
+	auto files = cFiles(name);
+	std::string shortName;
+	std::vector<SourceFile> shortFiles;
+	if (name.starts_with("DRM_IOCTL_") && name.size() > 10) {
+		shortName = name.substr(10);
+		shortFiles = cFiles(shortName);
+	}
+	StopSearch();
+	auto generation = ++m_SearchGeneration;
+	ShowResults(true);
+	m_BottomPane.ShowPage(0);
 	m_TreeDiff.reset();
-	auto version = m_Source->Version();
-	auto functions = std::make_shared<std::unordered_map<std::string, std::vector<DefinitionLocation>>>();
-	StartSearch(std::format(L"Handlers of {} (cases and comparisons)", ToWide(name)), std::move(files), options,
-		[this, version, functions](SearchHit const& hit) {
-			auto it = functions->find(hit.Path);
-			if (it == functions->end()) {
-				std::vector<DefinitionLocation> found;
-				for (auto& d : m_Db.FileDefinitions(version, hit.Path))
-					if (d.Kind == SymbolKind::Function)
-						found.push_back(std::move(d));
-				it = functions->emplace(hit.Path, std::move(found)).first;
-			}
-			for (auto const& d : it->second)
-				if (d.Line <= hit.Line && hit.Line <= d.EndLine)
-					return CResultsView::Class{ ToWide(d.Name) + L"()", INT_MAX };
-			return CResultsView::Class{};
+	// the Kind column says what each row is: the function a case is in, a table's handler, where one's installed
+	m_Results.Begin(std::format(L"Handlers of {}", ToWide(name)), [](SearchHit const&) { return CResultsView::Class{}; }, {}, 330);
+	m_Results.SetStatus(L"Looking for the cases and tables, then where their functions are installed...");
+	m_Searching = true;
+	SetStatusText(StatusMessage, L"Finding handlers...");
+	m_SearchThread = std::jthread([hWnd = m_hWnd, generation, name, shortName, files = std::move(files), shortFiles = std::move(shortFiles),
+		version, dbPath = m_DbPath, reader = m_Source->CreateReader()](std::stop_token stop) {
+		::SetThreadDescription(::GetCurrentThread(), L"Ioctl handlers");
+		SymbolDb db;
+		auto result = std::make_unique<HandlersResult>();
+		if (db.Open(dbPath)) {
+			HandlerFinder finder(*reader, db, version, stop);
+			finder.Cases(name, files);
+			if (!shortName.empty())
+				finder.Tables(shortName, shortFiles, "DRM_IOCTL_DEF_DRV");
+			finder.Entries();
+			*result = std::move(finder.Result);
+		}
+		if (!stop.stop_requested() && ::PostMessage(hWnd, WM_HANDLERS_DONE, generation, reinterpret_cast<LPARAM>(result.get())))
+			result.release();
 		});
+}
+
+LRESULT CMainFrame::OnHandlersDone(UINT, WPARAM generation, LPARAM lParam, BOOL&) {
+	std::unique_ptr<HandlersResult> result(reinterpret_cast<HandlersResult*>(lParam));
+	if (generation != m_SearchGeneration || !m_Searching)
+		return 0;
+	if (m_SearchThread.joinable())
+		m_SearchThread.join();
+	m_Searching = false;
+	auto status = std::format(L"{} case{} and comparisons, {} table entr{}, {} place{} the functions are installed, {} call{}",
+		result->Cases, result->Cases == 1 ? L"" : L"s", result->Tables, result->Tables == 1 ? L"y" : L"ies",
+		result->Installs, result->Installs == 1 ? L"" : L"s", result->Calls, result->Calls == 1 ? L"" : L"s");
+	m_Results.Add(std::move(result->Rows));
+	m_Results.Finish();
+	m_Results.SetStatus(status);
+	SetStatusText(StatusMessage, status.c_str());
+	return 0;
 }
 
 LRESULT CMainFrame::OnCopyLayout(WORD, WORD, HWND, BOOL&) {
@@ -2948,6 +3353,210 @@ LRESULT CMainFrame::OnShowLayout(WORD, WORD, HWND, BOOL&) {
 	m_LayoutPages.insert(page);
 	m_ListPages.insert(page);
 	Tabs().AddPage(page->m_hWnd, title.c_str(), TabImageFor(found->second.Path), page);
+	page->SetFocus();
+	return 0;
+}
+
+std::unique_ptr<MemberResolver> CMainFrame::MakeResolver(std::string const& version, std::string const& arch,
+	std::shared_ptr<KernelConfig const> config) {
+	// the open version's files through the cache, another's from git
+	bool current = version == m_Source->Version();
+	auto resolver = std::make_unique<MemberResolver>(m_Db, version,
+		[this, version, current](std::string const& path) -> std::optional<std::string> {
+			if (current) {
+				if (auto text = FileText(path))
+					return *text;
+				return std::nullopt;
+			}
+			return m_Source->ReadFileAt(version, path);
+		}, arch);
+	resolver->Model = LayoutModelFor(arch, config.get());
+	if (config) {
+		resolver->ConfigValue = [config](std::string const& name) -> std::optional<std::string> {
+			auto it = config->Values.find(name);
+			return it == config->Values.end() ? std::string() : it->second;
+		};
+		resolver->InactiveLines = [config](std::string const&, std::string_view text) {
+			std::vector<std::pair<uint32_t, uint32_t>> ranges;
+			for (auto const& r : FindInactiveLines(text, *config))
+				ranges.emplace_back(r.First, r.Last);
+			return ranges;
+		};
+	}
+	return resolver;
+}
+
+namespace {
+	std::wstring LayoutSizeText(StructLayout const& layout) {
+		if (!layout.Complete)
+			return std::format(L"stops at {}", ToWide(layout.Unknown));
+		auto text = std::format(L"{} bytes", layout.Size);
+		if (layout.Holes)
+			text += std::format(L", {} hole{} ({} bytes)", layout.Holes, layout.Holes == 1 ? L"" : L"s", layout.HoleBytes);
+		return text;
+	}
+}
+
+LRESULT CMainFrame::OnCompareLayout(WORD, WORD, HWND, BOOL&) {
+	auto found = LayoutAtCaret("Compare Layout");
+	if (!found)
+		return 0;
+	auto name = found->first;
+	auto right = std::move(found->second);
+	auto const current = m_Source->Version();
+
+	// what with: the indexed versions (the one before this first), the architectures, the .config
+	CCompareLayoutDlg dlg;
+	dlg.What = std::format(L"Compare the layout of {} as it's shown now ({}; {}) with:", ToWide(name), ToWide(current),
+		ToWide(LayoutAssumption()));
+	auto versions = m_Source->Versions();
+	auto here = std::ranges::find(versions, current);
+	std::wstring older;
+	for (auto it = versions.begin(); it != versions.end(); ++it) {
+		if (*it != current && !m_Db.IsVersionIndexed(*it))
+			continue;
+		dlg.Versions.push_back(ToWide(*it));
+		if (older.empty() && here != versions.end() && it > here)
+			older = ToWide(*it);
+	}
+	if (dlg.Versions.empty())
+		dlg.Versions.push_back(ToWide(current));
+	dlg.Version = older.empty() ? ToWide(current) : older;
+	for (int i = 0; i < m_ToolPanel.Arch.GetCount(); i++) {
+		CString arch;
+		m_ToolPanel.Arch.GetLBText(i, arch);
+		dlg.Architectures.push_back(arch.GetString());
+	}
+	dlg.Architecture = ToWide(m_PreferredArch);
+	dlg.LoadedConfig = m_Config ? m_ConfigPath : std::wstring();
+	dlg.ConfigChoice = m_Config ? CCompareLayoutDlg::Config::Loaded : CCompareLayoutDlg::Config::None;
+	if (dlg.DoModal(m_hWnd) != IDOK)
+		return 0;
+
+	auto version = ToUtf8(dlg.Version);
+	auto arch = ToUtf8(dlg.Architecture);
+	std::shared_ptr<KernelConfig const> config;
+	auto fileName = [](std::wstring const& path) { return std::filesystem::path(path).filename().wstring(); };
+	std::wstring configName = L"no .config";
+	switch (dlg.ConfigChoice) {
+		case CCompareLayoutDlg::Config::Loaded:
+			if (m_Config) {
+				config = std::make_shared<KernelConfig>(*m_Config);
+				configName = fileName(m_ConfigPath);
+			}
+			break;
+		case CCompareLayoutDlg::Config::File: {
+			auto loaded = KernelConfig::Load(std::filesystem::path(dlg.ConfigFile));
+			if (!loaded) {
+				AtlMessageBox(m_hWnd, std::format(L"Cannot read {}", dlg.ConfigFile).c_str(), IDR_MAINFRAME, MB_ICONWARNING);
+				return 0;
+			}
+			config = std::make_shared<KernelConfig>(std::move(*loaded));
+			configName = fileName(dlg.ConfigFile);
+			break;
+		}
+		default:
+			break;
+	}
+	bool sameConfig = dlg.ConfigChoice == CCompareLayoutDlg::Config::Loaded ? m_Config.has_value() :
+		dlg.ConfigChoice == CCompareLayoutDlg::Config::None && !m_Config;
+	if (version == current && arch == m_PreferredArch && sameConfig) {
+		::MessageBeep(MB_ICONWARNING);
+		SetStatusText(StatusMessage, L"Compare Layout: that's how it's shown now; pick another version, architecture or .config");
+		return 0;
+	}
+
+	CWaitCursor wait;
+	auto resolver = MakeResolver(version, arch, config);
+	auto left = resolver->TypeLayout({ name, true });
+	if (!left)
+		left = resolver->TypeLayout({ name, false });
+	if (!left) {
+		::MessageBeep(MB_ICONWARNING);
+		SetStatusText(StatusMessage, std::format(L"Compare Layout: {} isn't known in {} ({})", ToWide(name), ToWide(version),
+			ToWide(resolver->Model.Name)).c_str());
+		return 0;
+	}
+
+	// each side named by what differs
+	std::vector<std::wstring> leftParts, rightParts;
+	if (version != current) {
+		leftParts.push_back(ToWide(version));
+		rightParts.push_back(ToWide(current));
+	}
+	auto leftModel = resolver->Model.Name, rightModel = LayoutModel().Name;
+	if (leftModel != rightModel || arch != m_PreferredArch) {
+		leftParts.push_back(ToWide(leftModel));
+		rightParts.push_back(ToWide(rightModel));
+	}
+	if (!sameConfig) {
+		leftParts.push_back(configName);
+		rightParts.push_back(m_Config ? fileName(m_ConfigPath) : std::wstring(L"no .config"));
+	}
+	auto join = [](std::vector<std::wstring> const& parts) {
+		std::wstring text;
+		for (auto const& part : parts)
+			text += (text.empty() ? L"" : L", ") + part;
+		return text;
+	};
+	auto leftName = join(leftParts), rightName = join(rightParts);
+	auto diff = CompareLayouts(*left, right);
+	auto summary = std::format(L"{}: {}  \x2192  {}: {};  {} added, {} removed, {} moved, {} resized, {} retyped", leftName,
+		LayoutSizeText(*left), rightName, LayoutSizeText(right), diff.Added, diff.Removed, diff.Moved, diff.Resized, diff.Retyped);
+
+	auto key = std::format("{}|{}|{}|{}|{}|{}|{}", name, version, leftModel, ToUtf8(configName), current, rightModel,
+		m_Config ? ToUtf8(m_ConfigPath) : std::string());
+	for (auto page : m_LayoutComparePages)
+		if (page->Key == key && ShowListPage(page))
+			return 0;
+	auto leftPath = left->Path, rightPath = right.Path;
+	auto page = new CLayoutComparePage;
+	page->Key = key;
+	page->OnDestroyed = [this](CLayoutComparePage* p) { m_LayoutComparePages.erase(p); m_ListPages.erase(p); };
+	page->OnOpen = [this, rightPath](LayoutField const*, LayoutField const* r) {
+		if (!r || rightPath.empty()) {
+			::MessageBeep(MB_ICONWARNING);
+			return;
+		}
+		ToSideIfCtrl();
+		NavigateTo(rightPath, static_cast<int>(r->Line), 0, 0);
+	};
+	page->OnContextMenu = [this, page, version, current, leftPath, rightPath](LayoutField const*, LayoutField const* r, POINT pt) {
+		enum : UINT { Open = 1, OpenSide, CompareFile, ChangesOnly, Copy };
+		std::vector<MenuItem> items{ { Open, L"&Go to Declaration\tEnter", r != nullptr }, { OpenSide, L"Open to the &Side\tCtrl+Enter", r != nullptr } };
+		if (version != current && HasHistory() && !leftPath.empty() && !rightPath.empty())
+			items.push_back({ CompareFile, L"Compare the &File" });
+		items.push_back({});
+		items.push_back({ ChangesOnly, L"Show &Changes Only", true, page->ChangesOnly() });
+		items.push_back({ Copy, L"Copy &All" });
+		switch (TrackMenu(items, pt)) {
+			case OpenSide:
+				m_ForceSide = true;
+				[[fallthrough]];
+			case Open:
+				ToSideIfCtrl();
+				NavigateTo(rightPath, static_cast<int>(r->Line), 0, 0);
+				m_ForceSide = false;
+				break;
+			case CompareFile:
+				ToSideIfCtrl();
+				OpenDiff(rightPath, version, current, leftPath != rightPath ? leftPath : std::string());
+				break;
+			case ChangesOnly:
+				page->SetChangesOnly(!page->ChangesOnly());
+				break;
+			case Copy:
+				CopyToClipboard(m_hWnd, page->Text());
+				break;
+		}
+	};
+	auto title = std::format(L"{} (layouts)", ToWide(name));
+	page->Create(Tabs(), title, std::move(summary), std::move(*left), std::move(right), leftName, rightName, m_UIFont);
+	m_LayoutComparePages.insert(page);
+	m_ListPages.insert(page);
+	Tabs().AddPage(page->m_hWnd, title.c_str(), TabImageFor(rightPath.empty() ? std::string("layout.h") : rightPath), page);
+	SetStatusText(StatusMessage, std::format(L"{}: {} added, {} removed, {} moved, {} resized", ToWide(name), diff.Added, diff.Removed,
+		diff.Moved, diff.Resized).c_str());
 	page->SetFocus();
 	return 0;
 }
@@ -3197,7 +3806,7 @@ LRESULT CMainFrame::OnBlameDone(UINT, WPARAM, LPARAM lParam, BOOL&) {
 		marks.push_back({ hunk.FirstLine, hunk.Lines, std::move(label), hunk.Commit, hunk.Path });
 	}
 	view->SetBlame(std::move(marks));
-	SetStatusText(StatusMessage, std::format(L"Blame: {} commits, {:.1f} s; click the margin for a commit's message",
+	SetStatusText(StatusMessage, std::format(L"Blame: {} commits, {:.1f} s; click the margin for a commit's message, right-click for its files",
 		commits.size(), job->Result.Seconds).c_str());
 	return 0;
 }
@@ -3218,6 +3827,7 @@ void CMainFrame::ShowCommit(CSourceView* view, std::string const& commit, int li
 		}
 		if (lines >= 25)
 			shown += "...";
+		shown += "\n\n(right-click: the commit's files in a tab)";
 		view->ShowTipAtLine(line, shown);
 	}
 }

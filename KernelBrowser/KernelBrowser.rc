@@ -70,6 +70,7 @@ BEGIN
         MENUITEM "Call &Hierarchy\tShift+Alt+H", ID_GO_CALL_HIERARCHY
         MENUITEM "T&ype Hierarchy\tCtrl+Alt+T",   ID_GO_TYPE_HIERARCHY
         MENUITEM "Struct &Layout",              ID_GO_LAYOUT
+        MENUITEM "Compare Layo&ut...",          ID_GO_COMPARE_LAYOUT
         MENUITEM "System &Calls",               ID_GO_SYSCALLS
         MENUITEM "System Calls in a &Tab",      ID_GO_SYSCALLS_TAB
         MENUITEM SEPARATOR
@@ -270,6 +271,25 @@ BEGIN
     LTEXT           "",IDC_INDEX_TOTAL,8,198,330,10
     PUSHBUTTON      "&Delete",IDC_INDEX_DELETE,346,196,50,14
     DEFPUSHBUTTON   "Close",IDCANCEL,402,196,50,14
+END
+
+IDD_COMPARE_LAYOUT DIALOGEX 0, 0, 320, 136
+STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Compare Layout"
+FONT 9, "Segoe UI", 400, 0, 0x0
+BEGIN
+    LTEXT           "",IDC_COMPARE_WHAT,8,6,304,18
+    LTEXT           "&Version:",IDC_STATIC,8,32,56,8
+    COMBOBOX        IDC_COMPARE_VERSION,68,30,244,120,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "&Architecture:",IDC_STATIC,8,50,56,8
+    COMBOBOX        IDC_COMPARE_ARCH,68,48,244,160,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "&.config:",IDC_STATIC,8,68,56,8
+    COMBOBOX        IDC_COMPARE_CONFIG,68,66,244,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    EDITTEXT        IDC_COMPARE_FILE,68,84,216,12,ES_AUTOHSCROLL
+    PUSHBUTTON      "...",IDC_COMPARE_BROWSE,288,83,24,14
+    LTEXT           "Only indexed versions are listed: another version's layout needs its index.",IDC_STATIC,8,102,304,10
+    DEFPUSHBUTTON   "Compare",IDOK,206,116,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,262,116,50,14
 END
 
 /////////////////////////////////////////////////////////////////////////////
