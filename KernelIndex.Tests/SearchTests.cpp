@@ -327,3 +327,18 @@ TEST(Syscalls, Parameters) {
 	EXPECT_EQ(SyscallParameters("asmlinkage long sys_ni_syscall(void)"), std::optional<std::string>("void"));
 	EXPECT_FALSE(SyscallParameters("SYSCALL_DEFINE2(broken, int").has_value());
 }
+
+TEST(Syscalls, IoctlEncoding) {
+	// KVM_GET_REGS = _IOR(KVMIO, 0x81, struct kvm_regs): 0x8090ae81 with the 144-byte struct (x86)
+	auto generic = IoctlEncodingFor("x86");
+	EXPECT_EQ(EncodeIoctl(generic, "read", 0xae, 0x81, 144), 0x8090ae81u);
+	// FIONBIO-like _IOW('f', 126, int) = 0x4004667e
+	EXPECT_EQ(EncodeIoctl(generic, "write", 'f', 126, 4), 0x4004667eu);
+	EXPECT_EQ(EncodeIoctl(generic, "none", 0xae, 0x01, 0), 0xae01u);
+	EXPECT_EQ(EncodeIoctl(generic, "read/write", 'T', 1, 8), 0xc0085401u);
+	// powerpc: 3 direction bits from bit 29, read 2: _IOR('t', 18, int) = 0x40047412
+	EXPECT_EQ(EncodeIoctl(IoctlEncodingFor("powerpc"), "read", 't', 18, 4), 0x40047412u);
+	// a character constant in an expression
+	EXPECT_EQ(EvaluateConstant("'f'", [](std::string const&) { return std::optional<int64_t>(); }), std::optional<int64_t>(0x66));
+	EXPECT_EQ(EvaluateConstant("'\\x12' + 1", [](std::string const&) { return std::optional<int64_t>(); }), std::optional<int64_t>(0x13));
+}

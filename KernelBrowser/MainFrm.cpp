@@ -157,6 +157,7 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_GO_SYSCALLS_TAB, m_Source != nullptr);
 	UIEnable(ID_GO_LAYOUT, view != nullptr);
 	UIEnable(ID_SEARCH_IOCTLS, m_Source != nullptr);
+	UIEnable(ID_SEARCH_IOCTLS_TAB, m_Source != nullptr);
 	UISetCheck(ID_WINDOW_SPLIT_EDITOR, SideVisible());
 	UIEnable(ID_WINDOW_OTHER_GROUP, SideVisible());
 	UIEnable(ID_WINDOW_MOVE_TO_GROUP, view != nullptr);
@@ -1260,6 +1261,8 @@ void CMainFrame::ApplyUIFont() {
 	for (auto page : m_SyscallPages)
 		page->SetFont(font);
 	for (auto page : m_LayoutPages)
+		page->SetFont(font);
+	for (auto page : m_IoctlPages)
 		page->SetFont(font);
 	m_BottomPane.SetFont(font);
 	m_Tabs.SetFont(font);
@@ -2683,13 +2686,20 @@ LRESULT CMainFrame::OnSyscallsTab(WORD, WORD, HWND, BOOL&) {
 	return 0;
 }
 
+bool CMainFrame::IsUapiHeader(std::string const& path) const {
+	// the user-space headers: include/uapi and the architecture's own (another architecture's are its business)
+	if (!path.ends_with(".h") || path.find("/uapi/") == std::string::npos || path.starts_with("tools/"))
+		return false;
+	return !path.starts_with("arch/") || path.starts_with("arch/" + m_PreferredArch + "/");
+}
+
 LRESULT CMainFrame::OnIoctls(WORD, WORD, HWND, BOOL&) {
 	// every _IO/_IOR/_IOW/_IOWR command defined in the user-space headers (include/uapi, arch/*/include/uapi)
 	if (!m_Source)
 		return 0;
 	std::vector<SourceFile> files;
 	for (auto const& file : AllFiles())
-		if (file.Path.ends_with(".h") && file.Path.find("/uapi/") != std::string::npos && !file.Path.starts_with("tools/"))
+		if (IsUapiHeader(file.Path))
 			files.push_back(file);
 	SearchOptions options;
 	options.Pattern = IoctlDefinePattern;
@@ -2733,6 +2743,167 @@ std::optional<std::pair<std::string, StructLayout>> CMainFrame::LayoutAtCaret(ch
 		return std::nullopt;
 	}
 	return std::pair{ name, std::move(*layout) };
+}
+
+LRESULT CMainFrame::OnIoctlsTab(WORD, WORD, HWND, BOOL&) {
+	if (!m_Source)
+		return 0;
+	// one tab for a version and architecture (the commands' values depend on it): an open one is shown
+	auto key = m_Source->Version() + "|" + m_PreferredArch;
+	for (auto page : m_IoctlPages)
+		if (page->Key == key && ShowListPage(page))
+			return 0;
+	// the user-space headers' #define NAME _IO...(...) lines
+	CWaitCursor wait;
+	std::vector<CIoctlsPage::Row> rows;
+	for (auto const& file : AllFiles()) {
+		if (!IsUapiHeader(file.Path))
+			continue;
+		auto text = m_Source->ReadFile(file.Path);
+		if (!text || text->find("_IO") == std::string::npos)
+			continue;
+		std::string_view all = *text;
+		uint32_t line = 0;
+		for (size_t start = 0; start < all.size(); line++) {
+			auto end = all.find('\n', start);
+			if (end == std::string_view::npos)
+				end = all.size();
+			auto l = all.substr(start, end - start);
+			start = end + 1;
+			if (l.find("_IO") == std::string_view::npos || l.find("define") == std::string_view::npos)
+				continue;
+			auto define = ParseIoctlDefine(l);
+			if (!define)
+				continue;
+			CIoctlsPage::Row row;
+			row.NameUtf8 = define->Name;
+			row.Name = ToWide(define->Name);
+			row.DirectionText = define->Direction;
+			row.Direction = ToWide(define->Direction);
+			row.TypeText = define->Type;
+			row.Type = ToWide(define->Type);
+			row.NumberText = define->Number;
+			row.Number = ToWide(define->Number);
+			row.ArgumentText = define->Argument;
+			row.Argument = ToWide(define->Argument);
+			row.Path = file.Path;
+			row.Line = line;
+			row.Location = std::format(L"{}:{}", ToWide(file.Path), line + 1);
+			rows.push_back(std::move(row));
+		}
+	}
+	if (rows.empty()) {
+		::MessageBeep(MB_ICONWARNING);
+		SetStatusText(StatusMessage, L"Ioctl Commands: none in the user-space headers");
+		return 0;
+	}
+	auto count = rows.size();
+	auto page = new CIoctlsPage;
+	page->Key = key;
+	page->OnDestroyed = [this](CIoctlsPage* p) { m_IoctlPages.erase(p); m_ListPages.erase(p); };
+	page->OnOpen = [this](CIoctlsPage::Row const& row) {
+		ToSideIfCtrl();
+		NavigateTo(row.Path, static_cast<int>(row.Line), 0, 0);
+	};
+	page->Decoder = [this](CIoctlsPage::Row& row) { DecodeIoctl(row); };
+	page->OnContextMenu = [this](CIoctlsPage::Row const& row, POINT pt) {
+		enum : UINT { Open = 1, OpenSide, Handlers, Copy };
+		std::vector<MenuItem> items{ { Open, L"&Go to Definition\tEnter" }, { OpenSide, L"Open to the &Side\tCtrl+Enter" }, {},
+			{ Handlers, L"Find &Handlers" }, {}, { Copy, L"&Copy" } };
+		switch (TrackMenu(items, pt)) {
+			case OpenSide:
+				m_ForceSide = true;
+				[[fallthrough]];
+			case Open:
+				ToSideIfCtrl();
+				NavigateTo(row.Path, static_cast<int>(row.Line), 0, 0);
+				break;
+			case Handlers:
+				FindIoctlHandlers(row.NameUtf8);
+				break;
+			case Copy:
+				CopyToClipboard(m_hWnd, std::format(L"{}\t{}\t{}\t{}\t{}", row.Name, row.Direction, row.Argument,
+					CIoctlsPage::Hex(row.Command), row.Location));
+				break;
+		}
+	};
+	auto title = std::format(L"Ioctl commands ({})", ToWide(m_PreferredArch));
+	page->Create(Tabs(), title, std::move(rows), m_UIFont);
+	m_IoctlPages.insert(page);
+	m_ListPages.insert(page);
+	Tabs().AddPage(page->m_hWnd, title.c_str(), TabImageFor("ioctl.h"), page);
+	SetStatusText(StatusMessage, std::format(L"{} ioctl commands in the user-space headers", count).c_str());
+	page->SetFocus();
+	return 0;
+}
+
+void CMainFrame::DecodeIoctl(CIoctlsPage::Row& row) {
+	auto resolver = Resolver();
+	if (!resolver)
+		return;
+	auto context = resolver->Constants();
+	row.TypeValue = EvaluateConstant(row.TypeText, context);
+	row.NumberValue = EvaluateConstant(row.NumberText, context);
+	if (row.TypeValue && row.TypeText.find("0x") != 0)
+		row.Type = std::format(L"{} (0x{:02x})", ToWide(row.TypeText), *row.TypeValue);
+	if (row.NumberValue && row.NumberText != std::to_string(*row.NumberValue))
+		row.Number = std::format(L"{} ({})", ToWide(row.NumberText), *row.NumberValue);
+	// the argument's size: a type, or an array of one (char[16])
+	if (row.ArgumentText.empty())
+		row.Size = 0;
+	else {
+		std::string type = row.ArgumentText;
+		uint64_t count = 1;
+		if (auto open = type.find('['); open != std::string::npos && type.back() == ']') {
+			auto n = EvaluateConstant(type.substr(open + 1, type.size() - open - 2), context);
+			count = n ? static_cast<uint64_t>(*n) : 0;
+			type = type.substr(0, open);
+			while (!type.empty() && type.back() == ' ')
+				type.pop_back();
+		}
+		if (auto size = context.SizeOf(type); size && count)
+			row.Size = *size * count;
+	}
+	if (row.TypeValue && row.NumberValue && row.Size)
+		row.Command = EncodeIoctl(IoctlEncodingFor(m_PreferredArch), row.DirectionText, static_cast<uint64_t>(*row.TypeValue),
+			static_cast<uint64_t>(*row.NumberValue), *row.Size);
+}
+
+void CMainFrame::FindIoctlHandlers(std::string const& name) {
+	if (!m_Source || !m_Db.IsOpen() || !m_Db.IsVersionIndexed(m_Source->Version())) {
+		::MessageBeep(MB_ICONWARNING);
+		SetStatusText(StatusMessage, L"Find Handlers: the version isn't indexed yet");
+		return;
+	}
+	// the C files using the name (not the user-space headers): its switch cases, each with its function
+	std::vector<SourceFile> files;
+	for (auto const& file : m_Db.FindReferenceFiles(m_Source->Version(), name))
+		if (LanguageFromPath(file.Path) == SourceLanguage::C && file.Path.find("/uapi/") == std::string::npos)
+			files.push_back(file);
+	SearchOptions options;
+	// case NAME, NAME == / != x, x == / != NAME
+	options.Pattern = "\\bcase\\s+" + name + "\\b|\\b" + name + "\\s*[!=]=|[!=]=\\s*" + name + "\\b";
+	options.Regex = true;
+	options.MatchCase = true;
+	options.CodeOnly = true;
+	m_TreeDiff.reset();
+	auto version = m_Source->Version();
+	auto functions = std::make_shared<std::unordered_map<std::string, std::vector<DefinitionLocation>>>();
+	StartSearch(std::format(L"Handlers of {} (cases and comparisons)", ToWide(name)), std::move(files), options,
+		[this, version, functions](SearchHit const& hit) {
+			auto it = functions->find(hit.Path);
+			if (it == functions->end()) {
+				std::vector<DefinitionLocation> found;
+				for (auto& d : m_Db.FileDefinitions(version, hit.Path))
+					if (d.Kind == SymbolKind::Function)
+						found.push_back(std::move(d));
+				it = functions->emplace(hit.Path, std::move(found)).first;
+			}
+			for (auto const& d : it->second)
+				if (d.Line <= hit.Line && hit.Line <= d.EndLine)
+					return CResultsView::Class{ ToWide(d.Name) + L"()", INT_MAX };
+			return CResultsView::Class{};
+		});
 }
 
 LRESULT CMainFrame::OnCopyLayout(WORD, WORD, HWND, BOOL&) {

@@ -300,7 +300,7 @@ CParser::~CParser() {
 namespace {
 	// a #define whose body pastes a struct's or typedef's name (typedef struct seqcount_##lockname { ... }
 	// seqcount_##lockname##_t;): its text, by its name
-	void CollectGenerator(std::string_view directive, std::unordered_map<std::string, std::string>& generators) {
+	void CollectGenerator(std::string_view directive, std::unordered_map<std::string, std::string>& generators, bool all = false) {
 		auto rest = directive.substr(1);
 		auto skip = [&] {
 			while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t'))
@@ -317,9 +317,31 @@ namespace {
 		if (end == 0 || end >= rest.size() || rest[end] != '(')
 			return;
 		auto body = rest.substr(end);
-		if (body.find("##") == std::string_view::npos || (body.find("struct") == std::string_view::npos && body.find("union") == std::string_view::npos))
+		if (!all && (body.find("##") == std::string_view::npos || (body.find("struct") == std::string_view::npos &&
+			body.find("union") == std::string_view::npos && body.find("typedef") == std::string_view::npos)))
 			return;
 		generators[std::string(rest.substr(0, end))] = std::string(directive);
+	}
+
+	// the names a macro's body calls (identifiers followed by '(')
+	std::vector<std::string> CalledNames(std::string_view directive) {
+		std::vector<std::string> names;
+		auto body = directive.find(')');
+		for (size_t i = body == std::string_view::npos ? directive.size() : body; i < directive.size();) {
+			if (!IsIdentStart(directive[i]) || IsIdentChar(directive[i - 1])) {
+				i++;
+				continue;
+			}
+			auto start = i;
+			while (i < directive.size() && IsIdentChar(directive[i]))
+				i++;
+			auto open = i;
+			while (open < directive.size() && (directive[open] == ' ' || directive[open] == '\t'))
+				open++;
+			if (open < directive.size() && directive[open] == '(')
+				names.emplace_back(directive.substr(start, i - start));
+		}
+		return names;
 	}
 
 	// the struct, union and typedef names an expansion defines: struct NAME {, } NAME; after a typedef
@@ -348,21 +370,115 @@ namespace {
 					names.emplace_back(std::string(name), keyword == "struct" ? SymbolKind::Struct : SymbolKind::Union);
 			}
 		}
-		if (auto typedefAt = expansion.find("typedef"); typedefAt != std::string_view::npos) {
-			for (size_t at = expansion.find('}', typedefAt); at != std::string_view::npos; at = expansion.find('}', at + 1)) {
-				auto nameAt = skipSpaces(at + 1);
-				auto name = word(nameAt);
-				if (!name.empty() && skipSpaces(nameAt + name.size()) < expansion.size() && expansion[skipSpaces(nameAt + name.size())] == ';')
-					names.emplace_back(std::string(name), SymbolKind::Typedef);
+		// each typedef statement's name: the last word before its ';' (typedef T name; typedef struct {...} name;),
+		// or a function pointer's (typedef int (*name)(...);)
+		for (size_t at = expansion.find("typedef"); at != std::string_view::npos; at = expansion.find("typedef", at + 1)) {
+			if ((at > 0 && IsIdentChar(expansion[at - 1])) || (at + 7 < expansion.size() && IsIdentChar(expansion[at + 7])))
+				continue;
+			int nesting = 0;
+			size_t end = at;
+			for (; end < expansion.size(); end++) {
+				if (expansion[end] == '{' || expansion[end] == '(')
+					nesting++;
+				else if (expansion[end] == '}' || expansion[end] == ')')
+					nesting--;
+				else if (expansion[end] == ';' && nesting == 0)
+					break;
 			}
+			auto statement = expansion.substr(at, end - at);
+			std::string_view name;
+			if (auto pointer = statement.find("(*"); pointer != std::string_view::npos) {
+				auto from = pointer + 2;
+				while (from < statement.size() && statement[from] == ' ')
+					from++;
+				auto to = from;
+				while (to < statement.size() && IsIdentChar(statement[to]))
+					to++;
+				name = statement.substr(from, to - from);
+			}
+			else {
+				auto to = statement.size();
+				while (to > 0 && !IsIdentChar(statement[to - 1]))
+					to--;
+				auto from = to;
+				while (from > 0 && IsIdentChar(statement[from - 1]))
+					from--;
+				name = statement.substr(from, to - from);
+			}
+			if (!name.empty() && name != "typedef")
+				names.emplace_back(std::string(name), SymbolKind::Typedef);
+			at = end;
 		}
 		return names;
 	}
 }
 
-CParser::PrescanResult CParser::Prescan(std::string_view src) {
+CParser::Generators CParser::SelectGenerators(Generators macros) {
+	// pasting a struct's or typedef's name; then, until no more are added, calling one of those
+	Generators generators;
+	std::unordered_map<std::string, std::vector<std::string>> calls;
+	for (auto& [name, definition] : macros) {
+		Generators one;
+		CollectGenerator(definition, one);
+		if (!one.empty())
+			generators.emplace(name, definition);
+		else
+			calls.emplace(name, CalledNames(definition));
+	}
+	for (bool added = true; added;) {
+		added = false;
+		for (auto it = calls.begin(); it != calls.end();) {
+			if (std::ranges::any_of(it->second, [&](std::string const& n) { return generators.contains(n); })) {
+				generators.emplace(it->first, std::move(macros[it->first]));
+				it = calls.erase(it);
+				added = true;
+			}
+			else
+				++it;
+		}
+	}
+	return generators;
+}
+
+void CParser::FindGenerators(std::string_view source, Generators& generators) {
+	Generators macros;
+	FindMacros(source, macros);
+	for (auto& [name, definition] : SelectGenerators(std::move(macros)))
+		generators.try_emplace(name, std::move(definition));
+}
+
+void CParser::FindMacros(std::string_view source, Generators& macros) {
+	// the #define lines only (with their continuations): quick
+	for (size_t at = source.find("define"); at != std::string_view::npos; at = source.find("define", at + 1)) {
+		// "#  define" at a line's start
+		auto hash = at;
+		while (hash > 0 && (source[hash - 1] == ' ' || source[hash - 1] == '\t'))
+			hash--;
+		if (hash == 0 || source[hash - 1] != '#')
+			continue;
+		auto lineStart = hash - 1;
+		while (lineStart > 0 && (source[lineStart - 1] == ' ' || source[lineStart - 1] == '\t'))
+			lineStart--;
+		if (lineStart > 0 && source[lineStart - 1] != '\n')
+			continue;
+		auto end = at;
+		while (end < source.size() && source[end] != '\n')
+			end++;
+		while (end < source.size() && end > 0 && (source[end - 1] == '\\' || (source[end - 1] == '\r' && end > 1 && source[end - 2] == '\\'))) {
+			end++;
+			while (end < source.size() && source[end] != '\n')
+				end++;
+		}
+		CollectGenerator(source.substr(hash - 1, end - (hash - 1)), macros, true);
+		at = end;
+	}
+}
+
+CParser::PrescanResult CParser::Prescan(std::string_view src, Generators const* external) {
 	PrescanResult result;
-	std::unordered_map<std::string, std::string> generators;
+	Generators generators;
+	if (external)
+		generators = *external;
 	result.Text.assign(src);
 	auto& text = result.Text;
 
@@ -460,7 +576,12 @@ CParser::PrescanResult CParser::Prescan(std::string_view src) {
 					while (offset < args[0].second && (src[offset] == ' ' || src[offset] == '\t'))
 						offset++;
 					auto [argLine, argColumn] = LineColumn(src, offset, start, line, lineStart);
-					for (auto& [name, kind] : GeneratedNames(*expansion))
+					// the generators it calls expanded too
+					auto all = ExpandNested(std::move(*expansion), [&](std::string const& name, std::string const& a) -> std::optional<std::string> {
+						auto it = generators.find(name);
+						return it == generators.end() ? std::nullopt : ExpandMacro(it->second, a);
+						});
+					for (auto& [name, kind] : GeneratedNames(all))
 						result.Definitions.push_back({ std::move(name), kind, argLine, argColumn, argLine, {} });
 				}
 			}
@@ -510,8 +631,8 @@ CParser::PrescanResult CParser::Prescan(std::string_view src) {
 	return result;
 }
 
-std::vector<SymbolDef> CParser::Parse(std::string_view source) {
-	auto [text, definitions] = Prescan(source);
+std::vector<SymbolDef> CParser::Parse(std::string_view source, Generators const* generators) {
+	auto [text, definitions] = Prescan(source, generators);
 	auto tree = ts_parser_parse_string(m_Parser, nullptr, text.data(), static_cast<uint32_t>(text.size()));
 	if (tree) {
 		TreeWalker walker(text, definitions);

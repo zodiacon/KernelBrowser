@@ -1004,8 +1004,14 @@ std::optional<std::string> MemberResolver::GeneratedText(DefinitionLocation cons
 	for (size_t i = 0; i < call.size(); i++) {
 		if (call[i] == '(')
 			nesting++;
-		else if (call[i] == ')' && --nesting == 0)
-			return ExpandCall(macro, call.substr(1, i - 1));
+		else if (call[i] == ')' && --nesting == 0) {
+			auto expansion = ExpandCall(macro, call.substr(1, i - 1));
+			if (!expansion)
+				return std::nullopt;
+			// with the macros it calls (__DEFINE_UNLOCK_GUARD's typedef struct { } class_mutex_t)
+			return ExpandNested(std::move(*expansion), [&](std::string const& name, std::string const& arguments) {
+				return ExpandCall(name, arguments); });
+		}
 	}
 	return std::nullopt;
 }
@@ -1106,16 +1112,13 @@ std::optional<TypeSize> MemberResolver::SizeOf(std::string const& name, bool tag
 			for (auto const& d : defs) {
 				if (d.Kind != SymbolKind::Typedef)
 					continue;
-				auto file = File(d.Path);
-				if (!file || d.Line >= file->Lines.size())
+				auto typedefType = TypedefType(d);
+				if (!typedefType)
 					continue;
-				auto line = file->Lines[d.Line];
-				auto start = line.find("typedef");
-				auto end = std::min<size_t>(d.Column, line.size());
-				if (start == std::string_view::npos || start + 7 > end)
-					continue;
-				auto type = std::string(line.substr(start + 7, end - start - 7));
+				auto type = std::move(*typedefType);
 				std::erase(type, '\t');
+				while (!type.empty() && type.front() == ' ')
+					type.erase(0, 1);
 				if (type.find('(') != std::string::npos || type.find('*') != std::string::npos) {
 					size = TypeSize{ Model.Pointer, Model.Pointer };   // a pointer, or a function pointer
 					break;
@@ -1190,6 +1193,42 @@ std::optional<TypeSize> MemberResolver::SizeOf(std::string const& name, bool tag
 	return size;
 }
 
+namespace {
+	// comments out (literals kept, unlike BlankCommentsAndStrings: a macro's value can be 'M')
+	std::string StripComments(std::string_view text) {
+		std::string out;
+		char quote = 0;
+		for (size_t i = 0; i < text.size(); i++) {
+			char c = text[i];
+			if (quote) {
+				out += c;
+				if (c == '\\' && i + 1 < text.size())
+					out += text[++i];
+				else if (c == quote)
+					quote = 0;
+				continue;
+			}
+			if (c == '"' || c == '\'') {
+				quote = c;
+				out += c;
+			}
+			else if (c == '/' && i + 1 < text.size() && text[i + 1] == '*') {
+				auto end = text.find("*/", i + 2);
+				i = end == std::string_view::npos ? text.size() : end + 1;
+				out += ' ';
+			}
+			else if (c == '/' && i + 1 < text.size() && text[i + 1] == '/') {
+				while (i < text.size() && text[i] != '\n')
+					i++;
+				out += '\n';
+			}
+			else
+				out += c;
+		}
+		return out;
+	}
+}
+
 std::optional<int64_t> MemberResolver::MacroValue(std::string const& name, int depth) {
 	if (auto it = m_Values.find(name); it != m_Values.end())
 		return it->second;
@@ -1208,7 +1247,7 @@ std::optional<int64_t> MemberResolver::MacroValue(std::string const& name, int d
 		if (d.Kind != SymbolKind::Macro)
 			continue;
 		// #define NAME value (not a function-like one)
-		auto text = BlankCommentsAndStrings(MacroText(d));
+		auto text = StripComments(MacroText(d));
 		auto at = text.find(name);
 		if (at == std::string::npos)
 			continue;
@@ -1242,21 +1281,43 @@ std::optional<StructLayout> MemberResolver::TypeLayout(TypeName const& type) {
 	return std::nullopt;
 }
 
+std::optional<std::string> MemberResolver::TypedefType(DefinitionLocation const& d) {
+	auto file = File(d.Path);
+	if (!file || d.Line >= file->Lines.size())
+		return std::nullopt;
+	auto line = file->Lines[d.Line];
+	if (line.find(d.Name) != std::string_view::npos) {
+		auto start = line.find("typedef");
+		auto end = std::min<size_t>(d.Column, line.size());
+		if (start == std::string_view::npos || start + 7 > end)
+			return std::nullopt;
+		return std::string(line.substr(start + 7, end - start - 7));
+	}
+	// made by a macro: the typedef statement naming it in the expansion
+	auto expansion = GeneratedText(d);
+	if (!expansion)
+		return std::nullopt;
+	std::string_view text = *expansion;
+	for (size_t at = text.find("typedef"); at != std::string_view::npos; at = text.find("typedef", at + 7)) {
+		auto end = text.find(';', at);
+		auto statement = text.substr(at, end == std::string_view::npos ? std::string_view::npos : end - at);
+		for (size_t name = statement.find(d.Name); name != std::string_view::npos; name = statement.find(d.Name, name + 1)) {
+			bool whole = (name == 0 || !IsIdentChar(statement[name - 1])) &&
+				(name + d.Name.size() >= statement.size() || !IsIdentChar(statement[name + d.Name.size()]));
+			if (whole)
+				return std::string(statement.substr(7, name - 7));
+		}
+	}
+	return std::nullopt;
+}
+
 bool MemberResolver::IsPointerTypedef(std::string const& name) {
 	// the best-ranked typedef of the name: a '*' or '(' between "typedef" and the name
 	for (auto const& d : Definitions(name)) {
 		if (d.Kind != SymbolKind::Typedef)
 			continue;
-		auto file = File(d.Path);
-		if (!file || d.Line >= file->Lines.size())
-			continue;
-		auto line = file->Lines[d.Line];
-		auto start = line.find("typedef");
-		auto end = std::min<size_t>(d.Column, line.size());
-		if (start == std::string_view::npos || start > end)
-			continue;
-		auto between = line.substr(start, end - start);
-		return between.find('*') != std::string_view::npos || between.find('(') != std::string_view::npos;
+		if (auto type = TypedefType(d))
+			return type->find('*') != std::string::npos || type->find('(') != std::string::npos;
 	}
 	return false;
 }

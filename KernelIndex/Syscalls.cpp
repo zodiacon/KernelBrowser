@@ -117,6 +117,22 @@ std::optional<std::string> SyscallParameters(std::string_view text) {
 	return list;
 }
 
+IoctlEncoding IoctlEncodingFor(std::string const& arch) {
+	if (arch == "alpha" || arch == "mips" || arch == "powerpc" || arch == "sparc")
+		return { 13, 3, 1, 4, 2 };
+	if (arch == "parisc")
+		return { 14, 2, 0, 2, 1 };
+	return {};
+}
+
+uint64_t EncodeIoctl(IoctlEncoding const& encoding, std::string const& direction, uint64_t type, uint64_t number, uint64_t size) {
+	uint64_t dir = direction == "read" ? encoding.Read : direction == "write" ? encoding.Write :
+		direction == "read/write" ? (encoding.Read | encoding.Write) : encoding.None;
+	auto sizeShift = 16u;
+	auto dirShift = sizeShift + encoding.SizeBits;
+	return (dir << dirShift) | ((size & ((1ull << encoding.SizeBits) - 1)) << sizeShift) | ((type & 0xff) << 8) | (number & 0xff);
+}
+
 std::optional<IoctlDefine> ParseIoctlDefine(std::string_view line) {
 	line = Trim(line);
 	if (!line.starts_with('#'))

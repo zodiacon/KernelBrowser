@@ -3,6 +3,7 @@
 #include "Symbols.h"
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 struct TSParser;
@@ -21,13 +22,23 @@ public:
 	CParser(CParser const&) = delete;
 	CParser& operator=(CParser const&) = delete;
 
-	std::vector<SymbolDef> Parse(std::string_view source);
+	// macros that make types (a #define pasting a struct's or typedef's name: SEQCOUNT_LOCKNAME, DEFINE_CLASS): their
+	// #define's text by name. A file's own are found as it's parsed; others' (the headers') are given.
+	using Generators = std::unordered_map<std::string, std::string>;
+	// a file's function-like #defines, all of them (by name); then those making types: pasting a struct's or typedef's
+	// name, or calling one that does (DEFINE_LOCK_GUARD_1 calls __DEFINE_UNLOCK_GUARD)
+	static void FindMacros(std::string_view source, Generators& macros);
+	static Generators SelectGenerators(Generators macros);
+	// both, for one file's text
+	static void FindGenerators(std::string_view source, Generators& generators);
+
+	std::vector<SymbolDef> Parse(std::string_view source, Generators const* generators = nullptr);
 
 	struct PrescanResult {
 		std::string Text;                       // same length and lines as the source
-		std::vector<SymbolDef> Definitions;     // from definer macros
+		std::vector<SymbolDef> Definitions;     // from definer macros, and the types generators make
 	};
-	static PrescanResult Prescan(std::string_view source);
+	static PrescanResult Prescan(std::string_view source, Generators const* generators = nullptr);
 
 private:
 	TSParser* m_Parser;

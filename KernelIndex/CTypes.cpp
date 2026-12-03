@@ -622,3 +622,38 @@ std::optional<std::string> ExpandMacro(std::string_view definition, std::string_
 	auto start = out.find_first_not_of(' ');
 	return start == std::string::npos ? std::string() : out.substr(start);
 }
+
+std::string ExpandNested(std::string text, std::function<std::optional<std::string>(std::string const& name,
+	std::string const& arguments)> const& expand, int depth) {
+	if (depth <= 0 || !expand)
+		return text;
+	std::string more;
+	for (size_t i = 0; i < text.size();) {
+		if (!IsIdentStart(text[i]) || (i > 0 && IsIdentChar(text[i - 1]))) {
+			i++;
+			continue;
+		}
+		auto start = i;
+		while (i < text.size() && IsIdentChar(text[i]))
+			i++;
+		auto open = i;
+		while (open < text.size() && text[open] == ' ')
+			open++;
+		if (open >= text.size() || text[open] != '(')
+			continue;
+		int nesting = 0;
+		size_t close = open;
+		for (; close < text.size(); close++) {
+			if (text[close] == '(')
+				nesting++;
+			else if (text[close] == ')' && --nesting == 0)
+				break;
+		}
+		if (close >= text.size())
+			break;
+		if (auto expansion = expand(text.substr(start, i - start), text.substr(open + 1, close - open - 1)))
+			more += " " + ExpandNested(std::move(*expansion), expand, depth - 1);
+		i = close + 1;
+	}
+	return text + more;
+}

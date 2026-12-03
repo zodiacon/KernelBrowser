@@ -99,6 +99,7 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "Find in &Files...\tCtrl+Shift+F", ID_SEARCH_IN_FILES
         MENUITEM "&Ioctl Commands",             ID_SEARCH_IOCTLS
+        MENUITEM "Ioctl Commands in a &Tab",    ID_SEARCH_IOCTLS_TAB
         MENUITEM "Find All &References\tShift+F12", ID_GO_REFERENCES
         MENUITEM SEPARATOR
         MENUITEM "&Next Result\tF8",            ID_SEARCH_NEXT_RESULT

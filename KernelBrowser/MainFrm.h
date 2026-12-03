@@ -23,6 +23,7 @@
 #include "HistoryView.h"
 #include "SyscallsPage.h"
 #include "LayoutPage.h"
+#include "IoctlsPage.h"
 #include <Syscalls.h>
 #include "CloneDlg.h"
 #include "IndexesDlg.h"
@@ -208,6 +209,7 @@ public:
 		COMMAND_ID_HANDLER(ID_GO_SYSCALLS_TAB, OnSyscallsTab)
 		COMMAND_ID_HANDLER(ID_GO_LAYOUT, OnShowLayout)
 		COMMAND_ID_HANDLER(ID_SEARCH_IOCTLS, OnIoctls)
+		COMMAND_ID_HANDLER(ID_SEARCH_IOCTLS_TAB, OnIoctlsTab)
 		COMMAND_ID_HANDLER(ID_INDEX_MANAGE, OnManageIndexes)
 		COMMAND_ID_HANDLER(ID_HISTORY_COMPARE_TREE, OnCompareTree)
 		COMMAND_ID_HANDLER(ID_GO_HEADER_SOURCE, OnHeaderSource)
@@ -432,6 +434,12 @@ private:
 	bool ShowListPage(void* page);
 	std::optional<std::pair<std::string, StructLayout>> LayoutAtCaret(char const* command);
 	LRESULT OnShowLayout(WORD, WORD, HWND, BOOL&);
+	LRESULT OnIoctlsTab(WORD, WORD, HWND, BOOL&);
+	std::unordered_set<CIoctlsPage*> m_IoctlPages;
+	void DecodeIoctl(CIoctlsPage::Row& row);
+	// the switch cases on an ioctl command: its handlers
+	void FindIoctlHandlers(std::string const& name);
+	bool IsUapiHeader(std::string const& path) const;
 	// the call hierarchy of the function at the caret (or the one it's in); false if there's none
 	bool ShowCallHierarchyAtCaret(bool beep);
 	void OnBottomPageShown(int page);

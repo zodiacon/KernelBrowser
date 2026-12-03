@@ -85,6 +85,8 @@ public:
 	// a type's size (a tag, a typedef, built in), nullopt if not known
 	std::optional<TypeSize> TypeSizeOf(TypeName const& type);
 	DataModel Model;            // the target's sizes, for layouts (set before the first)
+	// for constant expressions: macros, enumerators, sizeof through the index
+	EvalContext Constants() { return Evaluation(0); }
 	// a loaded .config's value of a CONFIG_ option ("" when it isn't set there); not set: the options' Kconfig
 	// defaults are used (an int option as an array's size)
 	std::function<std::optional<std::string>(std::string const& name)> ConfigValue;
@@ -126,6 +128,8 @@ private:
 	EvalContext Evaluation(int depth);
 	std::optional<int64_t> ConfigNumber(std::string const& name, int depth);
 	bool IsPointerTypedef(std::string const& name);
+	// what a typedef names: the text between "typedef" and the name (on its line, or in its macro's expansion)
+	std::optional<std::string> TypedefType(DefinitionLocation const& d);
 	static constexpr int MaxTypeDepth = 24;     // structs within structs, followed for sizes
 	bool m_DepthLimited{ false };
 	std::optional<TypeName> MacroType(DefinitionLocation const& macro, int depth);

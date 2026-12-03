@@ -36,5 +36,16 @@ struct IoctlDefine {
 };
 std::optional<IoctlDefine> ParseIoctlDefine(std::string_view line);
 
+// How an architecture packs a command (_IOC): number in bits 0-7, type 8-15, size from 16 (14 bits, or 13), the
+// direction above it (2 bits: none 0, write 1, read 2; alpha, mips, powerpc and sparc 3 bits: none 1, read 2,
+// write 4; parisc 2 bits with read and write the other way)
+struct IoctlEncoding {
+	uint32_t SizeBits{ 14 }, DirBits{ 2 };
+	uint32_t None{ 0 }, Write{ 1 }, Read{ 2 };
+};
+IoctlEncoding IoctlEncodingFor(std::string const& arch);
+// direction: as ParseIoctlDefine gives it
+uint64_t EncodeIoctl(IoctlEncoding const& encoding, std::string const& direction, uint64_t type, uint64_t number, uint64_t size);
+
 // The regular expression (PCRE2, a line) that finds them
 constexpr char const* IoctlDefinePattern = R"(^[ \t]*#[ \t]*define[ \t]+\w+[ \t]+_IO(R|W|WR)?[ \t]*\()";   // not \s: it goes across lines

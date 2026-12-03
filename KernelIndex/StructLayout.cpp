@@ -165,6 +165,35 @@ namespace {
 				m_Pos++;
 				return value;
 			}
+			if (m_Text[m_Pos] == '\'') {
+				// a character: 'f', '\n', '\x12', '\0'
+				auto close = m_Text.find('\'', m_Pos + 1);
+				if (close == std::string_view::npos || close == m_Pos + 1)
+					return std::nullopt;
+				auto inner = m_Text.substr(m_Pos + 1, close - m_Pos - 1);
+				m_Pos = close + 1;
+				if (inner.size() == 1)
+					return static_cast<unsigned char>(inner[0]);
+				if (inner[0] != '\\' || inner.size() < 2)
+					return std::nullopt;
+				switch (inner[1]) {
+					case 'n': return '\n';
+					case 't': return '\t';
+					case 'r': return '\r';
+					case '\\': return '\\';
+					case '\'': return '\'';
+					case 'x': {
+						int64_t value = 0;
+						auto [end, error] = std::from_chars(inner.data() + 2, inner.data() + inner.size(), value, 16);
+						return error == std::errc() ? std::optional<int64_t>(value) : std::nullopt;
+					}
+					default: {
+						int64_t value = 0;
+						auto [end, error] = std::from_chars(inner.data() + 1, inner.data() + inner.size(), value, 8);
+						return error == std::errc() ? std::optional<int64_t>(value) : std::nullopt;
+					}
+				}
+			}
 			auto start = m_Pos;
 			while (m_Pos < m_Text.size() && IsIdentChar(m_Text[m_Pos]))
 				m_Pos++;

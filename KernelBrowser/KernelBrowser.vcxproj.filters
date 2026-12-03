@@ -36,6 +36,7 @@
     <ClInclude Include="OverviewRuler.h" />
     <ClInclude Include="SyscallsPage.h" />
     <ClInclude Include="LayoutPage.h" />
+    <ClInclude Include="IoctlsPage.h" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="KernelBrowser.rc" />

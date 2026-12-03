@@ -50,7 +50,7 @@
       <LanguageStandard>stdcpp23</LanguageStandard>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
-      <AdditionalOptions>/utf-8 /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/utf-8 /Zc:__cplusplus /bigobj %(AdditionalOptions)</AdditionalOptions>
       <AdditionalIncludeDirectories>..\KernelIndex;..\wtlhelper\WTLHelper;..\wtlhelper\CommandPalette\include;..\wtlhelper\DiffView\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
@@ -74,7 +74,7 @@
       <LanguageStandard>stdcpp23</LanguageStandard>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
-      <AdditionalOptions>/utf-8 /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/utf-8 /Zc:__cplusplus /bigobj %(AdditionalOptions)</AdditionalOptions>
       <AdditionalIncludeDirectories>..\KernelIndex;..\wtlhelper\WTLHelper;..\wtlhelper\CommandPalette\include;..\wtlhelper\DiffView\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
@@ -111,6 +111,7 @@
     <ClInclude Include="HistoryView.h" />
     <ClInclude Include="IndexesDlg.h" />
     <ClInclude Include="Interfaces.h" />
+    <ClInclude Include="IoctlsPage.h" />
     <ClInclude Include="LayoutPage.h" />
     <ClInclude Include="MainFrm.h" />
     <ClInclude Include="OutlineView.h" />

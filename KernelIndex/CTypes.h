@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -83,3 +84,8 @@ std::vector<std::string> FindCallees(std::string_view body);
 // argument quoted, a ## b pasted, ... and name... by the rest of the arguments (__VA_ARGS__ or name); white space
 // is collapsed. nullopt when the macro takes no parameters or the arguments don't fit.
 std::optional<std::string> ExpandMacro(std::string_view definition, std::string_view arguments);
+
+// text, followed by the expansions of the calls in it that expand gives (a name and its arguments' text), and theirs,
+// to depth levels: what a macro calling other macros comes to (DEFINE_LOCK_GUARD_1's typedefs are its callees')
+std::string ExpandNested(std::string text, std::function<std::optional<std::string>(std::string const& name,
+	std::string const& arguments)> const& expand, int depth = 3);

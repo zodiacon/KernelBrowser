@@ -224,3 +224,49 @@ TEST(Parser, GeneratedTypes) {
 	EXPECT_EQ(t->Line, 7u);
 	EXPECT_NE(Find(defs, "seqcount_raw_spinlock_t", SymbolKind::Typedef), nullptr);
 }
+
+TEST(Parser, GeneratorsFromAnotherFile) {
+	// cleanup.h's DEFINE_CLASS, used in another header
+	CParser::Generators generators;
+	CParser::FindGenerators(
+		"#define DEFINE_CLASS(_name, _type, _exit, _init, _init_args...)\t\t\\\n"
+		"typedef _type class_##_name##_t;\t\t\t\t\t\\\n"
+		"static __always_inline void class_##_name##_destructor(_type *p)\t\\\n"
+		"{ _type _T = *p; _exit; }\n"
+		"#define NOT_A_GENERATOR(x) x##_suffix\n", generators);
+	ASSERT_EQ(generators.size(), 1u);
+	EXPECT_TRUE(generators.contains("DEFINE_CLASS"));
+	CParser parser;
+	auto defs = parser.Parse(
+		"struct mutex;\n"
+		"DEFINE_CLASS(mutex, struct mutex *, mutex_unlock(_T), ({ mutex_lock(l); l; }), struct mutex *l)\n", &generators);
+	auto t = Find(defs, "class_mutex_t", SymbolKind::Typedef);
+	ASSERT_NE(t, nullptr);
+	EXPECT_EQ(t->Line, 1u);
+	EXPECT_EQ(t->Column, 13u);
+	// without them, nothing's made
+	EXPECT_EQ(Find(Parse("DEFINE_CLASS(mutex, struct mutex *, x, y, z)\n"), "class_mutex_t", SymbolKind::Typedef), nullptr);
+}
+
+TEST(Parser, GeneratorsThroughOtherMacros) {
+	// DEFINE_LOCK_GUARD_1 makes no name itself: __DEFINE_UNLOCK_GUARD, which it calls, does
+	CParser::Generators macros;
+	CParser::FindMacros(
+		"#define __DEFINE_UNLOCK_GUARD(_name, _type, _unlock, ...)\t\\\n"
+		"typedef _type lock_##_name##_t;\t\\\n"
+		"typedef struct {\t\\\n"
+		"\t_type *lock;\t\\\n"
+		"\t__VA_ARGS__;\t\\\n"
+		"} class_##_name##_t;\n"
+		"#define DEFINE_LOCK_GUARD_1(_name, _type, _lock, _unlock, ...)\t\\\n"
+		"__DEFINE_UNLOCK_GUARD(_name, _type, _unlock, __VA_ARGS__)\n"
+		"#define UNRELATED(x) foo(x)\n", macros);
+	EXPECT_EQ(macros.size(), 3u);
+	auto generators = CParser::SelectGenerators(std::move(macros));
+	EXPECT_EQ(generators.size(), 2u);
+	EXPECT_FALSE(generators.contains("UNRELATED"));
+	CParser parser;
+	auto defs = parser.Parse("DEFINE_LOCK_GUARD_1(mutex, struct mutex, mutex_lock(_T->lock), mutex_unlock(_T->lock))\n", &generators);
+	EXPECT_NE(Find(defs, "class_mutex_t", SymbolKind::Typedef), nullptr);
+	EXPECT_NE(Find(defs, "lock_mutex_t", SymbolKind::Typedef), nullptr);
+}

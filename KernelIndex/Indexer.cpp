@@ -53,6 +53,12 @@ IndexStats Indexer::IndexVersion(std::filesystem::path const& sourceLocation, st
 
 	auto files = source->EnumerateFiles();
 	stats.Files = files.size();
+	// the headers that may define macros making types for other files (include/, arch/*/include/)
+	std::vector<SourceFile> headers;
+	for (auto const& file : files)
+		if (file.Path.ends_with(".h") && (file.Path.starts_with("include/") ||
+			(file.Path.starts_with("arch/") && file.Path.find("/include/") != std::string::npos)))
+			headers.push_back(file);
 
 	// register the version's files; contents seen with another version are already indexed
 	std::vector<PendingBlob> work;
@@ -85,6 +91,35 @@ IndexStats Indexer::IndexVersion(std::filesystem::path const& sourceLocation, st
 	std::atomic<size_t> next{ 0 };
 	std::atomic<unsigned> running{ threads };
 
+	// the headers' type-making macros, for every file parsed (SEQCOUNT_LOCKNAME, DEFINE_CLASS...): read first, when
+	// there's C to parse
+	CParser::Generators generators;
+	if (std::ranges::any_of(work, [](PendingBlob const& b) { return LanguageFromPath(b.File.Path) == SourceLanguage::C; })) {
+		std::atomic<size_t> nextHeader{ 0 };
+		std::mutex generatorsLock;
+		std::vector<std::jthread> scanners;
+		for (unsigned t = 0; t < threads; t++) {
+			scanners.emplace_back([&] {
+				BackgroundMode scannerMode(background);
+				auto reader = source->CreateReader();
+				CParser::Generators found;
+				while (!stop.stop_requested()) {
+					auto i = nextHeader++;
+					if (i >= headers.size())
+						break;
+					if (auto text = reader->Read(headers[i]))
+						CParser::FindMacros(*text, found);
+				}
+				std::lock_guard guard(generatorsLock);
+				for (auto& [name, definition] : found)
+					generators.try_emplace(name, std::move(definition));
+			});
+		}
+		scanners.clear();      // joined: every header's macros are in
+		generators = CParser::SelectGenerators(std::move(generators));
+	}
+	headers.clear();
+
 	std::vector<std::jthread> workers;
 	workers.reserve(threads);
 	for (unsigned t = 0; t < threads; t++) {
@@ -104,7 +139,7 @@ IndexStats Indexer::IndexVersion(std::filesystem::path const& sourceLocation, st
 					auto language = LanguageFromPath(work[i].File.Path);
 					std::string blanked;
 					if (language == SourceLanguage::C)
-						result.Definitions = parser.Parse(*text);
+						result.Definitions = parser.Parse(*text, &generators);
 					if (language == SourceLanguage::Kconfig) {
 						result.Definitions = ParseKconfig(*text);
 						blanked = BlankMakefileComments(*text);     // its symbols are references too ('#' comments)
