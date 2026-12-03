@@ -71,6 +71,7 @@ BEGIN
         MENUITEM "&Quick Info\tCtrl+I",          ID_GO_QUICK_INFO
         MENUITEM "Call &Hierarchy\tShift+Alt+H", ID_GO_CALL_HIERARCHY
         MENUITEM "T&ype Hierarchy\tCtrl+Alt+T",   ID_GO_TYPE_HIERARCHY
+        MENUITEM "E&xpand Macro\tCtrl+Shift+E",  ID_GO_EXPAND_MACRO
         MENUITEM "Struct &Layout",              ID_GO_LAYOUT
         MENUITEM "Compare Layo&ut...",          ID_GO_COMPARE_LAYOUT
         MENUITEM "&Padding Report",             ID_GO_PADDING
@@ -193,6 +194,7 @@ BEGIN
     "D",            ID_HISTORY_COMPARE,     VIRTKEY, SHIFT, CONTROL, NOINVERT
     "H",            ID_HISTORY_FILE,        VIRTKEY, SHIFT, CONTROL, NOINVERT
     "H",            ID_HISTORY_FUNCTION,    VIRTKEY, SHIFT, CONTROL, ALT, NOINVERT
+    "E",            ID_GO_EXPAND_MACRO,     VIRTKEY, SHIFT, CONTROL, NOINVERT
     "B",            ID_HISTORY_BLAME,       VIRTKEY, SHIFT, CONTROL, NOINVERT
     "G",            ID_HISTORY_LINE_CHANGE, VIRTKEY, SHIFT, CONTROL, NOINVERT
     "C",            ID_EDIT_COPY_LOCATION,  VIRTKEY, SHIFT, CONTROL, NOINVERT

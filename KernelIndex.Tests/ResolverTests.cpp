@@ -80,3 +80,43 @@ TEST(Resolver, MemberChains) {
 	ASSERT_TRUE(call);
 	EXPECT_EQ(call->Line, 1u);
 }
+
+// a macro expanded through the index, one level and all the way: arguments, object-like ones, # and ##, a macro not
+// expanded in its own expansion, literals left alone
+TEST(Resolver, ExpandMacros) {
+	std::map<std::string, std::string> texts{
+		{ "k-m", "#define WRAP(x) do { INNER(x); } while (0)\n"       // 0
+				 "#define INNER(y) pr_info(NAME(y), LIMIT)\n"        // 1
+				 "#define NAME(z) \"name: \" #z\n"                  // 2
+				 "#define LIMIT (MAX_COUNT * 2)\n"                  // 3
+				 "#define MAX_COUNT 16\n"                           // 4
+				 "#define pr_info(...) printk(__VA_ARGS__)\n"       // 5
+				 "#define printk(fmt, ...) printk(fmt, ##__VA_ARGS__)\n"   // 6: itself, not again
+				 "#define PASTE(a, b) a##b\n" },                     // 7
+	};
+	std::vector<SourceFile> files{ { "include/m.h", "k-m" } };
+	SymbolDb db;
+	ASSERT_TRUE(db.OpenInMemory());
+	auto version = db.GetOrCreateVersion("v1");
+	CParser parser;
+	for (auto const& blob : db.RegisterFiles(version, files))
+		db.StoreDefinitions(blob.BlobId, parser.Parse(texts[blob.File.Key]));
+	db.SetVersionIndexed(version, true);
+	MemberResolver resolver(db, "v1", files, std::make_unique<MapReader>(texts), "x86");
+
+	auto e = resolver.ExpandMacros("WRAP(count) /* a comment */");
+	EXPECT_EQ(e.OneLevel.find("WRAP"), std::string::npos);
+	EXPECT_NE(e.OneLevel.find("INNER(count)"), std::string::npos);
+	EXPECT_NE(FormatExpandedCode(e.Full).find("printk(\"name: \" \"count\", (16 * 2))"), std::string::npos) << e.Full;
+	EXPECT_EQ(e.Full.find("comment"), std::string::npos);
+	EXPECT_FALSE(e.Truncated);
+	ASSERT_EQ(e.Macros.size(), 7u);
+	EXPECT_EQ(e.Macros[0].Name, "WRAP");
+	EXPECT_EQ(e.Macros[0].Line, 0u);
+	// in a literal: not expanded; pasted: the name made
+	auto literal = resolver.ExpandMacros("x = \"LIMIT\" + PASTE(MAX_, COUNT)");
+	EXPECT_EQ(FormatExpandedCode(literal.Full), "x = \"LIMIT\" + 16") << literal.Full;
+	// laid out in lines
+	EXPECT_EQ(FormatExpandedCode(e.Full),
+		"do {\n\tprintk(\"name: \" \"count\", (16 * 2));\n} while (0)");
+}

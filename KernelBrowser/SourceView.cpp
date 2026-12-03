@@ -583,6 +583,21 @@ std::string CSourceView::SelectedText() const {
 	return TextRange(start, end);
 }
 
+std::string CSourceView::ExpansionSource() const {
+	auto start = Sci(SCI_GETSELECTIONSTART), end = Sci(SCI_GETSELECTIONEND);
+	if (start != end)
+		return TextRange(start, end);
+	auto pos = Sci(SCI_GETCURRENTPOS);
+	start = Sci(SCI_WORDSTARTPOSITION, pos, 1);
+	end = Sci(SCI_WORDENDPOSITION, pos, 1);
+	if (start == end)
+		return {};
+	auto word = TextRange(start, end);
+	if (auto call = CallArgumentsAfter(end))
+		return word + "(" + call->first + ")";
+	return word;
+}
+
 bool CSourceView::HasSelection() const {
 	return Sci(SCI_GETSELECTIONSTART) != Sci(SCI_GETSELECTIONEND);
 }

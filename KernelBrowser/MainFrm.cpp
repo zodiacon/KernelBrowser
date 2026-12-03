@@ -147,18 +147,21 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_SEARCH_FIND, view != nullptr);
 	UIEnable(ID_GO_QUICK_INFO, view != nullptr);
 	UIEnable(ID_GO_CALL_HIERARCHY, view != nullptr);
-	UIEnable(ID_HISTORY_COMPARE, view != nullptr && HasHistory());
-	UIEnable(ID_HISTORY_FILE, view != nullptr && HasHistory());
-	UIEnable(ID_HISTORY_BLAME, view != nullptr && HasHistory());
+	// (a macro's expansion isn't a file: no history, blame or bookmarks)
+	bool file = view != nullptr && !CSourceView::IsVirtualPath(view->Path());
+	UIEnable(ID_HISTORY_COMPARE, file && HasHistory());
+	UIEnable(ID_HISTORY_FILE, file && HasHistory());
+	UIEnable(ID_HISTORY_BLAME, file && HasHistory());
 	UISetCheck(ID_HISTORY_BLAME, view != nullptr && view->HasBlame());
 	UIEnable(ID_EDIT_COPY_PATH, view != nullptr);
 	UIEnable(ID_EDIT_COPY_LOCATION, view != nullptr);
 	UIEnable(ID_SEARCH_EXPORT, m_Results.Count() > 0);
 	UIEnable(ID_FILE_CLONE, m_Clone == nullptr);
-	UIEnable(ID_GO_HEADER_SOURCE, view != nullptr);
+	UIEnable(ID_GO_HEADER_SOURCE, file);
 	UIEnable(ID_HISTORY_COMPARE_TREE, HasHistory());
-	UIEnable(ID_HISTORY_FUNCTION, view != nullptr && HasHistory());
-	UIEnable(ID_HISTORY_LINE_CHANGE, view != nullptr && HasHistory());
+	UIEnable(ID_HISTORY_FUNCTION, file && HasHistory());
+	UIEnable(ID_HISTORY_LINE_CHANGE, file && HasHistory());
+	UIEnable(ID_GO_EXPAND_MACRO, view != nullptr && m_Db.IsOpen());
 	UIEnable(ID_GO_TYPE_HIERARCHY, view != nullptr);
 	UIEnable(ID_EDIT_COPY_LAYOUT, view != nullptr);
 	UIEnable(ID_GO_SYSCALLS, m_Source != nullptr);
@@ -180,7 +183,7 @@ BOOL CMainFrame::OnIdle() {
 		else if (focus && ::IsWindowVisible(focus) && m_Tabs.IsChild(focus))
 			SetGroup(0);
 	}
-	UIEnable(ID_BOOKMARK_TOGGLE, view != nullptr);
+	UIEnable(ID_BOOKMARK_TOGGLE, file);
 	UIEnable(ID_BOOKMARK_NEXT, !m_Bookmarks.empty());
 	UIEnable(ID_BOOKMARK_PREV, !m_Bookmarks.empty());
 	UIEnable(ID_BOOKMARK_LIST, !m_Bookmarks.empty());
@@ -870,14 +873,15 @@ LRESULT CMainFrame::OnClone(WORD, WORD, HWND, BOOL&) {
 	if (dlg.DoModal(m_hWnd) != IDOK)
 		return 0;
 
-	// git clone --progress [--bare] [--no-single-branch --no-tags --shallow-exclude=release | --shallow-since=date] -- url folder
-	// (since a release: what the release before it has is left out). A shallow one is made without tags, which would
-	// each bring their own history (nearly the whole repository), then gets the tags of the commits it has
+	// git clone --progress [--bare] ... -- url folder. A shallow one is made without tags, which would each bring their
+	// own history (nearly the whole repository), then gets the tags of the commits it has. Since a release: the
+	// default branch's history after the release before it (--shallow-exclude), then the stable branches of that release
+	// and later ones (linux-X.Y.y): the older stable series, each with its history since it branched, would be most of it
 	auto command = std::format(L"\"{}\" clone --progress", git);
 	if (dlg.Bare)
 		command += L" --bare";
 	if (dlg.Since && !dlg.ExcludeRelease.empty())
-		command += std::format(L" --no-single-branch --no-tags --shallow-exclude={}", dlg.ExcludeRelease);
+		command += std::format(L" --single-branch --no-tags --shallow-exclude={}", dlg.ExcludeRelease);
 	else if (dlg.Since)
 		command += std::format(L" --no-single-branch --no-tags --shallow-since={:04}-{:02}-{:02}", dlg.SinceDate.wYear, dlg.SinceDate.wMonth,
 			dlg.SinceDate.wDay);
@@ -888,60 +892,106 @@ LRESULT CMainFrame::OnClone(WORD, WORD, HWND, BOOL&) {
 	state->Folder = dlg.Folder;
 	m_Clone = state;
 	SetStatusText(StatusMessage, std::format(L"Cloning {} into {}...", dlg.Url, dlg.Folder).c_str());
-	m_CloneThread = std::jthread([hWnd = m_hWnd, command, state, shallow, git = std::wstring(git), url = dlg.Url, folder = dlg.Folder] {
+	m_CloneThread = std::jthread([hWnd = m_hWnd, command, state, shallow, git = std::wstring(git), url = dlg.Url, folder = dlg.Folder,
+		bare = dlg.Bare, since = dlg.Since ? dlg.SinceRelease : std::wstring(), exclude = dlg.Since ? dlg.ExcludeRelease : std::wstring()] {
 		::SetThreadDescription(::GetCurrentThread(), L"Clone");
 		::SetEnvironmentVariableW(L"GIT_TERMINAL_PROMPT", L"0");    // no password prompt nobody can answer
-		SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
-		HANDLE read = nullptr, write = nullptr;
-		if (!::CreatePipe(&read, &write, &sa, 0)) {
-			::PostMessage(hWnd, WM_CLONE_DONE, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(new std::wstring(L"Cannot create a pipe")));
-			return;
-		}
-		::SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0);
-		STARTUPINFOW si{ sizeof(si) };
-		si.dwFlags = STARTF_USESTDHANDLES;
-		si.hStdOutput = si.hStdError = write;
-		PROCESS_INFORMATION pi{};
-		std::wstring line = command;
-		if (!::CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-			::CloseHandle(read);
+		std::string output;
+		// a git command, in a job (Git for Windows' git.exe starts another git, and that one more: Cancel ends them all),
+		// its progress posted; its exit code (-1: it didn't run)
+		auto run = [&](std::wstring commandLine) -> int {
+			SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
+			HANDLE read = nullptr, write = nullptr;
+			if (!::CreatePipe(&read, &write, &sa, 0)) {
+				output += "Cannot create a pipe\n";
+				return -1;
+			}
+			::SetHandleInformation(read, HANDLE_FLAG_INHERIT, 0);
+			auto job = ::CreateJobObjectW(nullptr, nullptr);
+			JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+			limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+			if (job)
+				::SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+			STARTUPINFOW si{ sizeof(si) };
+			si.dwFlags = STARTF_USESTDHANDLES;
+			si.hStdOutput = si.hStdError = write;
+			PROCESS_INFORMATION pi{};
+			if (!::CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &si, &pi)) {
+				::CloseHandle(read);
+				::CloseHandle(write);
+				if (job)
+					::CloseHandle(job);
+				output += "Cannot run git\n";
+				return -1;
+			}
+			if (job)
+				::AssignProcessToJobObject(job, pi.hProcess);
+			::ResumeThread(pi.hThread);
 			::CloseHandle(write);
-			::PostMessage(hWnd, WM_CLONE_DONE, static_cast<WPARAM>(-1), reinterpret_cast<LPARAM>(new std::wstring(L"Cannot run git")));
-			return;
-		}
-		::CloseHandle(write);
-		::CloseHandle(pi.hThread);
-		state->Process = pi.hProcess;
-
-		// git writes progress lines ending in \r, messages in \n: the latest one shows
-		std::string pending, last, output;
-		char buffer[4096];
-		DWORD bytes = 0;
-		auto posted = std::chrono::steady_clock::now() - std::chrono::seconds(1);
-		while (::ReadFile(read, buffer, sizeof(buffer), &bytes, nullptr) && bytes > 0) {
-			pending.append(buffer, bytes);
-			size_t at;
-			while ((at = pending.find_first_of("\r\n")) != std::string::npos) {
-				auto text = pending.substr(0, at);
-				pending.erase(0, at + 1);
-				if (text.empty())
+			::CloseHandle(pi.hThread);
+			state->Job = job;
+			state->Process = pi.hProcess;
+			if (state->Cancelled && job)
+				::TerminateJobObject(job, 1);
+			// git writes progress lines ending in \r, messages in \n: the latest one shows
+			std::string pending, last;
+			char buffer[4096];
+			DWORD bytes = 0;
+			auto posted = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+			while (::ReadFile(read, buffer, sizeof(buffer), &bytes, nullptr) && bytes > 0) {
+				pending.append(buffer, bytes);
+				size_t at;
+				while ((at = pending.find_first_of("\r\n")) != std::string::npos) {
+					auto text = pending.substr(0, at);
+					pending.erase(0, at + 1);
+					if (text.empty())
+						continue;
+					last = text;
+					if (output.size() < 8000)
+						output += text + "\n";
+				}
+				auto now = std::chrono::steady_clock::now();
+				if (!last.empty() && now - posted > std::chrono::milliseconds(250)) {
+					posted = now;
+					::PostMessage(hWnd, WM_CLONE_PROGRESS, 0, reinterpret_cast<LPARAM>(new std::wstring(ToWide(last))));
+				}
+			}
+			::CloseHandle(read);
+			::WaitForSingleObject(pi.hProcess, INFINITE);
+			DWORD code = 1;
+			::GetExitCodeProcess(pi.hProcess, &code);
+			state->Process = nullptr;
+			state->Job = nullptr;
+			::CloseHandle(pi.hProcess);
+			if (job)
+				::CloseHandle(job);     // what's left of it ends
+			return static_cast<int>(code);
+		};
+		auto code = run(command);
+		// since a release: the stable branches of it and the later ones (each with the history after the release excluded)
+		if (code == 0 && !exclude.empty() && !state->Cancelled) {
+			std::string heads;
+			RunGit(std::format(L"\"{}\" ls-remote --heads -- \"{}\"", git, url), {}, heads);
+			std::wstring refspecs;
+			size_t branches = 0;
+			for (size_t at = heads.find("refs/heads/linux-"); at != std::string::npos; at = heads.find("refs/heads/linux-", at + 1)) {
+				auto end = heads.find_first_of("\r\n", at);
+				auto name = heads.substr(at + 11, end == std::string::npos ? std::string::npos : end - at - 11);
+				// linux-X.Y.y, X.Y at least the release picked
+				if (!name.ends_with(".y") || name.size() < 9)
 					continue;
-				last = text;
-				if (output.size() < 8000)
-					output += text + "\n";
+				auto release = "v" + name.substr(6, name.size() - 8);
+				if (KernelVersionLess(release, ToUtf8(since)))
+					continue;
+				refspecs += std::format(L" +refs/heads/{0}:refs/{1}{0}", ToWide(name), bare ? L"heads/" : L"remotes/origin/");
+				branches++;
 			}
-			auto now = std::chrono::steady_clock::now();
-			if (!last.empty() && now - posted > std::chrono::milliseconds(250)) {
-				posted = now;
-				::PostMessage(hWnd, WM_CLONE_PROGRESS, 0, reinterpret_cast<LPARAM>(new std::wstring(ToWide(last))));
+			if (branches) {
+				::PostMessage(hWnd, WM_CLONE_PROGRESS, 0, reinterpret_cast<LPARAM>(new std::wstring(
+					std::format(L"Fetching the stable branches of {} and later ({})...", since, branches))));
+				code = run(std::format(L"\"{}\" -C \"{}\" fetch --progress --no-tags --shallow-exclude={} origin{}", git, folder, exclude, refspecs));
 			}
 		}
-		::CloseHandle(read);
-		::WaitForSingleObject(pi.hProcess, INFINITE);
-		DWORD code = 1;
-		::GetExitCodeProcess(pi.hProcess, &code);
-		state->Process = nullptr;
-		::CloseHandle(pi.hProcess);
 		// a shallow one's tags: those of the commits it has
 		if (code == 0 && shallow && !state->Cancelled) {
 			::PostMessage(hWnd, WM_CLONE_PROGRESS, 0, reinterpret_cast<LPARAM>(new std::wstring(L"Adding the tags of the releases cloned...")));
@@ -955,7 +1005,7 @@ LRESULT CMainFrame::OnClone(WORD, WORD, HWND, BOOL&) {
 		}
 		// the end of what it said, for a failure's message
 		auto tail = output.size() > 1500 ? output.substr(output.size() - 1500) : output;
-		::PostMessage(hWnd, WM_CLONE_DONE, code, reinterpret_cast<LPARAM>(new std::wstring(ToWide(tail))));
+		::PostMessage(hWnd, WM_CLONE_DONE, static_cast<WPARAM>(code), reinterpret_cast<LPARAM>(new std::wstring(ToWide(tail))));
 		});
 	return 0;
 }
@@ -963,7 +1013,10 @@ LRESULT CMainFrame::OnClone(WORD, WORD, HWND, BOOL&) {
 LRESULT CMainFrame::OnCancelClone(WORD, WORD, HWND, BOOL&) {
 	if (m_Clone) {
 		m_Clone->Cancelled = true;
-		if (auto process = m_Clone->Process.load())
+		// the job: git.exe and the gits it started
+		if (auto job = m_Clone->Job.load())
+			::TerminateJobObject(job, 1);
+		else if (auto process = m_Clone->Process.load())
 			::TerminateProcess(process, 1);
 	}
 	return 0;
@@ -1078,6 +1131,62 @@ void CMainFrame::CreateTabImages() {
 CSourceView* CMainFrame::ActiveView() const {
 	auto page = Tabs().GetActivePage();
 	return page < 0 ? nullptr : ViewAt(page);
+}
+
+CSourceView* CMainFrame::FileView() const {
+	auto view = ActiveView();
+	return view && !CSourceView::IsVirtualPath(view->Path()) ? view : nullptr;
+}
+
+LRESULT CMainFrame::OnExpandMacro(WORD, WORD, HWND, BOOL&) {
+	auto view = ActiveView();
+	auto resolver = view && m_Db.IsOpen() ? Resolver() : nullptr;
+	if (!resolver)
+		return 0;
+	// the selection, else the macro (and its call) at the caret
+	auto source = view->ExpansionSource();
+	while (!source.empty() && std::isspace(static_cast<unsigned char>(source.back())))
+		source.pop_back();
+	if (source.empty()) {
+		::MessageBeep(MB_ICONWARNING);
+		SetStatusText(StatusMessage, L"Expand Macro: put the caret on a macro (or its call), or select the code to expand");
+		return 0;
+	}
+	CWaitCursor wait;
+	auto expansion = resolver->ExpandMacros(source, CSourceView::IsVirtualPath(view->Path()) ? std::string() : view->Path());
+	resolver->TrimCaches();
+	if (expansion.Macros.empty()) {
+		::MessageBeep(MB_ICONWARNING);
+		SetStatusText(StatusMessage, L"Expand Macro: the index has no macro there");
+		return 0;
+	}
+	// a C view of it: what was expanded, one level, all of it, and the macros' definitions
+	auto oneLine = source;
+	std::ranges::replace(oneLine, '\n', ' ');
+	std::ranges::replace(oneLine, '\r', ' ');
+	std::ranges::replace(oneLine, '\t', ' ');
+	if (oneLine.size() > 200)
+		oneLine = oneLine.substr(0, 200) + "...";
+	auto text = std::format("// {}\n// expanded with {}'s index: each macro's best-ranked definition that fits\n\n", oneLine,
+		m_Source->Version());
+	auto oneLevel = FormatExpandedCode(expansion.OneLevel), full = FormatExpandedCode(expansion.Full);
+	if (oneLevel != full)
+		text += "// one level:\n" + oneLevel + "\n\n";
+	text += std::format("// fully expanded{}:\n{}\n\n// the macros expanded ({}):\n", expansion.Truncated ? " (cut short: too deep or too long)" : "",
+		full, expansion.Macros.size());
+	for (auto const& d : expansion.Macros)
+		text += std::format("//   {:<32} {}:{}\n", d.Name, d.Path, d.Line + 1);
+	auto name = expansion.Macros.front().Name;
+	auto path = std::format("<expansion {}>/{}.h", ++m_Expansions, name);
+	auto page = new CSourceView(this, path);
+	page->Create(Tabs(), rcDefault, nullptr, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN);
+	page->SetText(text);
+	PushHistory();
+	Tabs().AddPage(page->m_hWnd, std::format(L"{} (expanded)", ToWide(name)).c_str(), TabImageFor(path), page);
+	UpdateOutline();
+	SetStatusText(StatusMessage, std::format(L"Expanded {}: {} macro{}{}", ToWide(name), expansion.Macros.size(),
+		expansion.Macros.size() == 1 ? L"" : L"s", expansion.Truncated ? L" (cut short)" : L"").c_str());
+	return 0;
 }
 
 int CMainFrame::FindTab(std::string_view path) const {
@@ -2293,7 +2402,7 @@ void CMainFrame::OpenDiff(std::string const& path, std::string const& leftVersio
 }
 
 LRESULT CMainFrame::OnCompare(WORD, WORD, HWND, BOOL&) {
-	auto view = ActiveView();
+	auto view = FileView();
 	if (!view || !HasHistory())
 		return 0;
 	// the palette lists the other versions, newest first: picking one opens the diff
@@ -2318,7 +2427,7 @@ void CALLBACK CMainFrame::GetVersionItem(void* context, NMCMDPGETITEM* item) {
 }
 
 LRESULT CMainFrame::OnFileHistory(WORD, WORD, HWND, BOOL&) {
-	auto view = ActiveView();
+	auto view = FileView();
 	if (!view || !HasHistory())
 		return 0;
 	// each version's blob for the file, on a thread: a few hundred tags' trees
@@ -2831,7 +2940,9 @@ void CMainFrame::ShowContextMenu(CSourceView* view, POINT screen) {
 			add(ID_GO_COMPARE_LAYOUT, L"Compare Layo&ut...");
 			add(ID_EDIT_COPY_LAYOUT, L"Copy La&yout");
 		}
-		if (HasHistory() && std::ranges::any_of(view->Definitions(), [&](SymbolDef const& d) {
+		if (kind == SymbolKind::Macro && code)
+			add(ID_GO_EXPAND_MACRO, L"E&xpand Macro\tCtrl+Shift+E");
+		if (HasHistory() && !CSourceView::IsVirtualPath(view->Path()) && std::ranges::any_of(view->Definitions(), [&](SymbolDef const& d) {
 			return HasSymbolHistory(d.Kind) && d.Name == word; }))
 			add(ID_HISTORY_FUNCTION, L"Symbol Hi&story\tCtrl+Alt+Shift+H");
 		menu.AppendMenu(MF_SEPARATOR);
@@ -2841,6 +2952,8 @@ void CMainFrame::ShowContextMenu(CSourceView* view, POINT screen) {
 		add(ID_GO_DEFINITION, L"&Open\tF12");
 		menu.AppendMenu(MF_SEPARATOR);
 	}
+	if (view->HasSelection() && code && kind != SymbolKind::Macro)
+		add(ID_GO_EXPAND_MACRO, L"E&xpand Macros in the Selection\tCtrl+Shift+E");
 	add(ID_EDIT_COPY, L"&Copy\tCtrl+C", view->HasSelection());
 	add(ID_EDIT_COPY_LOCATION, L"Copy &Location\tCtrl+Shift+C");
 	menu.AppendMenu(MF_SEPARATOR);
@@ -3530,6 +3643,52 @@ void CMainFrame::ShowLayoutPage(std::string const& name, StructLayout layout) {
 	page->SetFocus();
 }
 
+namespace {
+	void UseConfig(MemberResolver& resolver, std::shared_ptr<KernelConfig const> config);
+	std::optional<StructLayout> LayOutDefinition(MemberResolver& resolver, std::string const& text, bool isUnion);
+
+	// a padding report's row from a layout (none: its body wasn't found)
+	CPaddingPage::Row PaddingRow(DefinitionLocation definition, std::optional<StructLayout> const& layout) {
+		CPaddingPage::Row row{ std::move(definition) };
+		if (layout) {
+			row.Members = static_cast<uint32_t>(std::ranges::count_if(layout->Fields, [](LayoutField const& f) { return !f.Hole; }));
+			row.Complete = layout->Complete;
+			row.Unknown = layout->Unknown;
+			if (layout->Complete) {
+				row.Size = layout->Size;
+				row.Holes = layout->Holes;
+				row.HoleBytes = layout->HoleBytes;
+				row.Padding = layout->Padding;
+			}
+		}
+		else {
+			row.Complete = false;
+			row.Unknown = "(its body wasn't found)";
+		}
+		return row;
+	}
+
+	// every definition laid out (the incomplete ones too, with what each stops at), the caches trimmed as it goes;
+	// progress(done, total) every 2,000; empty if stopped
+	std::vector<CPaddingPage::Row> LayOutAll(MemberResolver& resolver, std::vector<DefinitionLocation> all, std::stop_token stop,
+		std::function<void(size_t, size_t)> const& progress) {
+		std::vector<CPaddingPage::Row> rows;
+		rows.reserve(all.size());
+		for (size_t i = 0; i < all.size(); i++) {
+			if (stop.stop_requested())
+				return {};
+			auto layout = resolver.Layout(all[i]);
+			rows.push_back(PaddingRow(std::move(all[i]), layout));
+			if ((i + 1) % 2000 == 0) {
+				resolver.TrimCaches();
+				if (progress)
+					progress(i + 1, all.size());
+			}
+		}
+		return rows;
+	}
+}
+
 LRESULT CMainFrame::OnPaddingReport(WORD, WORD, HWND, BOOL&) {
 	if (!m_Source || !m_Db.IsOpen() || !m_Db.IsVersionIndexed(m_Source->Version())) {
 		::MessageBeep(MB_ICONWARNING);
@@ -3568,47 +3727,12 @@ LRESULT CMainFrame::OnPaddingReport(WORD, WORD, HWND, BOOL&) {
 			result->Candidates = all.size();
 			MemberResolver resolver(db, version, files, std::move(reader), arch);
 			resolver.Model = model;
-			if (config) {
-				resolver.ConfigValue = [config](std::string const& name) -> std::optional<std::string> {
-					auto it = config->Values.find(name);
-					return it == config->Values.end() ? std::string() : it->second;
-				};
-				resolver.InactiveLines = [config](std::string const&, std::string_view text) {
-					std::vector<std::pair<uint32_t, uint32_t>> ranges;
-					for (auto const& r : FindInactiveLines(text, *config))
-						ranges.emplace_back(r.First, r.Last);
-					return ranges;
-				};
-			}
-			for (size_t i = 0; i < all.size(); i++) {
-				if (stop.stop_requested())
-					return;
-				// the incomplete ones too, with what each stops at
-				auto layout = resolver.Layout(all[i]);
-				CPaddingPage::Row row{ std::move(all[i]) };
-				if (layout) {
-					row.Members = static_cast<uint32_t>(std::ranges::count_if(layout->Fields, [](LayoutField const& f) { return !f.Hole; }));
-					row.Complete = layout->Complete;
-					row.Unknown = layout->Unknown;
-					if (layout->Complete) {
-						row.Size = layout->Size;
-						row.Holes = layout->Holes;
-						row.HoleBytes = layout->HoleBytes;
-						row.Padding = layout->Padding;
-					}
-				}
-				else {
-					row.Complete = false;
-					row.Unknown = "(its body wasn't found)";
-				}
-				if (!row.Complete)
-					result->Incomplete++;
-				result->Rows.push_back(std::move(row));
-				if ((i + 1) % 2000 == 0) {
-					resolver.TrimCaches();
-					::PostMessage(hWnd, WM_PADDING_PROGRESS, generation, static_cast<LPARAM>((i + 1) * 1000 / all.size()));
-				}
-			}
+			UseConfig(resolver, config);
+			result->Rows = LayOutAll(resolver, std::move(all), stop, [&](size_t done, size_t total) {
+				::PostMessage(hWnd, WM_PADDING_PROGRESS, generation, static_cast<LPARAM>(done * 1000 / total)); });
+			if (stop.stop_requested())
+				return;
+			result->Incomplete = static_cast<size_t>(std::ranges::count(result->Rows, false, &CPaddingPage::Row::Complete));
 		}
 		result->Seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 		if (!stop.stop_requested() && ::PostMessage(hWnd, WM_PADDING_DONE, generation, reinterpret_cast<LPARAM>(result.get())))
@@ -3638,6 +3762,10 @@ LRESULT CMainFrame::OnPaddingDone(UINT, WPARAM generation, LPARAM lParam, BOOL&)
 		L"lists them), {:.1f} s;  {}", count, result->Incomplete, result->Seconds, ToWide(LayoutAssumption()));
 	auto page = new CPaddingPage;
 	page->Key = result->Key;
+	page->Version = m_Source->Version();
+	page->Arch = m_PreferredArch;
+	page->ConfigPath = m_Config ? ToUtf8(m_ConfigPath) : std::string();
+	page->ModelName = ToWide(LayoutModel().Name);
 	page->OnDestroyed = [this](CPaddingPage* p) { m_PaddingPages.erase(p); m_ListPages.erase(p); };
 	page->OnOpen = [this](CPaddingPage::Row const& row) {
 		ToSideIfCtrl();
@@ -3645,16 +3773,21 @@ LRESULT CMainFrame::OnPaddingDone(UINT, WPARAM generation, LPARAM lParam, BOOL&)
 			static_cast<int>(row.Definition.Name.size()));
 	};
 	page->OnContextMenu = [this, page](CPaddingPage::Row const* row, POINT pt) {
-		enum : UINT { Open = 1, OpenSide, ShowLayout, Copy, CopyAll, Incomplete };
+		enum : UINT { Open = 1, OpenSide, ShowLayout, Copy, CopyAll, Incomplete, Compare };
 		auto incomplete = page->ShowingIncomplete();
 		std::vector<MenuItem> items{ { Open, L"&Go to Definition	Enter", row != nullptr },
 			{ OpenSide, L"Open to the &Side	Ctrl+Enter", row != nullptr }, { ShowLayout, L"Struct &Layout", row != nullptr }, {},
 			{ Copy, L"&Copy", row != nullptr }, { CopyAll, L"Copy &All" }, {},
 			{ Incomplete, incomplete ? std::wstring(L"Show the Ones &Laid Out") :
-				std::format(L"Show the &Incomplete Ones ({})", page->IncompleteCount()) } };
+				std::format(L"Show the &Incomplete Ones ({})", page->IncompleteCount()) },
+			{ Compare, L"Compare &With Another Version, Architecture or .config..." } };
 		auto command = TrackMenu(items, pt);
 		if (command == Incomplete) {
 			page->ShowIncomplete(!incomplete);
+			return;
+		}
+		if (command == Compare) {
+			ComparePadding(page);
 			return;
 		}
 		if (command == CopyAll) {
@@ -3691,6 +3824,256 @@ LRESULT CMainFrame::OnPaddingDone(UINT, WPARAM generation, LPARAM lParam, BOOL&)
 	m_ListPages.insert(page);
 	Tabs().AddPage(page->m_hWnd, title.c_str(), TabImageFor("padding.h"), page);
 	SetStatusText(StatusMessage, std::format(L"Padding Report: {} structs and unions", count).c_str());
+	page->SetFocus();
+	return 0;
+}
+
+void CMainFrame::ComparePadding(CPaddingPage* report) {
+	if (!m_Source || report->Version != m_Source->Version()) {
+		::MessageBeep(MB_ICONWARNING);
+		SetStatusText(StatusMessage, L"Compare Padding: the report is another version's; make it again for this one");
+		return;
+	}
+	auto const current = m_Source->Version();
+	// with what: a version (one that isn't indexed: the report's files read from git, laid out with this version's
+	// types), an architecture, a .config
+	CCompareLayoutDlg dlg;
+	dlg.What = std::format(L"Compare the padding report ({}; {}) with:", ToWide(current), report->ModelName);
+	auto versions = m_Source->Versions();
+	auto here = std::ranges::find(versions, current);
+	std::wstring older;
+	std::map<std::wstring, std::string> shownVersions;
+	for (auto it = versions.begin(); it != versions.end(); ++it) {
+		bool indexed = *it == current || m_Db.IsVersionIndexed(*it);
+		if (!indexed && !HasHistory())
+			continue;
+		auto shown = ToWide(*it) + (indexed ? L"" : L"  (not indexed: with " + ToWide(current) + L"'s types)");
+		shownVersions[shown] = *it;
+		dlg.Versions.push_back(shown);
+		if (older.empty() && here != versions.end() && it > here)
+			older = shown;
+	}
+	dlg.Version = older.empty() ? ToWide(current) : older;
+	for (int i = 0; i < m_ToolPanel.Arch.GetCount(); i++) {
+		CString arch;
+		m_ToolPanel.Arch.GetLBText(i, arch);
+		dlg.Architectures.push_back(arch.GetString());
+	}
+	dlg.Architecture = ToWide(report->Arch);
+	dlg.LoadedConfig = m_Config ? m_ConfigPath : std::wstring();
+	dlg.ConfigChoice = m_Config ? CCompareLayoutDlg::Config::Loaded : CCompareLayoutDlg::Config::None;
+	if (dlg.DoModal(m_hWnd) != IDOK)
+		return;
+	auto version = shownVersions.contains(dlg.Version) ? shownVersions[dlg.Version] : ToUtf8(dlg.Version);
+	bool approximate = version != current && !m_Db.IsVersionIndexed(version);
+	auto arch = ToUtf8(dlg.Architecture);
+	std::shared_ptr<KernelConfig const> config;
+	auto fileName = [](std::wstring const& path) { return std::filesystem::path(path).filename().wstring(); };
+	std::wstring configName = L"no .config";
+	if (dlg.ConfigChoice == CCompareLayoutDlg::Config::Loaded && m_Config) {
+		config = std::make_shared<KernelConfig>(*m_Config);
+		configName = fileName(m_ConfigPath);
+	}
+	else if (dlg.ConfigChoice == CCompareLayoutDlg::Config::File) {
+		auto loaded = KernelConfig::Load(std::filesystem::path(dlg.ConfigFile));
+		if (!loaded) {
+			AtlMessageBox(m_hWnd, std::format(L"Cannot read {}", dlg.ConfigFile).c_str(), IDR_MAINFRAME, MB_ICONWARNING);
+			return;
+		}
+		config = std::make_shared<KernelConfig>(std::move(*loaded));
+		configName = fileName(dlg.ConfigFile);
+	}
+	auto reportConfig = report->ConfigPath.empty() ? std::wstring(L"no .config") : fileName(ToWide(report->ConfigPath));
+	auto model = LayoutModelFor(arch, config.get());
+	bool sameConfig = configName == reportConfig;
+	if (version == current && arch == report->Arch && sameConfig) {
+		::MessageBeep(MB_ICONWARNING);
+		SetStatusText(StatusMessage, L"Compare Padding: that's the report's own; pick another version, architecture or .config");
+		return;
+	}
+	// each side named by what differs
+	std::vector<std::wstring> leftParts, rightParts;
+	if (version != current) {
+		leftParts.push_back((approximate ? L"~" : L"") + ToWide(version));
+		rightParts.push_back(ToWide(current));
+	}
+	if (ToWide(model.Name) != report->ModelName || arch != report->Arch) {
+		leftParts.push_back(ToWide(model.Name));
+		rightParts.push_back(report->ModelName);
+	}
+	if (!sameConfig) {
+		leftParts.push_back(configName);
+		rightParts.push_back(reportConfig);
+	}
+	auto join = [](std::vector<std::wstring> const& parts) {
+		std::wstring text;
+		for (auto const& part : parts)
+			text += (text.empty() ? L"" : L", ") + part;
+		return text;
+	};
+	if (m_PaddingJob.joinable()) {
+		m_PaddingJob.request_stop();
+		m_PaddingJob.join();
+	}
+	m_PaddingKey.clear();
+	auto generation = ++m_PaddingGeneration;
+	SetStatusText(StatusMessage, std::format(L"Compare Padding: laying out every struct of {}...", join(leftParts)).c_str());
+	m_PaddingJob = std::jthread([hWnd = m_hWnd, generation, dbPath = m_DbPath, repository = m_Source->Location(), current, version,
+		approximate, arch, model, config, files = AllFiles(), reader = m_Source->CreateReader(), reportRows = report->Rows(),
+		leftName = join(leftParts), rightName = join(rightParts)](std::stop_token stop) mutable {
+		::SetThreadDescription(::GetCurrentThread(), L"Compare padding");
+		auto start = std::chrono::steady_clock::now();
+		auto result = std::make_unique<PaddingCompareResult>();
+		result->Version = current;
+		result->LeftName = leftName;
+		result->RightName = rightName;
+		result->Approximate = approximate;
+		SymbolDb db;
+		if (!db.Open(dbPath))
+			return;
+		std::unique_ptr<ISourceProvider> source;
+		auto progress = [&](size_t done, size_t total) {
+			::PostMessage(hWnd, WM_PADDING_PROGRESS, generation, static_cast<LPARAM>(done * 1000 / std::max<size_t>(total, 1)));
+		};
+		std::vector<CPaddingPage::Row> other;
+		if (!approximate) {
+			// that version's own index: its structs, as the report's were found
+			SymbolKind kinds[] = { SymbolKind::Struct, SymbolKind::Union };
+			auto all = db.DefinitionsOfKinds(version, kinds);
+			std::erase_if(all, [&](DefinitionLocation const& d) { return !IsPaddingCandidate(d.Path, arch, d.Name); });
+			std::unique_ptr<MemberResolver> resolver;
+			if (version == current)
+				resolver = std::make_unique<MemberResolver>(db, version, files, std::move(reader), arch);
+			else {
+				source = OpenSource(repository);
+				if (!source)
+					return;
+				resolver = std::make_unique<MemberResolver>(db, version, [&source, version](std::string const& p) { return source->ReadFileAt(version, p); }, arch);
+			}
+			resolver->Model = model;
+			UseConfig(*resolver, config);
+			other = LayOutAll(*resolver, std::move(all), stop, progress);
+		}
+		else {
+			// the report's files as they are in that version, their structs laid out with this version's types
+			source = OpenSource(repository);
+			if (!source)
+				return;
+			MemberResolver resolver(db, current, files, std::move(reader), arch);
+			resolver.Model = model;
+			UseConfig(resolver, config);
+			std::map<std::string, std::unordered_set<std::string>> byPath;
+			for (auto const& row : reportRows)
+				if (row.Complete)
+					byPath[row.Definition.Path].insert(row.Definition.Name);
+			CParser parser;
+			size_t done = 0;
+			for (auto const& [path, names] : byPath) {
+				if (stop.stop_requested())
+					return;
+				if (++done % 500 == 0) {
+					progress(done, byPath.size());
+					resolver.TrimCaches();
+				}
+				auto text = source->ReadFileAt(version, path);
+				if (!text)
+					continue;
+				std::vector<size_t> starts{ 0 };
+				for (size_t c = 0; c < text->size(); c++)
+					if ((*text)[c] == '\n')
+						starts.push_back(c + 1);
+				for (auto const& d : parser.Parse(*text)) {
+					if ((d.Kind != SymbolKind::Struct && d.Kind != SymbolKind::Union) || !names.contains(d.Name) || d.Line >= starts.size())
+						continue;
+					auto to = d.EndLine + 1 < starts.size() ? starts[d.EndLine + 1] : text->size();
+					auto layout = LayOutDefinition(resolver, text->substr(starts[d.Line], to - starts[d.Line]), d.Kind == SymbolKind::Union);
+					other.push_back(PaddingRow({ path, d.Name, d.Kind, d.Line, d.Column, d.EndLine }, layout));
+				}
+			}
+		}
+		if (stop.stop_requested())
+			return;
+		// matched by file and name (the first of each: #ifdef variants), both laid out completely
+		std::unordered_map<std::string, CPaddingPage::Row const*> others;
+		for (auto const& row : other)
+			others.try_emplace(row.Definition.Path + "|" + row.Definition.Name, &row);
+		std::unordered_set<std::string> seen;
+		for (auto const& row : reportRows) {
+			auto key = row.Definition.Path + "|" + row.Definition.Name;
+			if (!row.Complete || !seen.insert(key).second)
+				continue;
+			auto it = others.find(key);
+			if (it == others.end()) {
+				result->OnlyRight++;
+				continue;
+			}
+			if (!it->second->Complete) {
+				result->Incomplete++;
+				continue;
+			}
+			auto const& o = *it->second;
+			result->Rows.push_back({ row.Definition, { o.Size, o.Wasted(), o.Holes }, { row.Size, row.Wasted(), row.Holes } });
+		}
+		for (auto const& row : other)
+			if (row.Complete && !seen.contains(row.Definition.Path + "|" + row.Definition.Name))
+				result->OnlyLeft++;
+		result->Seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+		if (!stop.stop_requested() && ::PostMessage(hWnd, WM_PADDING_COMPARE_DONE, generation, reinterpret_cast<LPARAM>(result.get())))
+			result.release();
+		});
+}
+
+LRESULT CMainFrame::OnPaddingCompareDone(UINT, WPARAM generation, LPARAM lParam, BOOL&) {
+	std::unique_ptr<PaddingCompareResult> result(reinterpret_cast<PaddingCompareResult*>(lParam));
+	if (generation != m_PaddingGeneration)
+		return 0;
+	if (m_PaddingJob.joinable())
+		m_PaddingJob.join();
+	if (!m_Source || result->Version != m_Source->Version())
+		return 0;
+	int64_t grew = 0;
+	for (auto const& row : result->Rows)
+		grew += row.WasteChange();
+	auto summary = std::format(L"{} \x2192 {}: {} in both, waste {} bytes in all; {} only in {}, {} only in {}, {} not laid out in {}; {:.1f} s{}",
+		result->LeftName, result->RightName, result->Rows.size(), grew >= 0 ? std::format(L"+{}", grew) : std::format(L"\x2212{}", -grew),
+		result->OnlyLeft, result->LeftName, result->OnlyRight, result->RightName, result->Incomplete, result->LeftName, result->Seconds,
+		result->Approximate ? L";  ~: not indexed, its files laid out with this version's types" : L"");
+	auto page = new CPaddingComparePage;
+	page->OnDestroyed = [this](CPaddingComparePage* p) { m_ListPages.erase(p); };
+	page->OnOpen = [this](CPaddingComparePage::Row const& row) {
+		ToSideIfCtrl();
+		NavigateTo(row.Definition.Path, static_cast<int>(row.Definition.Line), static_cast<int>(row.Definition.Column),
+			static_cast<int>(row.Definition.Name.size()));
+	};
+	page->OnContextMenu = [this, page](CPaddingComparePage::Row const* row, POINT pt) {
+		enum : UINT { Open = 1, ShowLayout, ChangedOnly, CopyAll };
+		std::vector<MenuItem> items{ { Open, L"&Go to Definition\tEnter", row != nullptr }, { ShowLayout, L"Struct &Layout", row != nullptr }, {},
+			{ ChangedOnly, L"Show &Changed Only", true, page->ChangedOnly() }, { CopyAll, L"Copy &All" } };
+		switch (TrackMenu(items, pt)) {
+			case Open:
+				ToSideIfCtrl();
+				NavigateTo(row->Definition.Path, static_cast<int>(row->Definition.Line), static_cast<int>(row->Definition.Column),
+					static_cast<int>(row->Definition.Name.size()));
+				break;
+			case ShowLayout:
+				if (auto resolver = Resolver())
+					if (auto layout = resolver->Layout(row->Definition))
+						ShowLayoutPage(row->Definition.Name, std::move(*layout));
+				break;
+			case ChangedOnly:
+				page->SetChangedOnly(!page->ChangedOnly());
+				break;
+			case CopyAll:
+				CopyToClipboard(m_hWnd, page->Text());
+				break;
+		}
+	};
+	auto title = std::format(L"Padding ({} \x2192 {})", result->LeftName, result->RightName);
+	page->Create(Tabs(), title, std::move(summary), std::move(result->Rows), result->LeftName, result->RightName, m_UIFont);
+	m_ListPages.insert(page);
+	Tabs().AddPage(page->m_hWnd, title.c_str(), TabImageFor("padding.h"), page);
+	SetStatusText(StatusMessage, std::format(L"Compare Padding: waste {} bytes in all", grew >= 0 ? std::format(L"+{}", grew) :
+		std::format(L"\x2212{}", -grew)).c_str());
 	page->SetFocus();
 	return 0;
 }
@@ -4015,7 +4398,7 @@ LRESULT CMainFrame::OnTypeHierarchy(WORD, WORD, HWND, BOOL&) {
 }
 
 LRESULT CMainFrame::OnLineChange(WORD, WORD, HWND, BOOL&) {
-	auto view = ActiveView();
+	auto view = FileView();
 	if (!view || !HasHistory())
 		return 0;
 	auto mark = view->BlameAt(view->CurrentLine());
@@ -4053,7 +4436,7 @@ namespace {
 }
 
 LRESULT CMainFrame::OnSymbolHistory(WORD, WORD, HWND, BOOL&) {
-	auto view = ActiveView();
+	auto view = FileView();
 	if (!view || !HasHistory())
 		return 0;
 	// the word at the caret when this file defines it (a function, struct, union, enum, typedef or macro), else the
@@ -4325,7 +4708,7 @@ std::string CMainFrame::BlameOldestVersion() const {
 }
 
 LRESULT CMainFrame::OnBlame(WORD, WORD, HWND, BOOL&) {
-	auto view = ActiveView();
+	auto view = FileView();
 	if (!view || !HasHistory())
 		return 0;
 	if (view->HasBlame()) {
@@ -4820,6 +5203,8 @@ void CMainFrame::SaveSession() {
 			if (!IsViewData(data))
 				continue;
 			auto view = static_cast<CSourceView*>(data);
+			if (CSourceView::IsVirtualPath(view->Path()))
+				continue;   // a macro's expansion isn't a file to reopen
 			auto [line, first] = view->IsLoaded() ? std::pair{ view->CurrentLine(), view->FirstVisibleLine() } : view->DeferredPosition();
 			m_Session += std::format(L"{}\t{}\t{}\t{}\n", ToWide(view->Path()), line, first, group);
 		}
@@ -5804,7 +6189,7 @@ void CMainFrame::ApplyBookmarks(CSourceView* view) {
 }
 
 LRESULT CMainFrame::OnToggleBookmark(WORD, WORD, HWND, BOOL&) {
-	auto view = ActiveView();
+	auto view = FileView();
 	if (!view)
 		return 0;
 	auto line = static_cast<uint32_t>(view->CurrentLine());
@@ -5998,7 +6383,7 @@ LRESULT CMainFrame::OnMoveToGroup(WORD, WORD, HWND, BOOL&) {
 //
 
 LRESULT CMainFrame::OnHeaderSource(WORD, WORD, HWND, BOOL&) {
-	auto view = ActiveView();
+	auto view = FileView();
 	if (!view || !m_Source)
 		return 0;
 	auto const& path = view->Path();

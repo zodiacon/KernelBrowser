@@ -28,6 +28,7 @@
 #include "CompareLayoutDlg.h"
 #include "CommitPage.h"
 #include "PaddingPage.h"
+#include "PaddingComparePage.h"
 #include <Syscalls.h>
 #include "CloneDlg.h"
 #include "IndexesDlg.h"
@@ -235,9 +236,11 @@ public:
 		COMMAND_ID_HANDLER(ID_SEARCH_IOCTLS_TAB, OnIoctlsTab)
 		COMMAND_ID_HANDLER(ID_GO_COMPARE_LAYOUT, OnCompareLayout)
 		COMMAND_ID_HANDLER(ID_GO_PADDING, OnPaddingReport)
+		COMMAND_ID_HANDLER(ID_GO_EXPAND_MACRO, OnExpandMacro)
 		MESSAGE_HANDLER(WM_PADDING_PROGRESS, OnPaddingProgress)
 		MESSAGE_HANDLER(WM_PADDING_DONE, OnPaddingDone)
 		MESSAGE_HANDLER(WM_SYMBOL_HISTORY_DONE, OnSymbolHistoryDone)
+		MESSAGE_HANDLER(WM_PADDING_COMPARE_DONE, OnPaddingCompareDone)
 		MESSAGE_HANDLER(WM_FILE_COMMITS_DONE, OnFileCommitsDone)
 		MESSAGE_HANDLER(WM_HANDLERS_DONE, OnHandlersDone)
 		MESSAGE_HANDLER(WM_COMMIT_DONE, OnCommitDone)
@@ -305,10 +308,12 @@ private:
 	static constexpr UINT WM_PADDING_PROGRESS = WM_APP + 44;  // wParam: the padding generation, lParam: per mille done
 	static constexpr UINT WM_PADDING_DONE = WM_APP + 45;      // wParam: the padding generation, lParam: PaddingResult*
 	static constexpr UINT WM_SYMBOL_HISTORY_DONE = WM_APP + 46;   // wParam: the history generation, lParam: SymbolHistory*
+	static constexpr UINT WM_PADDING_COMPARE_DONE = WM_APP + 47;  // wParam: the padding generation, lParam: PaddingCompareResult*
 	static constexpr UINT WM_CLONE_DONE = WM_APP + 18;        // wParam: git's exit code, lParam: std::wstring* (its last lines)
 
 	struct CloneState {
 		std::atomic<HANDLE> Process{ nullptr };
+		std::atomic<HANDLE> Job{ nullptr };     // the git running and what it started
 		std::atomic<bool> Cancelled{ false };
 		std::wstring Folder;
 	};
@@ -473,6 +478,17 @@ private:
 	UINT_PTR m_PaddingGeneration{ 0 };
 	std::string m_PaddingKey;           // the one being worked out ("" when none)
 	std::unordered_set<CPaddingPage*> m_PaddingPages;
+	// a padding report against another version, architecture or .config (on m_PaddingJob too), in a tab
+	void ComparePadding(CPaddingPage* report);
+	LRESULT OnPaddingCompareDone(UINT, WPARAM, LPARAM, BOOL&);
+	struct PaddingCompareResult {
+		std::string Version;                // the report's
+		std::wstring LeftName, RightName;
+		std::vector<CPaddingComparePage::Row> Rows;
+		size_t OnlyLeft{ 0 }, OnlyRight{ 0 }, Incomplete{ 0 };
+		bool Approximate{ false };
+		double Seconds{ 0 };
+	};
 	// a struct's layout in a tab (an open one shown)
 	void ShowLayoutPage(std::string const& name, StructLayout layout);
 	LRESULT OnCopyLayout(WORD, WORD, HWND, BOOL&);
@@ -571,6 +587,12 @@ private:
 	void CreateTabImages();
 	void SetMenuIcons();
 	CSourceView* ActiveView() const;
+	// the active view when it's a file's (not a macro's expansion): history, blame, bookmarks
+	CSourceView* FileView() const;
+	// Go > Expand Macro: the macro at the caret (or the selection) expanded through the index, in a C view of its own
+	// (its path "<expansion N>/NAME.h": not a file, so not in the session, closed by a version switch)
+	LRESULT OnExpandMacro(WORD, WORD, HWND, BOOL&);
+	int m_Expansions{ 0 };
 	int FindTab(std::string_view path) const;
 	CSourceView* OpenFile(std::string const& path);
 	void PushHistory();

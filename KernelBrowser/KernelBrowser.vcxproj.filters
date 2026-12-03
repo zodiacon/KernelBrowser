@@ -41,6 +41,7 @@
     <ClInclude Include="CompareLayoutDlg.h" />
     <ClInclude Include="CommitPage.h" />
     <ClInclude Include="PaddingPage.h" />
+    <ClInclude Include="PaddingComparePage.h" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="KernelBrowser.rc" />

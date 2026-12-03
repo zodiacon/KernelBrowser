@@ -47,6 +47,10 @@ public:
 	std::pair<std::string, LookupHint> WordAtCaret() const;
 	// the selection if it's within a line, else ""
 	std::string SelectedText() const;
+	// what Expand Macro expands: the selection (any lines), else the word at the caret with its call's arguments
+	std::string ExpansionSource() const;
+	// a view of text that isn't a file (a macro's expansion): its path starts with '<'
+	static bool IsVirtualPath(std::string_view path) noexcept { return path.starts_with('<'); }
 	bool HasSelection() const;
 	// the search results' lines in this file, for the overview ruler
 	void SetResultLines(std::vector<uint32_t> lines);

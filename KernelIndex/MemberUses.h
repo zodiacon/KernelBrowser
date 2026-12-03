@@ -74,6 +74,17 @@ public:
 	// a struct's or union's layout from its definition (x86-64; see StructLayout.h); the lines a .config leaves out
 	// of a file, when one's loaded (each #if's counted otherwise)
 	std::optional<StructLayout> Layout(DefinitionLocation const& definition);
+	// text with its macros expanded through the index (each one's best-ranked definition that fits): the macros in the
+	// text once (OneLevel), and again in what they expand to until none is left (Full; a macro isn't expanded in its
+	// own expansion, as the preprocessor does), with the definitions used, in the order met
+	struct MacroExpansion {
+		std::string OneLevel, Full;
+		std::vector<DefinitionLocation> Macros;
+		bool Truncated{ false };    // too deep or too long: what's left of the text as it was
+	};
+	// (from: the file the text is in: its own macros first, then include/'s and the architecture's headers; tools/,
+	// scripts/, samples/ and other architectures' copies aren't used, nor are C's keywords expanded)
+	MacroExpansion ExpandMacros(std::string_view text, std::string const& from = {});
 	// a definition given as text (another release's, from git): laid out with this resolver's types and macros (each
 	// #if's first branch, or its second on debugging options only); the fields' lines are the body's
 	std::optional<StructLayout> LayoutText(std::string_view text, bool isUnion);
@@ -130,6 +141,21 @@ private:
 	std::optional<std::string> ExpandCall(std::string const& name, std::string const& arguments);
 	// an object-like macro's body (comments out, one line), nullopt when the index has none of the name
 	std::optional<std::string> ObjectMacro(std::string const& name);
+	// the same, and a function-like one's call expanded, with the definition used
+	std::optional<std::pair<std::string, DefinitionLocation>> ObjectMacroDefinition(std::string const& name,
+		std::vector<DefinitionLocation> const& definitions);
+	std::optional<std::pair<std::string, DefinitionLocation>> ExpandCallDefinition(std::string const& name, std::string const& arguments,
+		std::vector<DefinitionLocation> const& definitions);
+	// a name's macros for ExpandMacros, the best first (cached for one expansion)
+	std::vector<DefinitionLocation> const& ExpansionMacros(std::string const& name);
+	std::string m_ExpandFrom;
+	std::unordered_map<std::string, std::vector<DefinitionLocation>> m_ExpansionMacros;
+	// whether a line of a file is compiled: the .config's #ifs when one's loaded (InactiveLines), else each #if's
+	// first branch, or the next when it's on debugging options only (as layouts take them); cached for one expansion
+	bool LineActive(std::string const& path, uint32_t line);
+	std::unordered_map<std::string, std::vector<bool>> m_ActiveLines;
+	std::string ExpandText(std::string_view text, std::vector<std::string>& hidden, int depth, size_t& budget, bool once,
+		MacroExpansion& result);
 	// a definition made by a macro's call (its name isn't in its line's text): the call expanded
 	std::optional<std::string> GeneratedText(DefinitionLocation const& definition);
 	EvalContext Evaluation(int depth);
@@ -159,6 +185,9 @@ private:
 // samples/, scripts/, Documentation/), and of arch/ only the architecture's; not the tracing headers' (TRACE_EVENT's
 // trace_event_raw_ and trace_event_data_offsets_ structs, which can't be laid out from their macros)
 bool IsPaddingCandidate(std::string_view path, std::string_view arch, std::string_view name = {});
+
+// C on one line (a macro's expansion) in lines: a statement's ';', a block's braces (indented by tabs); spaces collapsed
+std::string FormatExpandedCode(std::string_view code);
 
 // Where a struct (or union) is a member's type: embedded (struct foo x;) or pointed to (struct foo *p;); and its own
 // members whose type is a struct, union or typedef (what it contains)

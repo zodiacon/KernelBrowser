@@ -32,6 +32,10 @@ public:
 	std::function<void(Row const&)> OnOpen;
 	std::function<void(Row const*, POINT screen)> OnContextMenu;     // no row: below the rows
 	std::string Key;
+	// what it was made with (Compare With: the other side's choices start from these)
+	std::string Version, Arch, ConfigPath;
+	std::wstring ModelName;
+	std::vector<Row> const& Rows() const noexcept { return m_Rows; }
 
 	HWND Create(HWND parent, std::wstring title, std::wstring summary, std::vector<Row> rows, HFONT font) {
 		m_Title = std::move(title);

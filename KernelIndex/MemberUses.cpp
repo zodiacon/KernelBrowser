@@ -1028,19 +1028,22 @@ namespace {
 }
 
 std::optional<std::string> MemberResolver::ExpandCall(std::string const& name, std::string const& arguments) {
-	for (auto const& d : Definitions(name)) {
-		if (d.Kind != SymbolKind::Macro)
-			continue;
-		// the macro's comments out: struct_group's __struct_group(/* no tag */, NAME, /* no attrs */, ...) would put
-		// them where a declarator's name goes
-		if (auto expansion = ExpandMacro(StripComments(MacroText(d)), arguments))
-			return expansion;
-	}
+	// the macro's comments out: struct_group's __struct_group(/* no tag */, NAME, /* no attrs */, ...) would put them
+	// where a declarator's name goes
+	if (auto found = ExpandCallDefinition(name, arguments, Definitions(name)))
+		return std::move(found->first);
 	return std::nullopt;
 }
 
 std::optional<std::string> MemberResolver::ObjectMacro(std::string const& name) {
-	for (auto const& d : Definitions(name)) {
+	if (auto found = ObjectMacroDefinition(name, Definitions(name)))
+		return std::move(found->first);
+	return std::nullopt;
+}
+
+std::optional<std::pair<std::string, DefinitionLocation>> MemberResolver::ObjectMacroDefinition(std::string const& name,
+	std::vector<DefinitionLocation> const& definitions) {
+	for (auto const& d : definitions) {
 		if (d.Kind != SymbolKind::Macro)
 			continue;
 		// #define NAME body (not NAME(...)), the continuations joined
@@ -1052,9 +1055,296 @@ std::optional<std::string> MemberResolver::ObjectMacro(std::string const& name) 
 		std::string body;
 		for (char c : std::string_view(text).substr(at + name.size()))
 			body += c == '\\' || c == '\n' || c == '\r' || c == '\t' ? ' ' : c;
-		return body;
+		return std::pair{ std::move(body), d };
 	}
 	return std::nullopt;
+}
+
+std::optional<std::pair<std::string, DefinitionLocation>> MemberResolver::ExpandCallDefinition(std::string const& name,
+	std::string const& arguments, std::vector<DefinitionLocation> const& definitions) {
+	for (auto const& d : definitions) {
+		if (d.Kind != SymbolKind::Macro)
+			continue;
+		if (auto expansion = ExpandMacro(StripComments(MacroText(d)), arguments))
+			return std::pair{ std::move(*expansion), d };
+	}
+	return std::nullopt;
+}
+
+std::vector<DefinitionLocation> const& MemberResolver::ExpansionMacros(std::string const& name) {
+	if (auto it = m_ExpansionMacros.find(name); it != m_ExpansionMacros.end())
+		return it->second;
+	static constexpr std::string_view keywords[] = { "auto", "break", "case", "char", "const", "continue", "default", "do", "double",
+		"else", "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short",
+		"signed", "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "_Bool",
+		"bool", "true", "false", "typeof", "__typeof__", "asm", "__asm__", "__attribute__", "_Static_assert", "static_assert" };
+	auto& found = m_ExpansionMacros[name];
+	if (std::ranges::find(keywords, name) != std::end(keywords))
+		return found;
+	// the file's own first, then include/ (and the architecture's), then other headers, then .c files
+	auto score = [&](DefinitionLocation const& d) -> int {
+		std::string_view p = d.Path;
+		if (p == m_ExpandFrom)
+			return 0;
+		if (p.starts_with("include/") || p.starts_with("arch/" + m_Arch + "/include/"))
+			return 1;
+		return p.ends_with(".h") ? 2 : 3;
+	};
+	for (auto const& d : Definitions(name)) {
+		if (d.Kind != SymbolKind::Macro)
+			continue;
+		std::string_view p = d.Path;
+		bool elsewhere = p.starts_with("tools/") || p.starts_with("scripts/") || p.starts_with("samples/") ||
+			p.starts_with("Documentation/") || p.starts_with("usr/") || (p.starts_with("arch/") && !p.starts_with("arch/" + m_Arch + "/"));
+		if (!elsewhere)
+			found.push_back(d);
+	}
+	// those the #ifs leave out last (unlikely()'s branch profiling one, CONFIG_TRACE_BRANCH_PROFILING's)
+	std::ranges::stable_sort(found, [&](DefinitionLocation const& a, DefinitionLocation const& b) {
+		auto ka = std::pair{ LineActive(a.Path, a.Line) ? 0 : 1, score(a) };
+		auto kb = std::pair{ LineActive(b.Path, b.Line) ? 0 : 1, score(b) };
+		return ka < kb;
+		});
+	return found;
+}
+
+bool MemberResolver::LineActive(std::string const& path, uint32_t line) {
+	auto it = m_ActiveLines.find(path);
+	if (it == m_ActiveLines.end()) {
+		std::vector<bool> active;
+		if (auto file = File(path)) {
+			active.assign(file->Lines.size(), true);
+			if (InactiveLines) {
+				for (auto [first, last] : InactiveLines(path, file->Text))
+					for (auto l = first; l <= last && l < active.size(); l++)
+						active[l] = false;
+			}
+			else {
+				// each #if: its first branch, or the next when it's on debugging options only (DebugOnlyCondition)
+				struct Level {
+					bool Parent, Taken, Active;
+				};
+				std::vector<Level> levels;
+				auto current = [&] { return levels.empty() || levels.back().Active; };
+				for (size_t l = 0; l < file->Lines.size(); l++) {
+					std::string joined(file->Lines[l]);
+					std::string_view text = joined;
+					auto hash = text.find_first_not_of(" \t");
+					if (hash != std::string_view::npos && text[hash] == '#') {
+						// the directive with its continuation lines (#if a \ && b)
+						for (auto next = l + 1; !joined.empty() && joined.back() == '\\' && next < file->Lines.size(); next++) {
+							joined.pop_back();
+							joined += " " + std::string(file->Lines[next]);
+						}
+						text = joined;
+						auto rest = text.substr(text.find_first_not_of(" \t", hash + 1) == std::string_view::npos ? text.size() :
+							text.find_first_not_of(" \t", hash + 1));
+						if (rest.starts_with("if")) {
+							bool first = !DebugOnlyCondition(rest).value_or(false);
+							levels.push_back({ current(), first, current() && first });
+						}
+						else if (rest.starts_with("elif") && !levels.empty()) {
+							auto& top = levels.back();
+							bool take = !top.Taken && !DebugOnlyCondition(std::string("if") + std::string(rest.substr(4))).value_or(false);
+							top.Taken = top.Taken || take;
+							top.Active = top.Parent && take;
+						}
+						else if (rest.starts_with("else") && !levels.empty()) {
+							auto& top = levels.back();
+							top.Active = top.Parent && !top.Taken;
+							top.Taken = true;
+						}
+						else if (rest.starts_with("endif") && !levels.empty())
+							levels.pop_back();
+					}
+					active[l] = current();
+				}
+			}
+		}
+		it = m_ActiveLines.emplace(path, std::move(active)).first;
+	}
+	return line >= it->second.size() || it->second[line];
+}
+
+MemberResolver::MacroExpansion MemberResolver::ExpandMacros(std::string_view text, std::string const& from) {
+	m_ExpandFrom = from;
+	m_ExpansionMacros.clear();
+	m_ActiveLines.clear();
+	MacroExpansion result;
+	auto code = StripComments(text);
+	std::vector<std::string> hidden;
+	size_t budget = 400'000;    // the expansion's length, at most
+	MacroExpansion once;
+	result.OneLevel = ExpandText(code, hidden, 0, budget, true, once);
+	budget = 400'000;
+	result.Full = ExpandText(code, hidden, 0, budget, false, result);
+	return result;
+}
+
+std::string MemberResolver::ExpandText(std::string_view text, std::vector<std::string>& hidden, int depth, size_t& budget, bool once,
+	MacroExpansion& result) {
+	std::string out;
+	for (size_t i = 0; i < text.size();) {
+		char c = text[i];
+		// a literal as it is
+		if (c == '"' || c == '\'') {
+			auto end = i + 1;
+			while (end < text.size() && text[end] != c) {
+				if (text[end] == '\\')
+					end++;
+				end++;
+			}
+			end = std::min(end + 1, text.size());
+			out += text.substr(i, end - i);
+			i = end;
+			continue;
+		}
+		if (!IsIdentStart(c) || (i > 0 && IsIdentChar(text[i - 1]))) {
+			// (a number's 0x1f or 15e3 isn't a name)
+			out += c;
+			i++;
+			continue;
+		}
+		auto end = i;
+		while (end < text.size() && IsIdentChar(text[end]))
+			end++;
+		std::string name(text.substr(i, end - i));
+		bool blocked = depth > 64 || budget == 0 || std::ranges::find(hidden, name) != hidden.end();
+		if (depth > 64 || budget == 0)
+			result.Truncated = true;
+		// a call: the arguments to its ')'
+		auto open = end;
+		while (open < text.size() && (text[open] == ' ' || text[open] == '\t' || text[open] == '\n' || text[open] == '\r'))
+			open++;
+		std::optional<std::pair<std::string, DefinitionLocation>> expansion;
+		size_t after = end;
+		if (!blocked && open < text.size() && text[open] == '(') {
+			int nesting = 0;
+			size_t close = std::string_view::npos;
+			char quote = 0;
+			for (auto k = open; k < text.size(); k++) {
+				if (quote) {
+					if (text[k] == '\\')
+						k++;
+					else if (text[k] == quote)
+						quote = 0;
+				}
+				else if (text[k] == '"' || text[k] == '\'')
+					quote = text[k];
+				else if (text[k] == '(')
+					nesting++;
+				else if (text[k] == ')' && --nesting == 0) {
+					close = k;
+					break;
+				}
+			}
+			if (close != std::string_view::npos) {
+				expansion = ExpandCallDefinition(name, std::string(text.substr(open + 1, close - open - 1)), ExpansionMacros(name));
+				if (expansion)
+					after = close + 1;
+			}
+		}
+		if (!blocked && !expansion)
+			expansion = ObjectMacroDefinition(name, ExpansionMacros(name));
+		if (!expansion) {
+			out += name;
+			i = end;
+			continue;
+		}
+		if (std::ranges::none_of(result.Macros, [&](DefinitionLocation const& d) { return d.Name == name; }))
+			result.Macros.push_back(expansion->second);
+		auto const& body = expansion->first;
+		budget = budget > body.size() ? budget - body.size() : 0;
+		if (once)
+			out += body;
+		else {
+			// rescanned, the macro hidden in it
+			hidden.push_back(name);
+			out += ExpandText(body, hidden, depth + 1, budget, false, result);
+			hidden.pop_back();
+		}
+		i = after;
+	}
+	return out;
+}
+
+std::string FormatExpandedCode(std::string_view code) {
+	// spaces collapsed (not in literals); a line after each ';' outside parentheses, and around braces
+	std::string out;
+	int indent = 0, parens = 0;
+	std::vector<int> outerParens;   // a block's (a statement expression's: ({ ... })) parentheses outside it
+	bool lineStart = true;
+	auto newline = [&] {
+		while (!out.empty() && out.back() == ' ')
+			out.pop_back();
+		if (!out.empty() && out.back() != '\n')
+			out += '\n';
+		lineStart = true;
+	};
+	auto put = [&](std::string_view s) {
+		if (lineStart) {
+			out.append(static_cast<size_t>(std::max(indent, 0)), '\t');
+			lineStart = false;
+		}
+		out += s;
+	};
+	for (size_t i = 0; i < code.size(); i++) {
+		char c = code[i];
+		if (c == '"' || c == '\'') {
+			auto end = i + 1;
+			while (end < code.size() && code[end] != c) {
+				if (code[end] == '\\')
+					end++;
+				end++;
+			}
+			end = std::min(end + 1, code.size());
+			put(code.substr(i, end - i));
+			i = end - 1;
+			continue;
+		}
+		if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+			if (!lineStart && !out.empty() && out.back() != ' ' && out.back() != '(')
+				out += ' ';
+			continue;
+		}
+		if (c == '(')
+			parens++;
+		else if (c == ')')
+			parens = std::max(0, parens - 1);
+		if (c == '{') {
+			if (!lineStart && !out.empty() && out.back() != ' ' && out.back() != '(')
+				out += ' ';
+			put("{");
+			outerParens.push_back(parens);
+			parens = 0;
+			indent++;
+			newline();
+			continue;
+		}
+		if (c == '}') {
+			newline();
+			indent--;
+			put("}");
+			if (!outerParens.empty()) {
+				parens = outerParens.back();
+				outerParens.pop_back();
+			}
+			// } else, } while (0), }; stay on the line; otherwise a new one
+			auto next = code.find_first_not_of(" \t\r\n", i + 1);
+			if (next == std::string_view::npos || (code[next] != ';' && code[next] != ',' && code[next] != ')' &&
+				!code.substr(next).starts_with("while") && !code.substr(next).starts_with("else")))
+				newline();
+			continue;
+		}
+		if (c == ')' && !out.empty() && out.back() == ' ')
+			out.pop_back();
+		put(std::string_view(&code[i], 1));
+		if (c == ';' && parens == 0)
+			newline();
+	}
+	while (!out.empty() && (out.back() == ' ' || out.back() == '\n'))
+		out.pop_back();
+	return out;
 }
 
 std::optional<std::string> MemberResolver::GeneratedText(DefinitionLocation const& definition) {

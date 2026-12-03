@@ -880,7 +880,8 @@ bool IsDebugOption(std::string_view name) {
 		return true;
 	static constexpr std::string_view prefixes[] = { "LOCKDEP", "LOCK_STAT", "PROVE_", "KASAN", "KCSAN", "KMSAN", "KFENCE",
 		"KCOV", "GCOV", "UBSAN", "KMEMLEAK", "PAGE_OWNER", "PAGE_POISONING", "PREEMPT_RT", "TRACE_IRQFLAGS", "DEBUG_",
-		"FAULT_INJECTION", "FAIL_", "KUNIT", "RANDSTRUCT", "LATENCYTOP", "LOCK_TORTURE", "RCU_TORTURE", "TORTURE" };
+		"FAULT_INJECTION", "FAIL_", "KUNIT", "RANDSTRUCT", "LATENCYTOP", "LOCK_TORTURE", "RCU_TORTURE", "TORTURE",
+		"TRACE_BRANCH_PROFILING", "PROFILE_ALL_BRANCHES", "PROFILE_ANNOTATED_BRANCHES" };
 	return std::ranges::any_of(prefixes, [&](std::string_view p) { return name.starts_with(p); });
 }
 
@@ -888,6 +889,30 @@ bool IsDebugOption(std::string_view name) {
 std::optional<bool> DebugOnlyCondition(std::string_view directive) {
 	bool negative = directive.starts_with("ifndef");
 	auto condition = directive.substr(directive.starts_with("ifdef") || directive.starts_with("ifndef") ? 6 : 2);
+	// a conjunction one of whose terms needs a debugging option on (#if defined(CONFIG_TRACE_BRANCH_PROFILING) &&
+	// !defined(DISABLE_BRANCH_PROFILING)): false with them off, whatever the others are
+	if (!directive.starts_with("ifdef") && !negative && condition.find("||") == std::string_view::npos &&
+		condition.find("&&") != std::string_view::npos) {
+		for (size_t from = 0; from <= condition.size();) {
+			auto end = condition.find("&&", from);
+			auto term = condition.substr(from, end == std::string_view::npos ? std::string_view::npos : end - from);
+			from = end == std::string_view::npos ? condition.size() + 1 : end + 2;
+			if (term.find('!') != std::string_view::npos)
+				continue;
+			for (size_t i = 0; i < term.size();) {
+				if (!IsIdentStart(term[i]) || (i > 0 && IsIdentChar(term[i - 1]))) {
+					i++;
+					continue;
+				}
+				auto start = i;
+				while (i < term.size() && IsIdentChar(term[i]))
+					i++;
+				auto word = term.substr(start, i - start);
+				if (word.starts_with("CONFIG_") && IsDebugOption(word))
+					return true;
+			}
+		}
+	}
 	int names = 0, debug = 0;
 	for (size_t i = 0; i < condition.size();) {
 		if (!IsIdentStart(condition[i]) || (i > 0 && IsIdentChar(condition[i - 1]))) {

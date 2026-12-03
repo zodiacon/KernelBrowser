@@ -116,6 +116,7 @@
     <ClInclude Include="CompareLayoutDlg.h" />
     <ClInclude Include="CommitPage.h" />
     <ClInclude Include="PaddingPage.h" />
+    <ClInclude Include="PaddingComparePage.h" />
     <ClInclude Include="LayoutPage.h" />
     <ClInclude Include="MainFrm.h" />
     <ClInclude Include="OutlineView.h" />

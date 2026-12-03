@@ -238,7 +238,12 @@ TEST(Layout, DebugOptions) {
 	EXPECT_EQ(DebugOnlyCondition("if !IS_ENABLED(CONFIG_KASAN)"), std::optional<bool>(false));
 	EXPECT_EQ(DebugOnlyCondition("if defined(CONFIG_LOCKDEP) || defined(CONFIG_DEBUG_X)"), std::optional<bool>(true));
 	EXPECT_FALSE(DebugOnlyCondition("ifdef CONFIG_SMP").has_value());
-	EXPECT_FALSE(DebugOnlyCondition("if defined(CONFIG_LOCKDEP) && defined(CONFIG_SMP)").has_value());
+	// a conjunction needing a debugging option on is false with them off, whatever the rest is
+	EXPECT_EQ(DebugOnlyCondition("if defined(CONFIG_LOCKDEP) && defined(CONFIG_SMP)"), std::optional<bool>(true));
+	EXPECT_EQ(DebugOnlyCondition("if defined(CONFIG_TRACE_BRANCH_PROFILING) && !defined(DISABLE_BRANCH_PROFILING) && !defined(__CHECKER__)"),
+		std::optional<bool>(true));
+	EXPECT_FALSE(DebugOnlyCondition("if !defined(CONFIG_LOCKDEP) && defined(CONFIG_SMP)").has_value());
+	EXPECT_FALSE(DebugOnlyCondition("if defined(CONFIG_LOCKDEP) || defined(CONFIG_SMP)").has_value());
 	// struct mutex's shape, without a .config: the debugging fields out, the spinning one in
 	LayoutOracle none;
 	auto mutex = LayOut("\tlong owner;\n#ifdef CONFIG_MUTEX_SPIN_ON_OWNER\n\tint osq;\n#endif\n#ifdef CONFIG_DEBUG_MUTEXES\n\tvoid *magic;\n#endif\n"
