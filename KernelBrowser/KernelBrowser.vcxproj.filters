@@ -73,6 +73,9 @@
     <Image Include="res\file_text.ico">
       <Filter>Icons</Filter>
     </Image>
+    <Image Include="res\file_asm.ico">
+      <Filter>Icons</Filter>
+    </Image>
     <Image Include="res\file_xml.ico">
       <Filter>Icons</Filter>
     </Image>

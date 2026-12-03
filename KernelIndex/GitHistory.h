@@ -97,9 +97,19 @@ std::optional<std::string> GitCommitText(std::string const& repository, std::str
 std::vector<FileChange> FunctionChanges(std::string const& repository, std::vector<std::string> const& versions,
 	std::string const& path, std::string const& function);
 // The same for any definition of the kinds given (a struct or union, an enum, a typedef, a macro...); each change
-// carries the definitions' text in both versions (Text, PreviousText), so a struct's can be laid out in each
+// carries the definitions' text in both versions (Text, PreviousText), so a struct's can be laid out in each. Where it
+// first appears in a version, the files changed since the version before are looked through for one defining it
+// there: it moved (a Renamed change, its PreviousPath that file) and its history goes on from it
 std::vector<FileChange> DefinitionChanges(std::string const& repository, std::vector<std::string> const& versions,
 	std::string const& path, std::string const& name, std::vector<SymbolKind> const& kinds);
+
+// A definition's text in another version: the file at path in currentVersion as it was in version (through a
+// rename), else the file it moved from (as DefinitionChanges finds it); nullopt when neither defines it
+struct DefinitionText {
+	std::string Path, Text;
+};
+std::optional<DefinitionText> GitDefinitionAt(std::string const& repository, std::string const& version,
+	std::string const& currentVersion, std::string const& path, std::string const& name, std::vector<SymbolKind> const& kinds);
 
 // A commit: who, when, its message and the files it changed (against its first parent; a root commit's against
 // nothing), with the lines added and removed in each (the first MaxStatFiles files; binary ones have none)

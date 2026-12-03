@@ -34,6 +34,8 @@ IDI_HISTORY             ICON                    "res\\history.ico"
 IDI_CLONE               ICON                    "res\\Clone.ico"
 IDI_HEADER_SOURCE       ICON                    "res\\header-source.ico"
 
+IDI_FILE_ASM            ICON                    "res\\file_asm.ico"
+
 /////////////////////////////////////////////////////////////////////////////
 // Menu
 
@@ -288,7 +290,7 @@ BEGIN
     COMBOBOX        IDC_COMPARE_CONFIG,68,66,244,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     EDITTEXT        IDC_COMPARE_FILE,68,84,216,12,ES_AUTOHSCROLL
     PUSHBUTTON      "...",IDC_COMPARE_BROWSE,288,83,24,14
-    LTEXT           "Only indexed versions are listed: another version's layout needs its index.",IDC_STATIC,8,102,304,10
+    LTEXT           "A version that isn't indexed is laid out with this one's types: approximate.",IDC_STATIC,8,102,304,10
     DEFPUSHBUTTON   "Compare",IDOK,206,116,50,14
     PUSHBUTTON      "Cancel",IDCANCEL,262,116,50,14
 END

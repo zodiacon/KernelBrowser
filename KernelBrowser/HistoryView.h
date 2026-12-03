@@ -62,7 +62,7 @@ public:
 			auto const& c = m_Changes[i];
 			m_List.InsertItem(i, ToWide(c.Version).c_str());
 			m_List.SetItemText(i, 1, c.Type == FileChange::Kind::Added ? L"added" : c.Type == FileChange::Kind::Removed ? L"removed" :
-				c.Type == FileChange::Kind::Renamed ? L"renamed" : L"changed");
+				c.Type == FileChange::Kind::Renamed ? (m_Symbol.empty() ? L"renamed" : L"moved") : L"changed");
 			// the older version, and the file's path there when it was another
 			auto previous = c.Previous;
 			if (!c.PreviousPath.empty() && !c.Path.empty() && c.PreviousPath != c.Path)

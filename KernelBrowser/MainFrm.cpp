@@ -57,8 +57,10 @@ namespace {
 	}
 
 	// the tabs' icons, in the order CreateTabImages adds them
-	enum TabImage { TabImageC, TabImageH, TabImageCpp, TabImageText, TabImageScript, TabImageXml, TabImageBinary, TabImageDocument };
-	constexpr int TabImageIcons[] = { IDI_FILE_C, IDI_FILE_H, IDI_FILE_CPP, IDI_FILE_TEXT, IDI_FILE_SCRIPT, IDI_FILE_XML, IDI_FILE_BINARY, IDI_FILE_HELP };
+	enum TabImage { TabImageC, TabImageH, TabImageCpp, TabImageText, TabImageScript, TabImageXml, TabImageBinary, TabImageDocument,
+		TabImageAsm };
+	constexpr int TabImageIcons[] = { IDI_FILE_C, IDI_FILE_H, IDI_FILE_CPP, IDI_FILE_TEXT, IDI_FILE_SCRIPT, IDI_FILE_XML, IDI_FILE_BINARY, IDI_FILE_HELP,
+		IDI_FILE_ASM };
 
 	// the commands' icons: in the menus, the palette (and the tool bar's, ToolBarButtons)
 	constexpr std::pair<UINT, int> CommandIcons[] = {
@@ -80,6 +82,8 @@ namespace {
 			return TabImageH;
 		if (any({ "cpp", "cc", "cxx", "hpp", "hh", "hxx" }))
 			return TabImageCpp;
+		if (any({ "S", "s", "asm" }))
+			return TabImageAsm;
 		if (any({ "sh", "bash", "py", "pl", "pm", "awk", "sed", "tc", "bpf", "rb", "lua" }))
 			return TabImageScript;
 		// markup and structured data: device trees, bindings, XML, JSON
@@ -90,7 +94,7 @@ namespace {
 			return TabImageBinary;
 		if (ext == "rst")
 			return TabImageDocument;
-		return TabImageText;   // Makefiles, Kconfig, .S, .txt...
+		return TabImageText;   // Makefiles, Kconfig, .txt...
 	}
 
 	std::wstring FormatCount(size_t n) {
@@ -3595,6 +3599,18 @@ std::unique_ptr<MemberResolver> CMainFrame::MakeResolver(std::string const& vers
 }
 
 namespace {
+	// a struct's or union's definition from another version's text (typedef struct { } name too; not an enum's)
+	std::optional<StructLayout> LayOutDefinition(MemberResolver& resolver, std::string const& text, bool isUnion) {
+		auto open = text.find('{');
+		if (text.empty() || open == std::string::npos)
+			return std::nullopt;
+		auto head = std::string_view(text).substr(0, open);
+		bool u = isUnion || (head.find("union") != std::string_view::npos && head.find("struct") == std::string_view::npos);
+		if (head.find("enum") != std::string_view::npos && head.find("struct") == std::string_view::npos && !u)
+			return std::nullopt;
+		return resolver.LayoutText(text, u);
+	}
+
 	std::wstring LayoutSizeText(StructLayout const& layout) {
 		if (!layout.Complete)
 			return std::format(L"stops at {}", ToWide(layout.Unknown));
@@ -3613,22 +3629,29 @@ LRESULT CMainFrame::OnCompareLayout(WORD, WORD, HWND, BOOL&) {
 	auto right = std::move(found->second);
 	auto const current = m_Source->Version();
 
-	// what with: the indexed versions (the one before this first), the architectures, the .config
+	// what with: the versions (the one before this first; one that isn't indexed is laid out from its text with this
+	// version's types: approximate), the architectures, the .config
 	CCompareLayoutDlg dlg;
 	dlg.What = std::format(L"Compare the layout of {} as it's shown now ({}; {}) with:", ToWide(name), ToWide(current),
 		ToWide(LayoutAssumption()));
 	auto versions = m_Source->Versions();
 	auto here = std::ranges::find(versions, current);
 	std::wstring older;
+	std::map<std::wstring, std::string> shownVersions;     // as the dialog lists them -> the version
 	for (auto it = versions.begin(); it != versions.end(); ++it) {
-		if (*it != current && !m_Db.IsVersionIndexed(*it))
+		bool indexed = *it == current || m_Db.IsVersionIndexed(*it);
+		if (!indexed && !HasHistory())
 			continue;
-		dlg.Versions.push_back(ToWide(*it));
+		auto shown = ToWide(*it) + (indexed ? L"" : L"  (not indexed: with " + ToWide(current) + L"'s types)");
+		shownVersions[shown] = *it;
+		dlg.Versions.push_back(shown);
 		if (older.empty() && here != versions.end() && it > here)
-			older = ToWide(*it);
+			older = shown;
 	}
-	if (dlg.Versions.empty())
+	if (dlg.Versions.empty()) {
 		dlg.Versions.push_back(ToWide(current));
+		shownVersions[ToWide(current)] = current;
+	}
 	dlg.Version = older.empty() ? ToWide(current) : older;
 	for (int i = 0; i < m_ToolPanel.Arch.GetCount(); i++) {
 		CString arch;
@@ -3641,7 +3664,8 @@ LRESULT CMainFrame::OnCompareLayout(WORD, WORD, HWND, BOOL&) {
 	if (dlg.DoModal(m_hWnd) != IDOK)
 		return 0;
 
-	auto version = ToUtf8(dlg.Version);
+	auto version = shownVersions.contains(dlg.Version) ? shownVersions[dlg.Version] : ToUtf8(dlg.Version);
+	bool approximate = version != current && !m_Db.IsVersionIndexed(version);
 	auto arch = ToUtf8(dlg.Architecture);
 	std::shared_ptr<KernelConfig const> config;
 	auto fileName = [](std::wstring const& path) { return std::filesystem::path(path).filename().wstring(); };
@@ -3675,10 +3699,25 @@ LRESULT CMainFrame::OnCompareLayout(WORD, WORD, HWND, BOOL&) {
 	}
 
 	CWaitCursor wait;
-	auto resolver = MakeResolver(version, arch, config);
-	auto left = resolver->TypeLayout({ name, true });
-	if (!left)
-		left = resolver->TypeLayout({ name, false });
+	// a version that isn't indexed: its definition's text from git (where the one shown now is, or the file it moved
+	// from), laid out with this version's types
+	auto resolver = MakeResolver(approximate ? current : version, arch, config);
+	std::optional<StructLayout> left;
+	if (approximate) {
+		auto isUnion = std::ranges::any_of(m_Db.FindDefinitions(current, name), [&](DefinitionLocation const& d) {
+			return d.Kind == SymbolKind::Union && d.Path == right.Path; });
+		if (auto text = GitDefinitionAt(m_Source->Location(), version, current, right.Path, name,
+			{ SymbolKind::Struct, SymbolKind::Union, SymbolKind::Typedef })) {
+			left = LayOutDefinition(*resolver, text->Text, isUnion);
+			if (left)
+				left->Path = text->Path;
+		}
+	}
+	else {
+		left = resolver->TypeLayout({ name, true });
+		if (!left)
+			left = resolver->TypeLayout({ name, false });
+	}
 	if (!left) {
 		::MessageBeep(MB_ICONWARNING);
 		SetStatusText(StatusMessage, std::format(L"Compare Layout: {} isn't known in {} ({})", ToWide(name), ToWide(version),
@@ -3689,7 +3728,7 @@ LRESULT CMainFrame::OnCompareLayout(WORD, WORD, HWND, BOOL&) {
 	// each side named by what differs
 	std::vector<std::wstring> leftParts, rightParts;
 	if (version != current) {
-		leftParts.push_back(ToWide(version));
+		leftParts.push_back((approximate ? L"~" : L"") + ToWide(version));
 		rightParts.push_back(ToWide(current));
 	}
 	auto leftModel = resolver->Model.Name, rightModel = LayoutModel().Name;
@@ -3711,9 +3750,11 @@ LRESULT CMainFrame::OnCompareLayout(WORD, WORD, HWND, BOOL&) {
 	auto diff = CompareLayouts(*left, right);
 	auto summary = std::format(L"{}: {}  \x2192  {}: {};  {} added, {} removed, {} moved, {} resized, {} retyped", leftName,
 		LayoutSizeText(*left), rightName, LayoutSizeText(right), diff.Added, diff.Removed, diff.Moved, diff.Resized, diff.Retyped);
+	if (approximate)
+		summary += std::format(L";  ~: {} isn't indexed, laid out with {}'s types", ToWide(version), ToWide(current));
 
-	auto key = std::format("{}|{}|{}|{}|{}|{}|{}", name, version, leftModel, ToUtf8(configName), current, rightModel,
-		m_Config ? ToUtf8(m_ConfigPath) : std::string());
+	auto key = std::format("{}|{}|{}|{}|{}|{}|{}|{}", name, version, leftModel, ToUtf8(configName), current, rightModel,
+		m_Config ? ToUtf8(m_ConfigPath) : std::string(), approximate);
 	for (auto page : m_LayoutComparePages)
 		if (page->Key == key && ShowListPage(page))
 			return 0;
@@ -3958,22 +3999,35 @@ LRESULT CMainFrame::OnSymbolHistory(WORD, WORD, HWND, BOOL&) {
 			resolver.Model = model;
 			UseConfig(resolver, config);
 			result->Model = model.Name;
-			// a typedef's only when it's a struct's or union's
-			auto layOut = [&](std::string const& text) -> std::optional<StructLayout> {
+			// each version's own types when it's indexed (its files read through a provider of the job's own), else this
+			// version's (approximate)
+			std::unique_ptr<ISourceProvider> source;
+			std::unordered_map<std::string, std::unique_ptr<MemberResolver>> resolvers;
+			auto resolverFor = [&](std::string const& v) -> MemberResolver* {
+				if (v == version || !db.IsVersionIndexed(v))
+					return nullptr;
+				auto& r = resolvers[v];
+				if (!r) {
+					if (!source)
+						source = OpenSource(repository);
+					if (!source)
+						return nullptr;
+					r = std::make_unique<MemberResolver>(db, v, [&source, v](std::string const& p) { return source->ReadFileAt(v, p); }, arch);
+					r->Model = model;
+					UseConfig(*r, config);
+				}
+				return r.get();
+			};
+			auto layOut = [&](std::string const& text, std::string const& v, std::vector<bool>& exact) -> std::optional<StructLayout> {
+				auto own = text.empty() ? nullptr : resolverFor(v);
+				exact.push_back(own != nullptr || v == version);
 				if (text.empty() || stop.stop_requested())
 					return std::nullopt;
-				auto open = text.find('{');
-				if (open == std::string::npos)
-					return std::nullopt;
-				auto head = std::string_view(text).substr(0, open);
-				bool u = isUnion || (head.find("union") != std::string_view::npos && head.find("struct") == std::string_view::npos);
-				if (head.find("enum") != std::string_view::npos && head.find("struct") == std::string_view::npos && !u)
-					return std::nullopt;
-				return resolver.LayoutText(text, u);
+				return LayOutDefinition(own ? *own : resolver, text, isUnion);
 			};
 			for (auto const& change : result->Changes) {
-				result->Layouts.push_back(layOut(change.Text));
-				result->PreviousLayouts.push_back(layOut(change.PreviousText));
+				result->Layouts.push_back(layOut(change.Text, change.Version, result->Exact));
+				result->PreviousLayouts.push_back(layOut(change.PreviousText, change.Previous, result->PreviousExact));
 			}
 		}
 		if (!stop.stop_requested() && ::PostMessage(hWnd, WM_SYMBOL_HISTORY_DONE, generation, reinterpret_cast<LPARAM>(result.get())))
@@ -3990,7 +4044,7 @@ LRESULT CMainFrame::OnSymbolHistoryDone(UINT, WPARAM generation, LPARAM lParam, 
 		m_HistoryJob.join();
 	// a struct's size in each release, and how it changed from the one before
 	std::vector<std::wstring> sizes;
-	size_t laidOut = 0;
+	size_t laidOut = 0, approximate = 0;
 	for (size_t i = 0; i < result->Layouts.size(); i++) {
 		auto const& layout = result->Layouts[i];
 		auto const& previous = result->PreviousLayouts[i];
@@ -3999,11 +4053,15 @@ LRESULT CMainFrame::OnSymbolHistoryDone(UINT, WPARAM generation, LPARAM lParam, 
 			continue;
 		}
 		laidOut++;
+		// ~: with the current version's types (its own version isn't indexed)
+		bool exact = i < result->Exact.size() && result->Exact[i];
+		if (!exact)
+			approximate++;
 		if (!layout->Complete) {
 			sizes.push_back(std::format(L"stops at {}", ToWide(layout->Unknown)));
 			continue;
 		}
-		auto text = std::format(L"{} bytes", layout->Size);
+		auto text = std::format(L"{}{} bytes", exact ? L"" : L"~", layout->Size);
 		if (previous && previous->Complete && previous->Size != layout->Size)
 			text += std::format(L" ({}{})", layout->Size > previous->Size ? L"+" : L"\x2212",
 				layout->Size > previous->Size ? layout->Size - previous->Size : previous->Size - layout->Size);
@@ -4022,8 +4080,11 @@ LRESULT CMainFrame::OnSymbolHistoryDone(UINT, WPARAM generation, LPARAM lParam, 
 		auto const& oldest = result->Changes.back();
 		status = std::format(L"changed in {} of {} versions{}", result->Changes.size(), versions,
 			oldest.Type == FileChange::Kind::Added ? std::format(L", first in {}", ToWide(oldest.Version)) : std::wstring());
-		if (laidOut)
-			status += std::format(L"; sizes with {}'s types ({}): the right-click menu compares a release's layouts", ToWide(m_Source->Version()),
+		if (laidOut && approximate)
+			status += std::format(L"; sizes ({}) with each indexed release's own types, ~ the others' with {}'s; the right-click menu compares "
+				L"a release's layouts", ToWide(result->Model), ToWide(m_Source->Version()));
+		else if (laidOut)
+			status += std::format(L"; sizes ({}) with each release's own types: the right-click menu compares a release's layouts",
 				ToWide(result->Model));
 		else
 			status += L"; Enter shows a release's change";
@@ -4044,9 +4105,13 @@ void CMainFrame::ShowHistoryLayouts(int index) {
 	auto left = *h.PreviousLayouts[index];
 	auto right = *h.Layouts[index];
 	auto diff = CompareLayouts(left, right);
-	auto summary = std::format(L"{}: {}  \x2192  {}: {};  {} added, {} removed, {} moved, {} resized, {} retyped;  with {}'s types ({})",
-		ToWide(change.Previous), LayoutSizeText(left), ToWide(change.Version), LayoutSizeText(right), diff.Added, diff.Removed, diff.Moved,
-		diff.Resized, diff.Retyped, ToWide(m_Source->Version()), ToWide(h.Model));
+	// each side with its own version's types when that's indexed (else the current one's: approximate)
+	auto typesOf = [&](bool exact) { return exact ? std::wstring(L"its own types") : L"~ " + ToWide(m_Source->Version()) + L"'s types"; };
+	bool leftExact = index < static_cast<int>(h.PreviousExact.size()) && h.PreviousExact[index];
+	bool rightExact = index < static_cast<int>(h.Exact.size()) && h.Exact[index];
+	auto summary = std::format(L"{} ({}): {}  \x2192  {} ({}): {};  {} added, {} removed, {} moved, {} resized, {} retyped;  {}",
+		ToWide(change.Previous), typesOf(leftExact), LayoutSizeText(left), ToWide(change.Version), typesOf(rightExact), LayoutSizeText(right),
+		diff.Added, diff.Removed, diff.Moved, diff.Resized, diff.Retyped, ToWide(h.Model));
 	auto key = std::format("history|{}|{}|{}|{}|{}", h.Path, h.Symbol, change.Previous, change.Version, h.Model);
 	for (auto page : m_LayoutComparePages)
 		if (page->Key == key && ShowListPage(page))

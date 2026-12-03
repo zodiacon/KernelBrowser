@@ -6,8 +6,8 @@
 #include <vector>
 
 //
-// Compare Layout: what to compare the struct's layout (as shown now) with: a version (the indexed ones), an
-// architecture, and a .config (none, the loaded one, or a file).
+// Compare Layout: what to compare the struct's layout (as shown now) with: a version (one that isn't indexed is laid
+// out from its text with this version's types), an architecture, and a .config (none, the loaded one, or a file).
 //
 class CCompareLayoutDlg : public CDialogImpl<CCompareLayoutDlg> {
 public:

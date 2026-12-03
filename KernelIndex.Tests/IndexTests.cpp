@@ -170,6 +170,34 @@ TEST(History, DefinitionChanges) {
 	EXPECT_EQ(functions[0].Version, "v1.2");
 }
 
+TEST(History, DefinitionMovedToAnotherFile) {
+	// struct foo moves from a.h to b.h in v1.1 (a.h stays, without it): its history goes on in a.h
+	TestRepository repo;
+	repo.Commit({ { "include/a.h", "struct foo {\n\tint a;\n};\nint other(void);\n" }, { "include/b.h", "int b(void);\n" } }, "v1.0");
+	repo.Commit({ { "include/a.h", "struct foo {\n\tint a;\n\tint more;\n};\nint other(void);\n" }, { "include/b.h", "int b(void);\n" } }, "v1.1");
+	repo.Commit({ { "include/a.h", "int other(void);\n" }, { "include/b.h", "int b(void);\nstruct foo {\n\tint a;\n\tint more;\n};\n" } }, "v1.2");
+	repo.Commit({ { "include/a.h", "int other(void);\n" }, { "include/b.h", "int b(void);\nstruct foo {\n\tlong a;\n\tint more;\n};\n" } }, "v1.3");
+	std::vector<std::string> versions{ "v1.3", "v1.2", "v1.1", "v1.0" };
+	auto changes = DefinitionChanges(repo.Path(), versions, "include/b.h", "foo", { SymbolKind::Struct, SymbolKind::Union });
+	ASSERT_EQ(changes.size(), 4u);
+	EXPECT_EQ(changes[0].Type, FileChange::Kind::Changed);     // v1.3: long a
+	EXPECT_EQ(changes[1].Version, "v1.2");
+	EXPECT_EQ(changes[1].Type, FileChange::Kind::Renamed);     // moved, the same text
+	EXPECT_EQ(changes[1].PreviousPath, "include/a.h");
+	EXPECT_EQ(changes[1].Path, "include/b.h");
+	EXPECT_EQ(changes[2].Version, "v1.1");
+	EXPECT_EQ(changes[2].Type, FileChange::Kind::Changed);     // int more, in a.h
+	EXPECT_EQ(changes[3].Version, "v1.0");
+	EXPECT_EQ(changes[3].Type, FileChange::Kind::Added);
+	// its text in an older version, from the file it moved from
+	auto at = GitDefinitionAt(repo.Path(), "v1.0", "v1.3", "include/b.h", "foo", { SymbolKind::Struct });
+	ASSERT_TRUE(at.has_value());
+	EXPECT_EQ(at->Path, "include/a.h");
+	EXPECT_NE(at->Text.find("int a;"), std::string::npos);
+	EXPECT_EQ(at->Text.find("more"), std::string::npos);
+	EXPECT_FALSE(GitDefinitionAt(repo.Path(), "v1.0", "v1.3", "include/b.h", "nothing", { SymbolKind::Struct }).has_value());
+}
+
 TEST(History, CommitsAndTheirFiles) {
 	std::string body;
 	for (int i = 0; i < 30; i++)

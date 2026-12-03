@@ -402,6 +402,7 @@ private:
 		std::string Path, Symbol, Name;     // Symbol as shown: "struct foo", "foo()"
 		std::vector<FileChange> Changes;
 		std::vector<std::optional<StructLayout>> Layouts, PreviousLayouts;     // a struct's in each change's two versions
+		std::vector<bool> Exact, PreviousExact;     // laid out with its version's own index (else the current one's)
 		std::string Model;
 	};
 	SymbolHistory m_SymbolHistory;      // the History pane's, while it shows that symbol's

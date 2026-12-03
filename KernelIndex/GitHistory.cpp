@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "GitHistory.h"
 #include "CParser.h"
+#include "CodeText.h"
 #include <git2.h>
 #include <ctime>
 
@@ -406,49 +407,178 @@ std::vector<FileChange> FunctionChanges(std::string const& repository, std::vect
 	return changes;
 }
 
+namespace {
+	// a file's definitions of the name (of those kinds), their lines '\0'-separated; "" when it has none
+	std::string DefinitionsText(std::string_view text, std::string const& name, std::vector<SymbolKind> const& kinds, CParser& parser) {
+		std::string body;
+		if (text.find(name) == std::string_view::npos)
+			return body;
+		std::vector<size_t> starts{ 0 };
+		for (size_t c = 0; c < text.size(); c++)
+			if (text[c] == '\n')
+				starts.push_back(c + 1);
+		for (auto const& d : parser.Parse(text)) {
+			if (d.Name != name || d.Line >= starts.size() || std::ranges::find(kinds, d.Kind) == kinds.end())
+				continue;
+			auto from = starts[d.Line];
+			auto to = d.EndLine + 1 < starts.size() ? starts[d.EndLine + 1] : text.size();
+			// (the same lines twice, a typedef struct's tag and name: once)
+			auto piece = text.substr(from, to - from);
+			if (body.find(piece) != std::string::npos)
+				continue;
+			if (!body.empty())
+				body += '\0';
+			body += piece;
+		}
+		return body;
+	}
+
+	bool HasWord(std::string_view text, std::string_view word) {
+		for (auto at = text.find(word); at != std::string_view::npos; at = text.find(word, at + 1))
+			if ((at == 0 || !IsIdentChar(text[at - 1])) && (at + word.size() >= text.size() || !IsIdentChar(text[at + word.size()])))
+				return true;
+		return false;
+	}
+
+	// Where a definition was in the older version, when the newer one's file (path) didn't have it there: among the
+	// files that changed between the two (a tree diff without rename detection: quick) whose older text names it, one
+	// defining it; those in the same folder first, then with the same extension, then C files (at most 300 parsed)
+	std::optional<std::string> DefinitionSource(git_repository* repo, std::string const& olderVersion, std::string const& newerVersion,
+		std::string const& path, std::string const& name, std::vector<SymbolKind> const& kinds, CParser& parser) {
+		git_object* older = nullptr;
+		git_object* newer = nullptr;
+		if (git_revparse_single(&older, repo, (olderVersion + "^{tree}").c_str()) != 0)
+			return std::nullopt;
+		if (git_revparse_single(&newer, repo, (newerVersion + "^{tree}").c_str()) != 0) {
+			git_object_free(older);
+			return std::nullopt;
+		}
+		git_diff* diff = nullptr;
+		auto ok = git_diff_tree_to_tree(&diff, repo, reinterpret_cast<git_tree*>(older), reinterpret_cast<git_tree*>(newer), nullptr) == 0;
+		git_object_free(older);
+		git_object_free(newer);
+		if (!ok)
+			return std::nullopt;
+		auto split = [](std::string_view p) {
+			auto slash = p.rfind('/');
+			return std::pair{ slash == std::string_view::npos ? std::string_view() : p.substr(0, slash + 1),
+				p.substr(slash == std::string_view::npos ? 0 : slash + 1) };
+		};
+		auto extension = [](std::string_view n) {
+			auto dot = n.rfind('.');
+			return dot == std::string_view::npos ? std::string_view() : n.substr(dot);
+		};
+		auto [folder, fileName] = split(path);
+		auto ext = extension(fileName);
+		struct Candidate {
+			int Rank;
+			std::string Path;
+			git_oid Oid;
+		};
+		std::vector<Candidate> candidates;
+		for (size_t i = 0, n = git_diff_num_deltas(diff); i < n; i++) {
+			auto delta = git_diff_get_delta(diff, i);
+			if (delta->status != GIT_DELTA_MODIFIED && delta->status != GIT_DELTA_DELETED)
+				continue;
+			std::string_view old = delta->old_file.path;
+			if (old == path)
+				continue;
+			auto [f, nm] = split(old);
+			auto e = extension(nm);
+			if (e != ".c" && e != ".h" && e != ext)
+				continue;
+			int rank = f == folder ? 0 : e == ext ? 1 : 2;
+			candidates.push_back({ rank, std::string(old), delta->old_file.id });
+		}
+		git_diff_free(diff);
+		std::ranges::stable_sort(candidates, {}, &Candidate::Rank);
+		size_t parsed = 0;
+		for (auto const& c : candidates) {
+			auto text = BlobText(repo, &c.Oid);
+			if (!HasWord(text, name))
+				continue;
+			if (++parsed > 300)
+				break;
+			if (!DefinitionsText(text, name, kinds, parser).empty())
+				return c.Path;
+		}
+		return std::nullopt;
+	}
+}
+
+std::optional<DefinitionText> GitDefinitionAt(std::string const& repository, std::string const& version,
+	std::string const& currentVersion, std::string const& path, std::string const& name, std::vector<SymbolKind> const& kinds) {
+	// the file at version (through a rename since), else the file it moved from
+	auto file = GitFileVersions(repository, { currentVersion, version }, path);
+	Repository r(repository);
+	if (!r.Repo)
+		return std::nullopt;
+	CParser parser;
+	auto textAt = [&](std::string const& key) {
+		git_oid oid;
+		return git_oid_fromstr(&oid, key.c_str()) == 0 ? DefinitionsText(BlobText(r.Repo, &oid), name, kinds, parser) : std::string();
+	};
+	DefinitionText found;
+	if (!file.Keys[1].empty()) {
+		found.Path = file.Paths[1];
+		found.Text = textAt(file.Keys[1]);
+	}
+	if (found.Text.empty()) {
+		auto source = DefinitionSource(r.Repo, version, currentVersion, path, name, kinds, parser);
+		if (!source)
+			return std::nullopt;
+		auto there = GitFileKeys(repository, { version }, *source);
+		found.Path = *source;
+		found.Text = textAt(there[0]);
+		if (found.Text.empty())
+			return std::nullopt;
+	}
+	std::ranges::replace(found.Text, '\0', '\n');
+	return found;
+}
+
 std::vector<FileChange> DefinitionChanges(std::string const& repository, std::vector<std::string> const& versions,
 	std::string const& path, std::string const& name, std::vector<SymbolKind> const& kinds) {
 	auto file = GitFileVersions(repository, versions, path);
-	auto const& keys = file.Keys;
 	Repository r(repository);
 	if (!r.Repo)
 		return {};
-	// each distinct blob read and parsed once: the function's definitions' text, or "" where it isn't defined
+	// each distinct blob read and parsed once: the definitions' text, or "" where it isn't defined
 	std::unordered_map<std::string, std::string> texts;
 	CParser parser;
-	std::vector<std::string> bodies(keys.size());
-	for (size_t i = 0; i < keys.size(); i++) {
-		if (keys[i].empty())
-			continue;
-		auto it = texts.find(keys[i]);
+	auto bodyOf = [&](std::string const& key) -> std::string {
+		if (key.empty())
+			return {};
+		auto it = texts.find(key);
 		if (it == texts.end()) {
-			std::string body;
 			git_oid oid;
-			git_blob* blob = nullptr;
-			if (git_oid_fromstr(&oid, keys[i].c_str()) == 0 && git_blob_lookup(&blob, r.Repo, &oid) == 0) {
-				std::string text(static_cast<char const*>(git_blob_rawcontent(blob)), static_cast<size_t>(git_blob_rawsize(blob)));
-				git_blob_free(blob);
-				std::vector<size_t> starts{ 0 };
-				for (size_t c = 0; c < text.size(); c++)
-					if (text[c] == '\n')
-						starts.push_back(c + 1);
-				for (auto const& d : parser.Parse(text)) {
-					if (d.Name != name || d.Line >= starts.size() || std::ranges::find(kinds, d.Kind) == kinds.end())
-						continue;
-					auto from = starts[d.Line];
-					auto to = d.EndLine + 1 < starts.size() ? starts[d.EndLine + 1] : text.size();
-					// (the same lines twice, a typedef struct's tag and name: once)
-					auto piece = text.substr(from, to - from);
-					if (body.find(piece) != std::string::npos)
-						continue;
-					if (!body.empty())
-						body += '\0';
-					body += piece;
-				}
-			}
-			it = texts.emplace(keys[i], std::move(body)).first;
+			std::string body;
+			if (git_oid_fromstr(&oid, key.c_str()) == 0)
+				body = DefinitionsText(BlobText(r.Repo, &oid), name, kinds, parser);
+			it = texts.emplace(key, std::move(body)).first;
 		}
-		bodies[i] = it->second;
+		return it->second;
+	};
+	std::vector<std::string> bodies(file.Keys.size());
+	for (size_t i = 0; i < file.Keys.size(); i++)
+		bodies[i] = bodyOf(file.Keys[i]);
+	// where it first appears in a version (not the oldest), it may have moved from another file: followed from there
+	// (a few times at most: each looks through a release's changed files)
+	int searches = 0;
+	for (size_t i = 0; i + 1 < bodies.size() && searches < 6; i++) {
+		if (bodies[i].empty() || !bodies[i + 1].empty())
+			continue;
+		searches++;
+		auto source = DefinitionSource(r.Repo, versions[i + 1], versions[i], file.Paths[i], name, kinds, parser);
+		if (!source)
+			continue;
+		std::vector<std::string> older(versions.begin() + static_cast<ptrdiff_t>(i) + 1, versions.end());
+		auto there = GitFileVersions(repository, older, *source);
+		for (size_t j = 0; j < older.size(); j++) {
+			file.Paths[i + 1 + j] = there.Paths[j];
+			file.Keys[i + 1 + j] = there.Keys[j];
+			bodies[i + 1 + j] = bodyOf(there.Keys[j]);
+		}
 	}
 	// FileChanges compares keys: the bodies are the keys (a short hash, so equal text is an equal key)
 	std::unordered_map<std::string, std::string> textOf;     // version -> its definitions' text
@@ -460,8 +590,8 @@ std::vector<FileChange> DefinitionChanges(std::string const& repository, std::ve
 		textOf[versions[i]] = std::move(text);
 		bodies[i] = std::format("{:016x}", std::hash<std::string>{}(bodies[i]));
 	}
-	// a rename alone isn't the definition's change; the paths are for the diffs
-	auto changes = FileChanges(versions, bodies, file.Paths, false);
+	// a move to another file (or the file's rename) is a change of its own (Renamed), the paths are for the diffs
+	auto changes = FileChanges(versions, bodies, file.Paths, true);
 	for (auto& change : changes) {
 		if (auto t = textOf.find(change.Version); t != textOf.end())
 			change.Text = t->second;
