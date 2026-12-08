@@ -3442,10 +3442,15 @@ void CMainFrame::DecodeIoctl(CIoctlsPage::Row& row) {
 	auto context = resolver->Constants();
 	row.TypeValue = EvaluateConstant(row.TypeText, context);
 	row.NumberValue = EvaluateConstant(row.NumberText, context);
+	// a literal is shown with its value after it ('M' (0x4d), 0x46 (70)); a name or an expression after its value,
+	// which a narrow column would otherwise cut off (0x93 = AUTOFS_IOCTL, 96 = AUTOFS_IOC_READY_CMD)
+	auto literal = [](std::string const& text) { return !text.empty() && (text[0] == '\'' || (text[0] >= '0' && text[0] <= '9')); };
 	if (row.TypeValue && row.TypeText.find("0x") != 0)
-		row.Type = std::format(L"{} (0x{:02x})", ToWide(row.TypeText), *row.TypeValue);
+		row.Type = literal(row.TypeText) ? std::format(L"{} (0x{:02x})", ToWide(row.TypeText), *row.TypeValue)
+			: std::format(L"0x{:02x} = {}", *row.TypeValue, ToWide(row.TypeText));
 	if (row.NumberValue && row.NumberText != std::to_string(*row.NumberValue))
-		row.Number = std::format(L"{} ({})", ToWide(row.NumberText), *row.NumberValue);
+		row.Number = literal(row.NumberText) ? std::format(L"{} ({})", ToWide(row.NumberText), *row.NumberValue)
+			: std::format(L"{} = {}", *row.NumberValue, ToWide(row.NumberText));
 	// the argument's size: a type, or an array of one (char[16])
 	if (row.ArgumentText.empty())
 		row.Size = 0;

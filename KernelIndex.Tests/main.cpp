@@ -92,9 +92,11 @@ namespace {
 	// (each member, where it stops and why)
 	//
 	int ShowLayout(std::string const& location, std::string const& dbPath, std::string const& type, std::string arch) {
-		auto source = OpenSource(location);
+		// <tree>@<version> picks a version of a git tree
+		auto at = location.rfind('@');
+		auto source = OpenSource(at == std::string::npos ? location : location.substr(0, at));
 		SymbolDb db;
-		if (!source || !db.Open(dbPath)) {
+		if (!source || !db.Open(dbPath) || (at != std::string::npos && !source->SetVersion(location.substr(at + 1)))) {
 			std::cerr << "Cannot open " << location << " or " << dbPath << "\n";
 			return 1;
 		}
@@ -104,6 +106,14 @@ namespace {
 		MemberResolver resolver(db, version, [&](std::string const& path) { return source->ReadFile(path); }, arch);
 		if (arch != "x86" && arch != "arm64")
 			resolver.Model = { 4, 4, 8, arch + " 32-bit" };
+		// a constant expression's value (--layout ... value:EXPR), as the ioctl tab works out a type or number
+		if (type.starts_with("value:")) {
+			auto value = EvaluateConstant(type.substr(6), resolver.Constants());
+			std::cout << type.substr(6) << " = " << (value ? std::to_string(*value) : std::string("(not known)")) << "\n";
+			for (auto const& d : db.FindDefinitions(version, type.substr(6)))
+				std::cout << std::format("  {}:{} kind {}\n", d.Path, d.Line + 1, SymbolKindName(d.Kind));
+			return 0;
+		}
 		// the macros a layout expands (--layout ... MACRO=args): their definitions and expansions
 		if (auto eq = type.find('='); eq != std::string::npos) {
 			auto name = type.substr(0, eq);
