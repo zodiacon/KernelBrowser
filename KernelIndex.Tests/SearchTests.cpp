@@ -321,6 +321,16 @@ TEST(Syscalls, TableAndIoctls) {
 	EXPECT_EQ(ParseIoctlDefine("#define BAR _IO(0xAE, 0x01)")->Direction, "none");
 	EXPECT_EQ(ParseIoctlDefine("#define BAZ _IOW(X, sizeof(int), __u32)")->Number, "sizeof(int)");
 	EXPECT_FALSE(ParseIoctlDefine("#define QUX 5").has_value());
+	// continued over lines
+	ioctl = ParseIoctlDefine("#define BTRFS_IOC_SNAP_CREATE _IOW(BTRFS_IOCTL_MAGIC, 1, \\\r\n\t\t\t\t   struct btrfs_ioctl_vol_args)");
+	ASSERT_TRUE(ioctl.has_value());
+	EXPECT_EQ(ioctl->Type, "BTRFS_IOCTL_MAGIC");
+	EXPECT_EQ(ioctl->Number, "1");
+	EXPECT_EQ(ioctl->Argument, "struct btrfs_ioctl_vol_args");
+	ioctl = ParseIoctlDefine("#define KVM_SET_USER_MEMORY_REGION \\\n\t_IOW(KVMIO, 0x46, \\ \n\tstruct kvm_userspace_memory_region)");
+	ASSERT_TRUE(ioctl.has_value());
+	EXPECT_EQ(ioctl->Number, "0x46");
+	EXPECT_EQ(ioctl->Argument, "struct kvm_userspace_memory_region");
 }
 
 TEST(Syscalls, Parameters) {

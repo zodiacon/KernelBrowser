@@ -1,69 +1,184 @@
 # Kernel Browser
 
-A native Windows (C++/WTL) browser for the Linux kernel sources: syntax highlighting, Ctrl+Click (or F12) to go to the definition of a function, struct, macro, variable or field, Back/Forward history, and any version of the kernel straight from a git repository, without a checkout.
+A native Windows (C++/WTL) browser for the Linux kernel sources. It reads any kernel version straight from a git repository with no checkout, indexes it in the background, and then lets you navigate it the way an IDE would: Ctrl+Click to a definition, find references, call and type hierarchies, struct layouts as `pahole` shows them, Kconfig-aware hovers, history and blame.
 
-## Using it
+Version 0.2. Windows 10 or later, x64.
 
-- **File → Clone Kernel Repository** clones the stable or mainline tree from kernel.org (or any URL) with Git for Windows: without a checkout (Kernel Browser reads the history itself), and if wanted only the history since one of the repository's last ten releases (listed as the dialog opens, from the repository chosen) or since a date, which keeps it a fraction of a whole clone (stable since the tenth release back: about 4 minutes and 1.1 GB); only the tags of the releases it has come with it, and only the stable branches that matter: since a release, its own and the later ones'; since a date, those of the releases after it and of the one current on it (stable since a date two months back: 90 seconds, 470 MB). Progress shows in the status bar (File → Cancel Clone stops it); the clone opens when it's done.
-- **File → Recent Repositories** lists the last ten trees opened (the palette has them too); each opens with its tabs as they were.
-- **File → Open Repository or Folder** (Ctrl+O): a kernel git clone (any tag can then be picked in *Version*) or a plain source folder, such as an extracted tarball. The folder's version is read from its top-level `Makefile`.
-- **Index → Manage Indexes** lists the indexes (one per repository or folder) with their trees, versions, sizes and dates; deleting one frees its space (the open tree's is made again at once).
-- The first time a version is opened it's indexed in the background (about 50 s for a full tree on a 16-core machine). Contents that didn't change between versions are indexed once, so the next tag takes seconds.
-- **Right-clicking** in the code (or Shift+F10) opens a menu for what's there, titled with what it is (function, struct, member of which struct, parameter, local...): Go to Definition (or Declaration), Find All References, Quick Info, and Call Hierarchy for a function, Type Hierarchy for a struct, Symbol History; then Copy, Copy Location, Toggle Bookmark, Header/Source File, Blame and Line's Change.
-- **Right-clicking elsewhere**: a file in the tree (Open, Open to the Side, Copy Path, File History; a folder: Expand, Copy Path, Compare Folder with Version), a tab (Close, Close Others, Close All, Copy Path, Move to Other Group, Header/Source File, File History), a result, a call hierarchy node or a History row (Open, Open to the Side, Copy; the results also Copy All and Export). Shift+F10 or the menu key opens the tree's for its selected item. **Window → Close Others** closes the group's other tabs.
-- **Ctrl+hover** underlines identifiers that have a definition, and `#include` paths. **Ctrl+Click** or **F12** goes there. When several definitions are plausible (other architectures, `#ifdef` variants), a menu lists them, best first.
-- **Architecture** picks which `arch/` wins when a symbol is defined by several (x86 by default).
-- **Shift+F12** on a parameter or local lists its uses in its function only. Elsewhere it finds all references to the identifier at the caret: the index knows which files use it, and those are searched for its whole-word uses in code (not comments or strings). The definitions are listed first. Results go to the pane under the editors; **F8 / Shift+F8** step through them. On a struct's member (`file->f_op->read`, or the member's declaration) it lists only that struct's member: reads, calls, stores and `.read =` initializers, each `x->a->read` followed through the types to its struct, so other structs' `read` members are left out; uses whose type can't be followed come last, marked "type not known".
-- **Ctrl+Shift+F** searches files: text or a regular expression (PCRE2), match case, whole word, code only, and a file filter such as `*.c;*.h`, `drivers/net`, `arch/*/mm/*.c` or `!tools`. The whole tree takes about a second.
-- **Ctrl+P** goes to a file, **Ctrl+T** to a symbol (functions, structs, macros... by the start of their name, then containing the text), **Ctrl+Shift+O** to a symbol in the current file, **Ctrl+G** to a line, and **Ctrl+Shift+P** opens the command palette with every menu command. It's one palette: `/` files, `#` symbols, `@` this file's symbols, `:` a line, `?` the list.
-- **Ctrl+F** finds in the current file (match case, whole word, regular expression), highlighting every match; **F3 / Shift+F3** (or Enter / Shift+Enter in the box) go to the next and previous one, Escape closes the bar.
-- The **overview ruler** right of each editor shows the whole file: bookmarks (blue, left), the find bar's matches (amber, middle), the file's lines in the results (purple, right), the caret's line and the part on screen. Clicking or dragging in it scrolls there.
-- **Hovering** an identifier (or **Ctrl+I** at the caret) shows its definition: the kernel-doc comment, the signature, a macro's body, a struct's first lines or a Kconfig entry. A function or variable exported to modules says so (`EXPORT_SYMBOL`, `_GPL`, a namespace, `_FOR_MODULES`), and the outline marks them (`[export]`, `[export GPL]`). On a macro's call it also shows what the call expands to, one level, with its arguments in place (`#x`, `a ## b` and variadic arguments, GNU's `, ##__VA_ARGS__` too).
-- **Go → Expand Macro** (Ctrl+Shift+E, or the editor's right-click menu on a macro): the macro at the caret, with its call's arguments, or the code selected, expanded through the index, in a C tab of its own: one level, then all the way (a macro isn't expanded in its own expansion, `#` and `##` work), laid out in lines, and the macros used with where each is defined. `__VA_OPT__` works, the way C23 has it (its content only when the variable arguments expand to something). Hovering a macro shows its expansion one level deep; pressing Shift while the tip is up (or hovering with Shift held) shows it all the way, in the tip. Each macro's definition is the one that applies: the file's own, then `include/`'s and the architecture's (not `tools/` copies or other architectures'), in the branch of its `#if`s a usual build takes (with a `.config` loaded, its own). Hover and Ctrl+click work in it. Switching versions expands it again with that version's index (one that isn't indexed yet: when its indexing is done).
-- **Struct layout**: hovering a struct's or union's name (or Ctrl+I) adds its layout for the architecture picked (x86-64 by default; 32-bit ones such as arm or i386 with 4-byte pointers and `long`s, or as the `.config`'s `CONFIG_64BIT` says), as `pahole` shows it: each member's offset and size (bitfields' widths, anonymous structs and unions indented), the holes alignment leaves, the padding at the end and the size. Member types' sizes come from their definitions in the index, array sizes from their macros. Cache-line boundaries are marked, as `pahole` does. A typedef of a struct shows its struct's layout, and hovering a member shows its offset, size and cache line. **Go → Struct Layout** (or the editor's right-click menu) opens it in a tab: offset, size, member and type, holes in another color, the cache lines between, sortable by each column (Size: the biggest members first), Enter going to a member's declaration, its right-click menu going there too, copying the table or saving it as CSV. **Edit → Copy Layout** copies the table. **Go → Compare Layout** compares it with another version (one that isn't indexed is read from git where it's defined now, or where it moved from, and laid out with this version's types: approximate, marked ~), architecture or `.config` (none, the loaded one, or another file): a tab with both sides' offsets and sizes, the members matched by name, each row saying what changed (added, removed, moved by how much, grew or shrank, its type), colored by it; its right-click menu shows only the changes, compares the file across the versions, copies it all or saves it as CSV. **Go → Padding Report** lays out every struct and union of the version (the kernel's own, and of `arch/` only the architecture picked, not the tracing headers' `trace_event_raw_*`; about 10 s for 7.x's 97,000, of which over 99% are laid out completely) in a tab, most wasted first: size, members, holes and the bytes in them (an anonymous nested struct's count, as `struct_group`'s do), the padding at the end, what's wasted and its share of the size, the cache lines it takes; sortable by each column, filtered by name or path, Enter going to the definition and its right-click menu opening the layout. The right-click menu's *Show the Incomplete Ones* lists those that couldn't be laid out instead, with what each stops at (the member or array size that isn't known), filtered by that too; its *Compare With* lays out the same structs for another version, architecture or `.config` (as Compare Layout picks them; a version that isn't indexed has the report's files read from git, laid out with this version's types, about a minute) and lists them side by side: each side's size, waste and holes and how they changed, the changed ones first (x86-64 against 32-bit arm: 98,000 structs in 13 s); its right-click menu shows them all, the changed ones, or only those whose waste changed by at least 4, 8, 16 or 64 bytes (against arm, most structs change by their pointers' size: 44,000 changed, 6,000 by 8 bytes of waste or more). Both lists' right-click menus have *Save As CSV* (what's shown, a spreadsheet's numbers), as do the layout tabs. Members declared by macros (`DECLARE_BITMAP`, `struct_group`, `DECLARE_FLEX_ARRAY`, `DECLARE_KFIFO`, and object-like ones such as ACPI's `ACPI_OBJECT_COMMON_HEADER`) are expanded, as are a type that's a macro's call (`STRUCT_KFIFO_PTR(u8)`), an annotation macro after a member (`ACPI_NONSTRING`) and `struct foo;` members (`-fms-extensions`); a tagged struct group (`struct_group_tagged`) defines its struct, and types made by macros are known, also when the macro is defined in a header and called elsewhere, or calls the macro that makes them (`seqcount_spinlock_t` from `SEQCOUNT_LOCKNAME`, `class_mutex_t` from `DEFINE_LOCK_GUARD_1`); an array sized by a `CONFIG_` option takes the `.config`'s value, else the option's Kconfig default. It's worked out from the source, so it's an approximation: with a `.config` loaded its `#if`s are followed; without one, debugging and sanitizer options (`CONFIG_DEBUG_*`, `LOCKDEP`, `KASAN`, `PREEMPT_RT`...) count as off and every other `#if` takes its first branch. A member whose size can't be known (an opaque type) ends the list there, and says so.
-- The **outline** under the file tree lists the current file's functions, macros, types and variables, members under their struct; it follows the caret, and selecting an item shows it.
-- **Kconfig options on hover**: hovering `CONFIG_FOO` (or `FOO` in a Kconfig file) adds its type and defaults, the `if`, `menu` and `choice` blocks it's in (in its file), its value in the loaded `.config`, the values of what it depends on (its own `depends on` and the blocks'), whether that allows it ("dependencies not met: it can't be enabled, unless selected"), and the options that select or imply it, with their values and `if` conditions (and whether one of them turns it on anyway). The selects are read from every Kconfig file once per version, in the background (the first hover says so).
-- **`sizeof` and `offsetof` on hover**: `sizeof(struct foo)`, `sizeof(foo_t)`, `sizeof(*p)` (a local or parameter, typed by its declaration), `offsetof(struct foo, a.b)`, `offsetofend` and `sizeof_field` show the number, worked out as the layouts are; when a member's size can't be, it says which.
-- **Go → System Calls** lists the architecture's syscall table (`arch/x86/entry/syscalls/syscall_64.tbl`, the generic `scripts/syscall.tbl`...) in the results: number (a column of its own), ABI, name and entry point, each opening its `SYSCALL_DEFINE`. **Go → System Calls in a Tab** shows them in a tab among the editors instead (number, ABI, name, parameters from its `SYSCALL_DEFINE`, entry point, where it's defined; sortable by each; Enter or a double click opens one), with a picker for the architecture's other tables (x86's 32-bit `syscall_32.tbl`, say).
-- **Sorting the results**: clicking a column's header sorts by it (numbers as numbers, text without case); clicking it again reverses the order. **Search → Ioctl Commands** finds every `_IO`/`_IOR`/`_IOW`/`_IOWR` command in the user-space headers (`include/uapi` and the architecture's), with its direction; **Search → Ioctl Commands in a Tab** lists them decoded: type and number (`'f'` is 0x66, `KVMIO` 0xae), the argument's size, and the command's value as the architecture packs it (`FIONBIO` is 0x4004667E on x86; alpha, mips, powerpc, sparc and parisc have their own layouts), sortable by each column; DRM's `DRM_IOWR(nr, type)` and the like are there too. The box above the list filters by name, or takes a command's value (`0xC0186201`): it's taken apart (direction, type, number, size) and the commands with that value are listed. Its right-click menu's **Find Handlers** lists the `case`s and comparisons on a command, each with its function; the tables naming it with their handler (`DRM_IOCTL_DEF(DRM_IOCTL_VERSION, drm_version, ...)`, a driver's `DRM_IOCTL_DEF_DRV(AMDGPU_GEM_CREATE, ...)`, `{ CMD, handler }`); and where the functions with the cases are installed (`.unlocked_ioctl = kvm_vcpu_ioctl`, `.proc_ioctl = mtrr_ioctl`), or, when they aren't, what calls them and where those are installed.
-- **View → Load .config** (a configured build's) dims the code its `#if`s leave out; a `.config` at the tree's root is loaded by itself. Options set to `=m` count for `IS_ENABLED()` and `IS_MODULE()` but not for `#ifdef`, as in a real build; a condition that depends on something from a header (`BITS_PER_LONG`, an architecture's macro) isn't dimmed either way.
-- **Locals**: F12, Ctrl+Click and hover on a parameter or local variable go to its declaration in the function.
-- **Members**: on `p->field` or `s.field`, F12, Ctrl+Click and hover follow the type of `p` through chains like `rq->curr->mm_cid.active` to the right struct's member, typedefs included: `p` can be a local, a parameter, a global, `current`, a function's result, a cast (`((struct foo *)p)->x`), `container_of()` and the `list_entry()` family, or a macro, read through its body (`this_rq()->curr` is `runqueues`' type). When a type can't be followed, the choice of every member of that name is offered as before.
-- **Ctrl+Alt+T** (Go → Type Hierarchy) on a struct's name (or in its definition) lists in the results what it contains (its members of struct and typedef types), the structs embedding it and those pointing to it.
-- The bottom pane's **Call Hierarchy** and **History** tabs fill themselves when switched to empty: the hierarchy of the function at the caret (or the one it's in), the current file's history; otherwise they say what fills them (History needs a git repository).
-- **Shift+Alt+H** shows the call hierarchy of the function at the caret (or of the function the caret's in) in the bottom pane: *Calls to* (its callers, grouped by function, the kernel proper first, then the chosen architecture) and *Calls from* (what it calls); each expands further. Calls through function pointers count too: a function stored in a struct's member (`.open = ext4_file_open` in `ext4_file_operations`, or `ops->open = ext4_file_open;`) shows "through .open of struct file_operations", which expands to the functions calling `->open(` on that struct's member, and a call like `file->f_op->read(...)` expands to every function stored in `file_operations.read`. Each `x->a->open` is followed through the types (a parameter's or local's declaration, a later name in a declaration list, a global, a function's return type, a macro's expansion with its arguments (`GET_OPS(dev)->open`), `container_of()`, a cast, an anonymous union's member (`entry->c.ops->open`)), and a pointer copied to a local first (`open = f->f_op->open; ... open(inode, f)`, as `do_dentry_open` does) counts as a call. Those whose struct still can't be worked out are listed after the rest, marked "type not known". Enter or a double click goes to the call, or to the callee.
-- The tabs (and where you were in each) come back the next time the same tree is opened; each tab's file is read when it's first shown, so a long session opens quickly.
-- **Kconfig and Makefiles**: `CONFIG_FOO` (in C, Makefiles and Kconfig files) goes to its `config FOO` entry; in a Makefile `foo.o` opens `foo.c` (or `.S`, `.rs`) and `dir/` its Makefile; in Kconfig `source "path"` opens the file.
-- **Documentation (`.rst`)** is highlighted (sections, directives, roles, literals, emphasis, comments, literal blocks), its sections are the outline, and Ctrl+Click, F12 and hover follow `:c:func:`, `:c:type:`, `:c:macro:` and the other `:c:` roles, a plain `foo()` or `struct foo` (which the docs build links too), `.. kernel-doc::` and `.. include::` paths, `:doc:` and `:ref:` links (to their `.. _label:`) and `Documentation/...` paths in the text. Find References lists the documents that mention a symbol too.
-- **History** follows a file back through renames: the same content anywhere, a similar file with the same name or in the same folder, or (moved and renamed at once) a similar one with the same extension.
-- **History** (a git repository): *Compare with Version* (Ctrl+Shift+D) lists the other versions in the palette and opens a side by side diff tab; *File History* (Ctrl+Shift+H) lists the releases the file changed in, following it back through renames (Enter shows that release's change, each side at its own path); *Symbol History* (Ctrl+Alt+Shift+H) the releases the definition at the caret changed in (its own text, not the rest of the file): the function, struct, union, enum, typedef or macro this file defines named at the caret, else the function or struct the caret is in; the oldest row is where it first appears. Where a definition first appears in a file, the files changed in that release are looked through for where it was before: it *moved* (the row says from which file) and its history goes on there. A struct's history has its size in each release (and how it changed: "232 bytes (+8)"), with that release's own types when it's indexed, else the current version's (marked ~, approximate; the current one must be indexed), and a release's right-click menu has *Compare Layouts*: its layout in that release and the one before, side by side, as Compare Layout shows them; *Compare Tree with Version* lists the files that changed between this version and another (added, changed, removed, renamed: renames are found), in the folder selected in the file tree when the tree has the focus, else in the whole tree; Enter on one opens its diff (a renamed file against its old path); *Blame* (Ctrl+Shift+B) shows who changed each line last in a margin, going back 20 releases (older lines say "before vX"), and a click on it shows the commit's message; Ctrl+click (or *Line's Change*, Ctrl+Shift+G, for the caret's line) opens what that commit changed in the file, the line as it was before it on the left; a right-click shows the commit in a tab (read in the background: a big merge takes a few seconds): its id, author, dates and whole message, and the files it changed with the lines added and removed (Enter on one opens its diff). In *File History*, a release's right-click menu has *Commits in This Release*: the commits between it and the release before that changed the file (merges aside), each opening that tab.
-- **Edit**: *Copy*, *Copy Path* and *Copy Location* (Ctrl+Shift+C: path:line); in the results, Ctrl+C copies the selected hit and **Search → Export Results** saves them all.
-- Find References on a `CONFIG_` option includes its Kconfig uses (`depends on FOO`, `select FOO`, `if FOO`).
-- **Options**: *Code Font* (monospaced fonts only) for the editors, *Interface Font* for everything else (the trees, tabs, panes, palette, find bar), *Reset Fonts*, *Tab Width* (2, 3, 4, 6 or 8 columns; 4 by default, though the kernel's code is written for 8), and *Dark Mode*.
-- **Bookmarks** (Go → Bookmarks): **Ctrl+F2** sets or removes one on the caret's line (a mark in the margin), **F2 / Shift+F2** go to the next and previous one across files, *List Bookmarks* puts them in the results pane. They're kept per tree, with their lines' text: in another version a bookmark moves to where its line is now (the nearest line with that text).
-- **Alt+O** switches between a source file and its header: the same folder first, then `include/linux/` (or `include/net/` for `net/` and the like) for a `.c`, and for a header in `include/` the shallowest source of that name (`include/linux/bitmap.h` is `lib/bitmap.c`'s); a menu offers the candidates when they're as good as each other.
-- **Window → Split Editor** (Ctrl+\) opens a second group of tabs on the right with the current file; files open in the group with the focus. **F6** switches groups, *Move Tab to Other Group* moves the current file across, and closing the right group's last tab (or Split Editor again) closes it. Both groups come back with the session. **Ctrl+Enter** (or Ctrl+double-click) on a file in the tree, a result, a call in the call hierarchy, a release in History or a file or symbol in the palette opens it in the other group (splitting the editor when it isn't).
-- **Alt+Left / Alt+Right** go back and forward. **Alt+L** shows the current file in the tree.
-- Command line: `KernelBrowser.exe [repository-or-folder] [path/in/tree.c[:line]]`
+![Hovering a macro's call in fs/open.c: its definition and what the call expands to](docs/images/macro-hover.png)
+
+## Quick start
+
+1. **Get a tree.** *File → Clone Kernel Repository* clones the stable or mainline tree from kernel.org (cloning needs [Git for Windows](https://git-scm.com/download/win)), or *File → Open Repository or Folder* (Ctrl+O) opens a clone you already have, or a plain source folder such as an extracted tarball.
+2. **Pick a version** in the *Version* box (any tag of a git repository; a folder's version comes from its top-level `Makefile`) and an **Architecture** (x86 by default; it decides which `arch/` wins when a symbol is defined by several).
+3. **Wait for the index.** The first time a version is opened it's indexed in the background: about 50 s for a full tree on a 16-core machine. Files that didn't change between versions are indexed once, so the next tag takes seconds. You can browse meanwhile.
+4. **Navigate.** Ctrl+Click or F12 on anything, Ctrl+P for a file, Ctrl+T for a symbol, Shift+F12 for references, hover for details, right-click for everything else.
+
+From the command line: `KernelBrowser.exe [repository-or-folder] [path/in/tree.c[:line]]`
+
+## Keyboard shortcuts
+
+| Keys | Does |
+|---|---|
+| **Ctrl+Click**, **F12** | Go to definition |
+| **Shift+F12** | Find all references |
+| **Ctrl+I** | Quick info (the hover) at the caret |
+| **Alt+Left / Alt+Right** | Back / forward |
+| **Ctrl+P** | Go to file |
+| **Ctrl+T** | Go to symbol |
+| **Ctrl+Shift+O** | Go to symbol in this file |
+| **Ctrl+G** | Go to line |
+| **Ctrl+Shift+P** | Command palette |
+| **Ctrl+F**, **F3 / Shift+F3** | Find in file, next / previous |
+| **Ctrl+Shift+F** | Find in files |
+| **F8 / Shift+F8** | Next / previous result |
+| **Shift+Alt+H** | Call hierarchy |
+| **Ctrl+Alt+T** | Type hierarchy |
+| **Ctrl+Shift+E** | Expand macro |
+| **Alt+O** | Header / source file |
+| **Alt+L** | Show the current file in the tree |
+| **Ctrl+F2**, **F2 / Shift+F2** | Toggle bookmark, next / previous |
+| **Ctrl+Shift+D** | Compare with version |
+| **Ctrl+Shift+H** | File history |
+| **Ctrl+Alt+Shift+H** | Symbol history |
+| **Ctrl+Shift+B** | Blame |
+| **Ctrl+Shift+G** | The caret line's change |
+| **Ctrl+Shift+C** | Copy location (`path:line`) |
+| **Ctrl+\\**, **F6** | Split editor, switch group |
+| **Ctrl+Enter** | Open the selected file, result or symbol in the other group |
+| **Shift+F10** | Right-click menu |
+
+## Features
+
+### Navigation
+
+- **Go to definition** of a function, struct, macro, variable, field, `#include` path or Kconfig option. **Ctrl+hover** underlines what has one. When several definitions are plausible (other architectures, `#ifdef` variants) a menu lists them, best first.
+- **Locals and parameters**: F12, Ctrl+Click and hover go to the declaration in the function.
+- **Members**: on `p->field` or `s.field` the type of `p` is followed through chains like `rq->curr->mm_cid.active` to the right struct's member, typedefs included. `p` can be a local, a parameter, a global, `current`, a function's result, a cast (`((struct foo *)p)->x`), `container_of()` and the `list_entry()` family, or a macro, read through its body (`this_rq()->curr` is `runqueues`' type). When a type can't be followed, every member of that name is offered.
+- **Kconfig and Makefiles**: `CONFIG_FOO` (in C, Makefiles and Kconfig files) goes to its `config FOO` entry. In a Makefile `foo.o` opens `foo.c` (or `.S`, `.rs`) and `dir/` its Makefile; in Kconfig `source "path"` opens the file.
+- **Header / source** (Alt+O): the same folder first, then `include/linux/` (or `include/net/` for `net/` and the like) for a `.c`; for a header in `include/`, the shallowest source of that name (`include/linux/bitmap.h` is `lib/bitmap.c`'s). A menu offers the candidates when they're equally good.
+- **The palette** is one box: no prefix for the menu commands, `/` files, `#` symbols (by the start of their name, then containing the text), `@` this file's symbols, `:` a line, `?` the list.
+- **The outline** under the file tree lists the current file's functions, macros, types and variables, members under their struct. It follows the caret, and selecting an item shows it.
+- **The overview ruler** right of each editor shows the whole file: bookmarks (blue), find matches (amber), the file's lines in the results (purple), the caret's line and the part on screen. Clicking or dragging in it scrolls.
+- **Bookmarks** (Go → Bookmarks) are kept per tree with their lines' text: in another version a bookmark moves to where its line is now. *List Bookmarks* puts them in the results.
+- **Split editor** (Ctrl+\\) opens a second group of tabs on the right. Files open in the group with the focus; *Move Tab to Other Group* moves one across; closing the right group's last tab closes it.
+- **Sessions**: the tabs, and where you were in each, come back the next time the same tree is opened. Each tab's file is read when it's first shown, so a long session opens quickly. *File → Recent Repositories* lists the last ten trees.
+
+### Hover
+
+Hovering an identifier (or Ctrl+I) shows its definition: the kernel-doc comment, the signature, a macro's body, a struct's first lines or a Kconfig entry. On top of that:
+
+- **Exports**: a function or variable exported to modules says so (`EXPORT_SYMBOL`, `_GPL`, a namespace, `_FOR_MODULES`); the outline marks them too.
+- **Macro calls** show what the call expands to, one level, with its arguments in place (`#x`, `a ## b`, variadic arguments, GNU's `, ##__VA_ARGS__`). Press **Shift** while the tip is up (or hover with Shift held) to see it expanded all the way.
+- **Structs and unions** show their layout (see [Struct layout](#struct-layout-and-padding)); a member shows its offset, size and cache line.
+- **`sizeof` and `offsetof`**: `sizeof(struct foo)`, `sizeof(foo_t)`, `sizeof(*p)` (typed by the local's declaration), `offsetof(struct foo, a.b)`, `offsetofend` and `sizeof_field` show the number.
+- **Kconfig options** (`CONFIG_FOO`, or `FOO` in a Kconfig file): see [Kconfig and .config](#kconfig-and-config).
+
+### Search
+
+- **Find References** (Shift+F12): the index knows which files use an identifier, and those are searched for its whole-word uses in code (not comments or strings). Definitions are listed first.
+  - On a **struct member** (`file->f_op->read`, or the member's declaration) only that struct's member is listed: reads, calls, stores and `.read =` initializers, each access chain followed through the types. Uses whose type can't be followed come last, marked "type not known".
+  - On a **parameter or local**, its uses in its function only.
+  - On a **`CONFIG_` option**, its Kconfig uses too (`depends on FOO`, `select FOO`, `if FOO`).
+  - Documentation (`.rst`) that mentions a symbol is included.
+- **Find in Files** (Ctrl+Shift+F): text or a regular expression (PCRE2), match case, whole word, code only, and a file filter such as `*.c;*.h`, `drivers/net`, `arch/*/mm/*.c` or `!tools`. The whole tree takes about a second.
+- **Find in file** (Ctrl+F): match case, whole word, regular expression; every match highlighted. Enter / Shift+Enter in the box go next and previous, Escape closes the bar.
+- **Results** go to the pane under the editors. Clicking a column header sorts by it (again to reverse). Ctrl+C copies the selected hit; *Search → Export Results* saves them all.
+
+### Call and type hierarchy
+
+- **Call hierarchy** (Shift+Alt+H) of the function at the caret, or the one it's in: *Calls to* (callers grouped by function, the kernel proper first, then the chosen architecture) and *Calls from*; each node expands further.
+- **Calls through function pointers** count. A function stored in a struct's member (`.open = ext4_file_open`, or `ops->open = ext4_file_open;`) shows "through .open of struct file_operations", which expands to the functions calling `->open(` on that member; a call like `file->f_op->read(...)` expands to every function stored in `file_operations.read`. Access chains are followed through parameters, locals, later names in a declaration list, globals, return types, macros with their arguments (`GET_OPS(dev)->open`), `container_of()`, casts and anonymous unions; a pointer copied to a local first (`open = f->f_op->open; ... open(inode, f)`) counts as a call. Those still unresolved are listed last, marked "type not known".
+
+  ![Callers of ext4_file_open: through .open of struct file_operations, including do_dentry_open](docs/images/call-hierarchy.png)
+
+- **Type hierarchy** (Ctrl+Alt+T) on a struct: what it contains (members of struct and typedef types), the structs embedding it and those pointing to it.
+- The bottom pane's *Call Hierarchy* and *History* tabs fill themselves for the caret's function or the current file when switched to empty.
+
+### Macro expansion
+
+**Go → Expand Macro** (Ctrl+Shift+E) expands the macro at the caret, with its call's arguments, or the selected code, through the index, into a C tab of its own: one level, then all the way, laid out in lines, with the macros used and where each is defined. A macro isn't expanded in its own expansion, `#` and `##` work, and `__VA_OPT__` works as C23 has it.
+
+Each macro's definition is the one that applies: the file's own, then `include/`'s and the architecture's (not `tools/` copies or other architectures'), in the `#if` branch a usual build takes (with a `.config` loaded, its own). Hover and Ctrl+Click work in the expansion, and switching versions expands it again with that version's index.
+
+### Struct layout and padding
+
+Layouts are worked out from the source for the architecture picked: x86-64 by default; 32-bit ones such as arm or i386 have 4-byte pointers and `long`s, and a loaded `.config`'s `CONFIG_64BIT` decides too.
+
+- **Hover** a struct's or union's name to see its layout as `pahole` shows it: each member's offset and size (bitfield widths, anonymous structs and unions indented), the holes alignment leaves, the padding at the end, the size, and cache-line boundaries. A typedef of a struct shows its struct's layout.
+- **Go → Struct Layout** opens it in a tab: sortable by each column, holes in another color, Enter going to a member's declaration, copy or save as CSV. *Edit → Copy Layout* copies the table.
+
+  ![The layout of struct kioctx on x86-64: 8 holes (156 bytes), cache-line boundaries](docs/images/struct-layout.png)
+
+- **Go → Compare Layout** compares it with another version, architecture or `.config`: both sides' offsets and sizes, members matched by name, each row saying what changed (added, removed, moved, grew, shrank, retyped). A version that isn't indexed is read from git and laid out with this version's types (approximate, marked ~).
+- **Go → Padding Report** lays out every struct and union of the version (the kernel's own, and of `arch/` only the architecture picked): about 10 s for 7.x's 97,000, over 99% laid out completely. Listed most wasted first: size, members, holes and their bytes, end padding, waste and its share, cache lines. Filter by name or path; the right-click menu opens a layout, shows the incomplete ones (with what each stops at), saves as CSV, and **compares with** another version, architecture or `.config` side by side (x86-64 against 32-bit arm: 98,000 structs in 13 s), filtered to the changed ones or those whose waste changed by at least 4, 8, 16 or 64 bytes.
+
+  ![The Padding Report for v7.3.8: 99,175 structs and unions, most wasted first](docs/images/padding-report.png)
+
+What's understood: member types' sizes from the index; array sizes from macros, enumerators and `CONFIG_` options (the `.config`'s value, else the Kconfig default); members declared by macros (`DECLARE_BITMAP`, `struct_group`, `DECLARE_FLEX_ARRAY`, `DECLARE_KFIFO`, ACPI's `ACPI_OBJECT_COMMON_HEADER`); types that are a macro's call (`STRUCT_KFIFO_PTR(u8)`); types made by macros, also across headers (`seqcount_spinlock_t`, `class_mutex_t`); `__packed`, `__aligned`, cache-line alignment, `struct foo;` members (`-fms-extensions`).
+
+It's an approximation: with a `.config` loaded its `#if`s are followed; without one, debugging and sanitizer options (`CONFIG_DEBUG_*`, `LOCKDEP`, `KASAN`, `PREEMPT_RT`...) count as off and every other `#if` takes its first branch. A member whose size can't be known ends the layout there, and says so.
+
+### Kconfig and .config
+
+- **View → Load .config** (a configured build's) dims the code its `#if`s leave out; a `.config` at the tree's root is loaded by itself. `=m` options count for `IS_ENABLED()` and `IS_MODULE()` but not for `#ifdef`, as in a real build; a condition depending on something from a header (`BITS_PER_LONG`) isn't dimmed either way.
+- **Hovering an option** shows its type and defaults, the `if`, `menu` and `choice` blocks it's in, its value in the loaded `.config`, the values of what it depends on and whether that allows it ("dependencies not met: it can't be enabled, unless selected"), and the options that select or imply it, with their values and `if` conditions.
+
+### System calls and ioctls
+
+- **Go → System Calls** lists the architecture's syscall table (`arch/x86/entry/syscalls/syscall_64.tbl`, the generic `scripts/syscall.tbl`...) in the results: number, ABI, name and entry point, each opening its `SYSCALL_DEFINE`. **System Calls in a Tab** adds the parameters and where each is defined, with a picker for the architecture's other tables (`syscall_32.tbl`).
+- **Search → Ioctl Commands** finds every `_IO`/`_IOR`/`_IOW`/`_IOWR` command in the user-space headers (`include/uapi` and the architecture's). **Ioctl Commands in a Tab** decodes them: type and number (`'f'` is 0x66, `KVMIO` 0xae), argument size, and the value as the architecture packs it (`FIONBIO` is 0x4004667E on x86; alpha, mips, powerpc, sparc and parisc have their own layouts). DRM's `DRM_IOWR(nr, type)` and the like are included. The filter box takes a name or a value (`0xC0186201`), which is taken apart and matched.
+
+  ![The ioctl commands tab filtered to BTRFS_IOC: each command decoded, with its argument's size and value on x86](docs/images/ioctls.png)
+
+- **Find Handlers** (the ioctl tab's right-click menu): the `case`s and comparisons on a command with their functions, the tables naming it with their handler (`DRM_IOCTL_DEF_DRV(AMDGPU_GEM_CREATE, ...)`, `{ CMD, handler }`), and where those functions are installed (`.unlocked_ioctl = kvm_vcpu_ioctl`), or else what calls them.
+
+### History (git repositories)
+
+- **Compare with Version** (Ctrl+Shift+D): a side-by-side diff tab against another version.
+- **File History** (Ctrl+Shift+H): the releases the file changed in, followed back through renames (the same content anywhere, a similar file with the same name or folder, or a similar one with the same extension). Enter shows that release's change; *Commits in This Release* lists the commits that changed the file.
+- **Symbol History** (Ctrl+Alt+Shift+H): the releases the definition at the caret changed in (its own text, not the rest of the file), following it when it moved to another file. A struct's history shows its size in each release ("232 bytes (+8)"), and *Compare Layouts* puts two releases' layouts side by side.
+- **Compare Tree with Version**: the files added, changed, removed or renamed between two versions, in the selected folder or the whole tree; Enter opens a diff.
+- **Blame** (Ctrl+Shift+B): who changed each line last, in a margin, going back 20 releases. Clicking shows the commit's message; Ctrl+Click (or *Line's Change*, Ctrl+Shift+G) opens what that commit changed in the file; right-click opens the commit in a tab with its message and changed files.
+
+### Cloning
+
+*File → Clone Kernel Repository* runs Git for Windows without a checkout (Kernel Browser reads the history itself). A whole clone is 5-6 GB; instead you can take only the history **since one of the last ten releases** (stable since the tenth release back: about 4 minutes and 1.1 GB) or **since a date** (stable since two months back: 90 seconds, 470 MB). Only the tags of the releases it has come with it, and only the stable branches that matter. Progress shows in the status bar (*File → Cancel Clone* stops it), and the clone opens when it's done.
+
+### Other files
+
+- **Documentation (`.rst`)** is highlighted; its sections are the outline; Ctrl+Click, F12 and hover follow `:c:func:`, `:c:type:` and the other `:c:` roles, plain `foo()` and `struct foo`, `.. kernel-doc::` and `.. include::` paths, `:doc:` and `:ref:` links, and `Documentation/...` paths.
+- Assembly, device trees, Makefiles, Kconfig and Rust files are highlighted.
+
+### Right-click menus
+
+In the code (or Shift+F10), the menu is titled with what's under the caret (function, struct, member of which struct, parameter, local...) and offers what applies: Go to Definition, Find All References, Quick Info, Call or Type Hierarchy, Symbol History, Expand Macro, Struct Layout, Copy, Copy Location, Toggle Bookmark, Header/Source, Blame and Line's Change. The file tree, tabs, results, call hierarchy and History panes have their own (Open, Open to the Side, Copy Path, File History, Compare Folder with Version, Close Others...).
+
+### Options
+
+*Code Font* (monospaced fonts only), *Interface Font*, *Reset Fonts*, *Tab Width* (2, 3, 4, 6 or 8 columns; 4 by default, though the kernel is written for 8) and *Dark Mode*.
+
+## Indexes
+
+Each repository or folder has its own index in `%LOCALAPPDATA%\KernelBrowser\<name>-<hash>.db` (about 1 GB for a full tree). **Index → Manage Indexes** lists them with their trees, versions, sizes and dates; deleting one frees its space (the open tree's is rebuilt at once). An index can be deleted at any time; it's rebuilt when needed.
 
 ## Building
 
 Visual Studio 18 (toolset v145), x64.
 
 ```
-git clone --recurse-submodules <this repo>
+git clone --recurse-submodules https://github.com/zodiacon/KernelBrowser.git
 msbuild KernelBrowser.sln -p:Configuration=Release -p:Platform=x64
 ```
 
 Dependencies come from vcpkg in manifest mode (`vcpkg.json`, static triplet `x64-windows-static`) through Visual Studio's MSBuild integration (`vcpkg integrate install`): Scintilla, Lexilla, tree-sitter and tree-sitter-c, SQLite, PCRE2, libgit2, WIL, WTL, Detours (for WTLHelper) and GoogleTest. [WTLHelper](https://github.com/zodiacon/wtlhelper) is a submodule (its `WTLHelper` and `CommandPalette` libraries are built); `Directory.Build.props` puts its projects on the same manifest and triplet.
 
-## Layout
-
 | Project | What |
 |---|---|
-| `KernelIndex` | Static library, no UI: source providers (git through libgit2, plain folder), the C parser (tree-sitter plus a kernel-macro pre-pass), the SQLite symbol and reference index, the indexer, the definition ranking and the threaded text search. |
+| `KernelIndex` | Static library, no UI: source providers (git through libgit2, plain folder), the C parser (tree-sitter plus a kernel-macro pre-pass), the SQLite symbol and reference index, the indexer, definition ranking, struct layout and the threaded text search. |
 | `KernelIndex.Tests` | GoogleTest tests. `KernelIndex.Tests.exe --index <tree> [version] [db]` indexes a real tree and prints timings and sample lookups. |
 | `KernelBrowser` | The WTL application. |
 | `wtlhelper` | Submodule: WTL helpers, controls, dark mode and the command palette. |
 
-The index is kept in `%LOCALAPPDATA%\KernelBrowser\<name>-<hash>.db`, one per repository or folder. It can be deleted at any time and is rebuilt.
+## License
+
+MIT; see [LICENSE.txt](LICENSE.txt).

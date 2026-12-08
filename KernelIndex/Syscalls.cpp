@@ -225,8 +225,24 @@ std::optional<uint64_t> ParseIoctlNumber(std::string_view text) {
 	return value;
 }
 
-std::optional<IoctlDefine> ParseIoctlDefine(std::string_view line) {
-	line = Trim(line);
+std::optional<IoctlDefine> ParseIoctlDefine(std::string_view text) {
+	// a definition continued over lines (\ at a line's end) is one line
+	std::string joined;
+	joined.reserve(text.size());
+	for (size_t i = 0; i < text.size(); i++) {
+		if (text[i] == '\\') {
+			auto next = i + 1;
+			while (next < text.size() && (text[next] == ' ' || text[next] == '\t' || text[next] == '\r'))
+				next++;
+			if (next == text.size() || text[next] == '\n') {
+				joined += ' ';
+				i = next;
+				continue;
+			}
+		}
+		joined += text[i];
+	}
+	std::string_view line = Trim(joined);
 	if (!line.starts_with('#'))
 		return std::nullopt;
 	line = Trim(line.substr(1));

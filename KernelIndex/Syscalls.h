@@ -35,7 +35,8 @@ struct IoctlDefine {
 	std::string Direction;      // "none", "read", "write", "read/write" (as the user program sees it: _IOR reads)
 	std::string Type, Number, Argument;
 };
-std::optional<IoctlDefine> ParseIoctlDefine(std::string_view line);
+// The text is the definition's line, with its continuation lines when it ends with \ (joined at them).
+std::optional<IoctlDefine> ParseIoctlDefine(std::string_view text);
 
 // How an architecture packs a command (_IOC): number in bits 0-7, type 8-15, size from 16 (14 bits, or 13), the
 // direction above it (2 bits: none 0, write 1, read 2; alpha, mips, powerpc and sparc 3 bits: none 1, read 2,

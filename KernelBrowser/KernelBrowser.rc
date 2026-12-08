@@ -225,7 +225,7 @@ CAPTION "About Kernel Browser"
 FONT 9, "Segoe UI", 400, 0, 0x0
 BEGIN
     ICON            IDR_MAINFRAME,IDC_STATIC,12,12,20,20
-    LTEXT           "Kernel Browser 0.1",IDC_STATIC,44,12,200,10
+    LTEXT           "Kernel Browser 0.2",IDC_STATIC,44,12,200,10
     LTEXT           "A Linux kernel source browser.\nScintilla, Lexilla, tree-sitter, SQLite, libgit2, WTL and WTLHelper.",IDC_ABOUT_TEXT,44,28,208,30
     DEFPUSHBUTTON   "OK",IDOK,200,72,50,14
 END
@@ -302,8 +302,8 @@ END
 // Version
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,1,0,0
- PRODUCTVERSION 0,1,0,0
+ FILEVERSION 0,2,0,0
+ PRODUCTVERSION 0,2,0,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -315,11 +315,11 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription", "Linux kernel source browser"
-            VALUE "FileVersion", "0.1.0.0"
+            VALUE "FileVersion", "0.2.0.0"
             VALUE "InternalName", "KernelBrowser"
             VALUE "OriginalFilename", "KernelBrowser.exe"
             VALUE "ProductName", "Kernel Browser"
-            VALUE "ProductVersion", "0.1.0.0"
+            VALUE "ProductVersion", "0.2.0.0"
         END
     END
     BLOCK "VarFileInfo"

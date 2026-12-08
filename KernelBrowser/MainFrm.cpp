@@ -3350,7 +3350,24 @@ LRESULT CMainFrame::OnIoctlsTab(WORD, WORD, HWND, BOOL&) {
 				end = all.size();
 			auto l = all.substr(start, end - start);
 			start = end + 1;
-			if (l.find("_IO") == std::string_view::npos || l.find("define") == std::string_view::npos)
+			if (l.find("define") == std::string_view::npos)
+				continue;
+			// continued with \ (_IOW(BTRFS_IOCTL_MAGIC, 1, \ then the argument's type): its lines too, the row at the first
+			auto first = line;
+			for (auto last = l; ; ) {
+				while (!last.empty() && (last.back() == '\r' || last.back() == ' ' || last.back() == '\t'))
+					last.remove_suffix(1);
+				if (last.empty() || last.back() != '\\' || start >= all.size())
+					break;
+				end = all.find('\n', start);
+				if (end == std::string_view::npos)
+					end = all.size();
+				last = all.substr(start, end - start);
+				l = all.substr(l.data() - all.data(), end - (l.data() - all.data()));
+				start = end + 1;
+				line++;
+			}
+			if (l.find("_IO") == std::string_view::npos)
 				continue;
 			auto define = ParseIoctlDefine(l);
 			if (!define)
@@ -3367,8 +3384,8 @@ LRESULT CMainFrame::OnIoctlsTab(WORD, WORD, HWND, BOOL&) {
 			row.ArgumentText = define->Argument;
 			row.Argument = ToWide(define->Argument);
 			row.Path = file.Path;
-			row.Line = line;
-			row.Location = std::format(L"{}:{}", ToWide(file.Path), line + 1);
+			row.Line = first;
+			row.Location = std::format(L"{}:{}", ToWide(file.Path), first + 1);
 			rows.push_back(std::move(row));
 		}
 	}
