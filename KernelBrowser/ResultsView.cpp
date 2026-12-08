@@ -48,6 +48,7 @@ void CResultsView::Begin(std::wstring title, Classifier classify, std::wstring n
 	m_Rows.clear();
 	m_Generation++;
 	m_List.SetItemCount(0);
+	m_KindWidth = kindWidth;
 	m_List.SetColumnWidth(ColumnKind, m_Classify || !numberHeader.empty() ? Scale(kindWidth) : 0);
 	if (!numberHeader.empty()) {
 		LVCOLUMNW column{ LVCF_TEXT };
@@ -134,6 +135,9 @@ void CResultsView::Add(std::vector<SearchHit>&& hits) {
 
 void CResultsView::Add(std::vector<std::pair<SearchHit, Class>>&& rows) {
 	m_Rows.reserve(m_Rows.size() + rows.size());
+	// rows with their kinds given show the Kind column, as a classifier's do
+	if (m_List.GetColumnWidth(ColumnKind) == 0 && std::ranges::any_of(rows, [](auto const& row) { return !row.second.Kind.empty(); }))
+		m_List.SetColumnWidth(ColumnKind, Scale(m_KindWidth));
 	for (auto& [hit, rowClass] : rows)
 		m_Rows.push_back({ std::move(hit), std::move(rowClass) });
 	m_List.SetItemCountEx(static_cast<int>(m_Rows.size()), LVSICF_NOSCROLL | LVSICF_NOINVALIDATEALL);

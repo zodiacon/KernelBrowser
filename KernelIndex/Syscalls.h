@@ -67,6 +67,3 @@ struct IoctlTableEntry {
 	std::string Handler;
 };
 std::vector<IoctlTableEntry> FindIoctlTableEntries(std::string_view text, std::string_view name, std::string_view macro = {});
-
-// The regular expression (PCRE2, a line) that finds them
-constexpr char const* IoctlDefinePattern = R"(^[ \t]*#[ \t]*define[ \t]+\w+[ \t]+(DRM)?_IO(R|W|WR)?[ \t]*\()";   // not \s: it goes across lines

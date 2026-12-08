@@ -527,6 +527,16 @@ private:
 	std::optional<std::pair<std::string, StructLayout>> LayoutAtCaret(char const* command);
 	LRESULT OnShowLayout(WORD, WORD, HWND, BOOL&);
 	LRESULT OnIoctlsTab(WORD, WORD, HWND, BOOL&);
+	// an ioctl command's definition in a user-space header: Line is the #define's, Text its lines joined (a
+	// definition continued with \ is read whole)
+	struct IoctlDefinition {
+		IoctlDefine Define;
+		std::string Path;
+		uint32_t Line{ 0 };
+		std::string Text;
+	};
+	// every _IO/_IOR/_IOW/_IOWR (and DRM_IO*) command in the user-space headers (IsUapiHeader); for both lists
+	std::vector<IoctlDefinition> CollectIoctls();
 	std::unordered_set<CIoctlsPage*> m_IoctlPages;
 	void DecodeIoctl(CIoctlsPage::Row& row);
 	// an ioctl command's handlers: the switch cases and comparisons on it, the tables naming it, and where the

@@ -3273,23 +3273,88 @@ bool CMainFrame::IsUapiHeader(std::string const& path) const {
 	return !path.starts_with("arch/") || path.starts_with("arch/" + m_PreferredArch + "/");
 }
 
+std::vector<CMainFrame::IoctlDefinition> CMainFrame::CollectIoctls() {
+	// the user-space headers' #define NAME _IO...(...), its continuation lines too
+	std::vector<IoctlDefinition> result;
+	if (!m_Source)
+		return result;
+	auto trimEnd = [](std::string_view s) {
+		while (!s.empty() && (s.back() == '\r' || s.back() == ' ' || s.back() == '\t'))
+			s.remove_suffix(1);
+		return s;
+	};
+	for (auto const& file : AllFiles()) {
+		if (!IsUapiHeader(file.Path))
+			continue;
+		auto text = m_Source->ReadFile(file.Path);
+		if (!text || text->find("_IO") == std::string::npos)
+			continue;
+		std::string_view all = *text;
+		uint32_t line = 0;
+		for (size_t start = 0; start < all.size(); line++) {
+			auto end = all.find('\n', start);
+			if (end == std::string_view::npos)
+				end = all.size();
+			auto l = all.substr(start, end - start);
+			start = end + 1;
+			if (l.find("define") == std::string_view::npos)
+				continue;
+			// continued with \ (_IOW(BTRFS_IOCTL_MAGIC, 1, \ then the argument's type): its lines too, the row at the
+			// first; the text shown is them joined, each \ and the next line's indentation one space
+			auto first = line;
+			std::string shown(trimEnd(l));
+			for (auto last = l; ; ) {
+				last = trimEnd(last);
+				if (last.empty() || last.back() != '\\' || start >= all.size())
+					break;
+				end = all.find('\n', start);
+				if (end == std::string_view::npos)
+					end = all.size();
+				last = all.substr(start, end - start);
+				l = all.substr(l.data() - all.data(), end - (l.data() - all.data()));
+				start = end + 1;
+				line++;
+				shown.pop_back();
+				shown = std::string(trimEnd(shown)) + " ";
+				auto next = trimEnd(last);
+				next.remove_prefix(std::min(next.size(), next.find_first_not_of(" \t")));
+				shown += next;
+			}
+			if (l.find("_IO") == std::string_view::npos)
+				continue;
+			auto define = ParseIoctlDefine(l);
+			if (!define)
+				continue;
+			result.push_back({ std::move(*define), file.Path, first, std::move(shown) });
+		}
+	}
+	return result;
+}
+
 LRESULT CMainFrame::OnIoctls(WORD, WORD, HWND, BOOL&) {
-	// every _IO/_IOR/_IOW/_IOWR command defined in the user-space headers (include/uapi, arch/*/include/uapi)
+	// every _IO/_IOR/_IOW/_IOWR command defined in the user-space headers (include/uapi, arch/*/include/uapi), from
+	// the same scan as the tab's: a line search would miss a definition whose _IO...( is on its next line
 	if (!m_Source)
 		return 0;
-	std::vector<SourceFile> files;
-	for (auto const& file : AllFiles())
-		if (IsUapiHeader(file.Path))
-			files.push_back(file);
-	SearchOptions options;
-	options.Pattern = IoctlDefinePattern;
-	options.Regex = true;
-	options.MatchCase = true;
+	CWaitCursor wait;
+	auto ioctls = CollectIoctls();
+	StopSearch();
+	++m_SearchGeneration;
+	ShowResults(true);
+	m_BottomPane.ShowPage(0);
 	m_TreeDiff.reset();
-	StartSearch(L"Ioctl commands (uapi headers)", std::move(files), options, [](SearchHit const& hit) {
-		auto define = ParseIoctlDefine(hit.Text);
-		return define ? CResultsView::Class{ ToWide(define->Direction), INT_MAX } : CResultsView::Class{};
-		});
+	m_Results.Begin(L"Ioctl commands (uapi headers)");
+	std::vector<std::pair<SearchHit, CResultsView::Class>> hits;
+	for (auto& ioctl : ioctls) {
+		SearchHit hit{ std::move(ioctl.Path), ioctl.Line, 0, 0 };
+		hit.Text = ioctl.Text.size() > 512 ? ioctl.Text.substr(0, 512) : std::move(ioctl.Text);
+		hits.emplace_back(std::move(hit), CResultsView::Class{ ToWide(ioctl.Define.Direction), INT_MAX });
+	}
+	auto status = std::format(L"{} ioctl commands in the user-space headers", hits.size());
+	m_Results.Add(std::move(hits));
+	m_Results.Finish();
+	m_Results.SetStatus(status);
+	SetStatusText(StatusMessage, status.c_str());
 	return 0;
 }
 
@@ -3333,61 +3398,25 @@ LRESULT CMainFrame::OnIoctlsTab(WORD, WORD, HWND, BOOL&) {
 	for (auto page : m_IoctlPages)
 		if (page->Key == key && ShowListPage(page))
 			return 0;
-	// the user-space headers' #define NAME _IO...(...) lines
 	CWaitCursor wait;
 	std::vector<CIoctlsPage::Row> rows;
-	for (auto const& file : AllFiles()) {
-		if (!IsUapiHeader(file.Path))
-			continue;
-		auto text = m_Source->ReadFile(file.Path);
-		if (!text || text->find("_IO") == std::string::npos)
-			continue;
-		std::string_view all = *text;
-		uint32_t line = 0;
-		for (size_t start = 0; start < all.size(); line++) {
-			auto end = all.find('\n', start);
-			if (end == std::string_view::npos)
-				end = all.size();
-			auto l = all.substr(start, end - start);
-			start = end + 1;
-			if (l.find("define") == std::string_view::npos)
-				continue;
-			// continued with \ (_IOW(BTRFS_IOCTL_MAGIC, 1, \ then the argument's type): its lines too, the row at the first
-			auto first = line;
-			for (auto last = l; ; ) {
-				while (!last.empty() && (last.back() == '\r' || last.back() == ' ' || last.back() == '\t'))
-					last.remove_suffix(1);
-				if (last.empty() || last.back() != '\\' || start >= all.size())
-					break;
-				end = all.find('\n', start);
-				if (end == std::string_view::npos)
-					end = all.size();
-				last = all.substr(start, end - start);
-				l = all.substr(l.data() - all.data(), end - (l.data() - all.data()));
-				start = end + 1;
-				line++;
-			}
-			if (l.find("_IO") == std::string_view::npos)
-				continue;
-			auto define = ParseIoctlDefine(l);
-			if (!define)
-				continue;
-			CIoctlsPage::Row row;
-			row.NameUtf8 = define->Name;
-			row.Name = ToWide(define->Name);
-			row.DirectionText = define->Direction;
-			row.Direction = ToWide(define->Direction);
-			row.TypeText = define->Type;
-			row.Type = ToWide(define->Type);
-			row.NumberText = define->Number;
-			row.Number = ToWide(define->Number);
-			row.ArgumentText = define->Argument;
-			row.Argument = ToWide(define->Argument);
-			row.Path = file.Path;
-			row.Line = first;
-			row.Location = std::format(L"{}:{}", ToWide(file.Path), first + 1);
-			rows.push_back(std::move(row));
-		}
+	for (auto& ioctl : CollectIoctls()) {
+		auto& define = ioctl.Define;
+		CIoctlsPage::Row row;
+		row.NameUtf8 = define.Name;
+		row.Name = ToWide(define.Name);
+		row.DirectionText = define.Direction;
+		row.Direction = ToWide(define.Direction);
+		row.TypeText = define.Type;
+		row.Type = ToWide(define.Type);
+		row.NumberText = define.Number;
+		row.Number = ToWide(define.Number);
+		row.ArgumentText = define.Argument;
+		row.Argument = ToWide(define.Argument);
+		row.Location = std::format(L"{}:{}", ToWide(ioctl.Path), ioctl.Line + 1);
+		row.Path = std::move(ioctl.Path);
+		row.Line = ioctl.Line;
+		rows.push_back(std::move(row));
 	}
 	if (rows.empty()) {
 		::MessageBeep(MB_ICONWARNING);

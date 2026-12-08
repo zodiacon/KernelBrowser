@@ -86,6 +86,7 @@ private:
 	enum Column { ColumnNumber, ColumnKind, ColumnFile, ColumnLine, ColumnText };
 	// the order chosen by clicking a header (-1: the default one)
 	int m_SortColumn{ -1 };
+	int m_KindWidth{ 90 };      // Begin's, for rows added with their kinds
 	bool m_SortAscending{ true };
 	void SortRows();
 	void ShowSortArrow();
