@@ -152,6 +152,16 @@ bool CCallTreeView::HasLocation() const {
 	return index != static_cast<DWORD_PTR>(NoNode) && index < m_Nodes.size();
 }
 
+std::optional<CCallTreeView::Node> CCallTreeView::SelectedNode() const {
+	auto item = m_Tree.GetSelectedItem();
+	if (!item)
+		return std::nullopt;
+	auto index = m_Tree.GetItemData(item);
+	if (index == static_cast<DWORD_PTR>(NoNode) || index >= m_Nodes.size())
+		return std::nullopt;
+	return m_Nodes[index];
+}
+
 std::wstring CCallTreeView::SelectedText() const {
 	CString text;
 	if (auto item = m_Tree.GetSelectedItem())

@@ -23,6 +23,7 @@
 #include "HistoryView.h"
 #include "SyscallsPage.h"
 #include "LayoutPage.h"
+#include "GraphPage.h"
 #include "IoctlsPage.h"
 #include "LayoutComparePage.h"
 #include "CompareLayoutDlg.h"
@@ -223,6 +224,8 @@ public:
 		COMMAND_RANGE_HANDLER(ID_OPTIONS_TAB_2, ID_OPTIONS_TAB_8, OnTabWidth)
 		COMMAND_ID_HANDLER(ID_GO_QUICK_INFO, OnQuickInfo)
 		COMMAND_ID_HANDLER(ID_GO_CALL_HIERARCHY, OnCallHierarchy)
+		COMMAND_ID_HANDLER(ID_GO_FLOW_GRAPH, OnFlowGraph)
+		COMMAND_ID_HANDLER(ID_GO_CALL_GRAPH, OnCallGraph)
 		COMMAND_ID_HANDLER(ID_HISTORY_COMPARE, OnCompare)
 		COMMAND_ID_HANDLER(ID_HISTORY_FILE, OnFileHistory)
 		COMMAND_ID_HANDLER(ID_HISTORY_FUNCTION, OnSymbolHistory)
@@ -335,6 +338,7 @@ private:
 		{ 0 },
 		{ ID_SEARCH_IN_FILES, IDI_FIND },
 		{ ID_GO_HEADER_SOURCE, IDI_HEADER_SOURCE },
+		{ ID_GO_FLOW_GRAPH, IDI_FLOW_GRAPH },
 	};
 
 	struct Location {
@@ -519,6 +523,19 @@ private:
 	// tabs of lists (system calls, a struct's layout): not files, so ViewAt and DiffAt say null for them
 	std::unordered_set<CSyscallsPage*> m_SyscallPages;
 	std::unordered_set<CLayoutPage*> m_LayoutPages;
+	// flow and call graphs (GraphPage.h); a call graph's background requests (callers) by request, numbered apart from
+	// the call tree's
+	std::unordered_set<CGraphPage*> m_GraphPages;
+	std::map<UINT_PTR, CGraphPage*> m_GraphRequests;
+	UINT_PTR m_NextGraphRequest{ UINT_PTR(1) << 40 };
+	LRESULT OnFlowGraph(WORD, WORD, HWND, BOOL&);
+	LRESULT OnCallGraph(WORD, WORD, HWND, BOOL&);
+	// the function the caret's word names (with a body, for a flow graph), else the one the caret is in
+	std::optional<DefinitionLocation> GraphFunctionAtCaret(bool flow);
+	std::optional<DefinitionLocation> FunctionDefinition(std::string const& name, std::string const& path, uint32_t line);
+	void ShowFlowGraph(DefinitionLocation const& function);
+	void ShowCallGraph(CCallTreeView::Node root);
+	void ShowGraphMenu(CGraphPage* page, int node, POINT screen);
 	std::unordered_set<void*> m_ListPages;
 	bool IsViewData(void* data) const {
 		return !m_DiffPages.contains(data) && !m_ListPages.contains(data);

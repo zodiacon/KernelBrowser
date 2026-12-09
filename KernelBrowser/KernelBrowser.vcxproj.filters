@@ -36,6 +36,7 @@
     <ClInclude Include="OverviewRuler.h" />
     <ClInclude Include="SyscallsPage.h" />
     <ClInclude Include="LayoutPage.h" />
+    <ClInclude Include="GraphPage.h" />
     <ClInclude Include="IoctlsPage.h" />
     <ClInclude Include="LayoutComparePage.h" />
     <ClInclude Include="CompareLayoutDlg.h" />
@@ -102,6 +103,9 @@
       <Filter>Icons</Filter>
     </Image>
     <Image Include="res\header-source.ico">
+      <Filter>Icons</Filter>
+    </Image>
+    <Image Include="res\FlowGraph.ico">
       <Filter>Icons</Filter>
     </Image>
     <Image Include="res\help.ico">

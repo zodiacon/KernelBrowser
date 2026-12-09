@@ -9,6 +9,8 @@
 #include <CParser.h>
 #include <CallHierarchy.h>
 #include <MemberUses.h>
+#include <FlowGraph.h>
+#include <KernelConfig.h>
 #include <set>
 #include <fstream>
 #include <sstream>
@@ -68,6 +70,7 @@ namespace {
 		{ ID_GO_DEFINITION, IDI_GOTO }, { ID_GO_REFERENCES, IDI_REFERENCE }, { ID_SEARCH_IN_FILES, IDI_FIND }, { ID_SEARCH_FIND, IDI_FIND },
 		{ ID_EDIT_COPY, IDI_COPY }, { ID_SEARCH_EXPORT, IDI_EXPORT }, { ID_HISTORY_FILE, IDI_HISTORY }, { ID_APP_ABOUT, IDI_FILE_HELP },
 		{ ID_GO_HEADER_SOURCE, IDI_HEADER_SOURCE },
+		{ ID_GO_FLOW_GRAPH, IDI_FLOW_GRAPH },
 	};
 
 	int TabImageFor(std::string_view path) {
@@ -147,6 +150,8 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_SEARCH_FIND, view != nullptr);
 	UIEnable(ID_GO_QUICK_INFO, view != nullptr);
 	UIEnable(ID_GO_CALL_HIERARCHY, view != nullptr);
+	UIEnable(ID_GO_CALL_GRAPH, view != nullptr);
+	UIEnable(ID_GO_FLOW_GRAPH, view != nullptr);
 	// (a macro's expansion isn't a file: no history, blame or bookmarks)
 	bool file = view != nullptr && !CSourceView::IsVirtualPath(view->Path());
 	UIEnable(ID_HISTORY_COMPARE, file && HasHistory());
@@ -2759,11 +2764,24 @@ void CMainFrame::ShowResultsMenu(POINT screen) {
 }
 
 void CMainFrame::ShowCallTreeMenu(POINT screen) {
-	enum : UINT { Open = 1, OpenSide, CopyOne };
+	enum : UINT { Open = 1, OpenSide, CopyOne, CallGraph, FlowGraph = ID_GO_FLOW_GRAPH };	// (the command's id: its icon)
 	bool location = m_CallTree.HasLocation();
+	auto node = m_CallTree.SelectedNode();
+	bool function = node && !node->Pointer && node->Kind == SymbolKind::Function;
 	std::vector<MenuItem> items{ { Open, L"&Open\tEnter", location }, { OpenSide, L"Open to the &Side\tCtrl+Enter", location }, {},
-		{ CopyOne, L"&Copy" } };
+		{ CallGraph, L"Call &Graph", node && !node->Pointer }, { FlowGraph, L"Flo&w Graph", function }, {}, { CopyOne, L"&Copy" } };
 	switch (TrackMenu(items, screen)) {
+		case CallGraph: {
+			auto root = *node;
+			root.HasSite = false;
+			root.Loaded = false;
+			ShowCallGraph(std::move(root));
+			break;
+		}
+		case FlowGraph:
+			if (auto d = FunctionDefinition(node->Name, node->Path, node->Line))
+				ShowFlowGraph(*d);
+			break;
 		case OpenSide:
 			m_ForceSide = true;
 			[[fallthrough]];
@@ -3050,8 +3068,12 @@ void CMainFrame::ShowContextMenu(CSourceView* view, POINT screen) {
 		add(ID_GO_DEFINITION, local ? L"Go to &Declaration\tF12" : L"Go to &Definition\tF12");
 		add(ID_GO_REFERENCES, L"Find All &References\tShift+F12");
 		add(ID_GO_QUICK_INFO, L"&Quick Info\tCtrl+I");
-		if (isFunction && code)
+		if (isFunction && code) {
 			add(ID_GO_CALL_HIERARCHY, L"Call &Hierarchy\tShift+Alt+H");
+			add(ID_GO_CALL_GRAPH, L"Call &Graph\tShift+Alt+G");
+		}
+		if (kind == SymbolKind::Function && code)
+			add(ID_GO_FLOW_GRAPH, L"Flo&w Graph\tShift+Alt+W");
 		if (isType && code)
 			add(ID_GO_TYPE_HIERARCHY, L"T&ype Hierarchy\tCtrl+Alt+T");
 		if ((isType || kind == SymbolKind::Typedef) && code) {
@@ -3070,6 +3092,16 @@ void CMainFrame::ShowContextMenu(CSourceView* view, POINT screen) {
 		// not an identifier (an #include's path, a Makefile's target...): F12 still follows a link
 		add(ID_GO_DEFINITION, L"&Open\tF12");
 		menu.AppendMenu(MF_SEPARATOR);
+	}
+	if (code && kind != SymbolKind::Function && !CSourceView::IsVirtualPath(view->Path())) {
+		// the function the caret is in
+		auto line = static_cast<uint32_t>(view->CurrentLine());
+		for (auto const& d : view->Definitions())
+			if (d.Kind == SymbolKind::Function && d.Line <= line && line <= d.EndLine) {
+				add(ID_GO_FLOW_GRAPH, std::format(L"Flo&w Graph of {}\tShift+Alt+W", ToWide(d.Name)));
+				menu.AppendMenu(MF_SEPARATOR);
+				break;
+			}
 	}
 	if (view->HasSelection() && code && kind != SymbolKind::Macro)
 		add(ID_GO_EXPAND_MACRO, L"E&xpand Macros in the Selection\tCtrl+Shift+E");
@@ -5199,6 +5231,261 @@ bool CMainFrame::ShowCallHierarchyAtCaret(bool beep) {
 	return true;
 }
 
+//
+// Flow and call graphs
+//
+
+std::optional<DefinitionLocation> CMainFrame::GraphFunctionAtCaret(bool flow) {
+	auto view = ActiveView();
+	if (!view || !m_Source || CSourceView::IsVirtualPath(view->Path()))
+		return std::nullopt;
+	auto [word, hint] = view->WordAtCaret();
+	if (!word.empty() && IsIdentStart(word[0])) {
+		// the function named: this file's definition, else the index's best (a call graph takes a macro or a prototype)
+		for (auto const& d : view->Definitions())
+			if (d.Name == word && d.Kind == SymbolKind::Function)
+				return DefinitionLocation{ view->Path(), d.Name, d.Kind, d.Line, d.Column, d.EndLine };
+		if (m_Db.IsOpen()) {
+			LookupContext context{ word, view->Path(), LookupHint::None, m_PreferredArch };
+			auto ranked = RankDefinitions(m_Db.FindDefinitions(m_Source->Version(), word), context);
+			auto it = std::ranges::find_if(ranked, [](auto const& r) { return r.Location.Kind == SymbolKind::Function; });
+			if (it == ranked.end() && !flow)
+				it = std::ranges::find_if(ranked, [](auto const& r) {
+					return r.Location.Kind == SymbolKind::Macro || r.Location.Kind == SymbolKind::Declaration; });
+			if (it != ranked.end())
+				return it->Location;
+		}
+	}
+	// not on a function's name: the function the caret is in
+	auto line = static_cast<uint32_t>(view->CurrentLine());
+	for (auto const& d : view->Definitions())
+		if (d.Kind == SymbolKind::Function && d.Line <= line && line <= d.EndLine)
+			return DefinitionLocation{ view->Path(), d.Name, d.Kind, d.Line, d.Column, d.EndLine };
+	return std::nullopt;
+}
+
+std::optional<DefinitionLocation> CMainFrame::FunctionDefinition(std::string const& name, std::string const& path, uint32_t line) {
+	// the index's (its lines), else the file's own parse
+	if (m_Source && m_Db.IsOpen())
+		for (auto const& d : m_Db.FindDefinitions(m_Source->Version(), name))
+			if (d.Path == path && d.Line == line && d.Kind == SymbolKind::Function)
+				return d;
+	if (auto text = FileText(path)) {
+		CParser parser;
+		for (auto const& d : parser.Parse(*text))
+			if (d.Name == name && d.Line == line && d.Kind == SymbolKind::Function)
+				return DefinitionLocation{ path, d.Name, d.Kind, d.Line, d.Column, d.EndLine };
+	}
+	return std::nullopt;
+}
+
+LRESULT CMainFrame::OnFlowGraph(WORD, WORD, HWND, BOOL&) {
+	auto function = GraphFunctionAtCaret(true);
+	if (!function) {
+		::MessageBeep(MB_ICONWARNING);
+		SetStatusText(StatusMessage, L"Flow Graph: put the caret on a function's name, or in a function");
+		return 0;
+	}
+	ShowFlowGraph(*function);
+	return 0;
+}
+
+LRESULT CMainFrame::OnCallGraph(WORD, WORD, HWND, BOOL&) {
+	auto function = GraphFunctionAtCaret(false);
+	if (!function || !m_Db.IsOpen()) {
+		::MessageBeep(MB_ICONWARNING);
+		SetStatusText(StatusMessage, L"Call Graph: put the caret on a function's name, or in a function");
+		return 0;
+	}
+	auto const& d = *function;
+	ShowCallGraph({ d.Name, d.Kind, d.Path, d.Line, d.Column });
+	return 0;
+}
+
+void CMainFrame::ShowFlowGraph(DefinitionLocation const& function) {
+	if (!m_Source)
+		return;
+	// one tab for a function in a version (and .config): an open one is shown
+	auto key = std::format("flow|{}|{}|{}|{}", m_Source->Version(), function.Path, function.Line, m_Config ? ToUtf8(m_ConfigPath) : std::string());
+	for (auto page : m_GraphPages)
+		if (page->Key == key && ShowListPage(page))
+			return;
+	auto text = FileText(function.Path);
+	if (!text) {
+		SetStatusText(StatusMessage, std::format(L"Flow Graph: {} can't be read", ToWide(function.Path)).c_str());
+		return;
+	}
+	// the function's lines
+	std::string_view all(*text);
+	size_t start = 0;
+	for (uint32_t line = 0; line < function.Line && start != std::string_view::npos; line++) {
+		start = all.find('\n', start);
+		if (start != std::string_view::npos)
+			start++;
+	}
+	if (start == std::string_view::npos)
+		return;
+	auto end = start;
+	for (auto line = function.Line; line <= function.EndLine && end != std::string_view::npos; line++) {
+		end = all.find('\n', end);
+		if (end != std::string_view::npos)
+			end++;
+	}
+	if (end == std::string_view::npos)
+		end = all.size();
+	// with a .config: the #if branches it doesn't compile left out
+	FlowOptions options;
+	std::vector<InactiveRange> inactive;
+	if (m_Config)
+		inactive = FindInactiveLines(all, *m_Config);
+	if (!inactive.empty())
+		options.Inactive = [&inactive](uint32_t line) {
+			return std::ranges::any_of(inactive, [line](InactiveRange const& r) { return r.First <= line && line <= r.Last; });
+		};
+	auto graph = BuildFlowGraph(all.substr(start, end - start), function.Line, options);
+	if (!graph.Parsed) {
+		::MessageBeep(MB_ICONWARNING);
+		SetStatusText(StatusMessage, std::format(L"Flow Graph: {} has no body here", ToWide(function.Name)).c_str());
+		return;
+	}
+	auto page = new CGraphPage;
+	page->Key = key;
+	page->OnDestroyed = [this](CGraphPage* p) { m_GraphPages.erase(p); m_ListPages.erase(p); };
+	page->OnOpen = [this](std::string const& path, uint32_t line) {
+		ToSideIfCtrl();
+		NavigateTo(path, static_cast<int>(line), 0, 0);
+	};
+	page->OnContextMenu = [this, page](int node, POINT pt) { ShowGraphMenu(page, node, pt); };
+	auto title = std::format(L"{} (flow)", ToWide(function.Name));
+	page->Create(Tabs(), title, m_UIFont);
+	m_GraphPages.insert(page);
+	m_ListPages.insert(page);
+	page->ShowFlow(graph, function.Path);
+	Tabs().AddPage(page->m_hWnd, title.c_str(), TabImageFor(function.Path), page);
+	page->SetFocus();
+	SetStatusText(StatusMessage, std::format(L"Flow graph of {}: {} blocks", ToWide(function.Name), graph.Blocks.size()).c_str());
+}
+
+void CMainFrame::ShowCallGraph(CCallTreeView::Node root) {
+	if (!m_Source || !m_Db.IsOpen())
+		return;
+	auto key = std::format("calls|{}|{}|{}|{}", m_Source->Version(), root.Path, root.Line, root.Name);
+	for (auto page : m_GraphPages)
+		if (page->Key == key && ShowListPage(page))
+			return;
+	auto page = new CGraphPage;
+	page->Key = key;
+	page->OnDestroyed = [this](CGraphPage* p) {
+		m_GraphPages.erase(p);
+		m_ListPages.erase(p);
+		std::erase_if(m_GraphRequests, [p](auto const& r) { return r.second == p; });
+	};
+	page->OnOpen = [this](std::string const& path, uint32_t line) {
+		ToSideIfCtrl();
+		NavigateTo(path, static_cast<int>(line), 0, 0);
+	};
+	page->OnContextMenu = [this, page](int node, POINT pt) { ShowGraphMenu(page, node, pt); };
+	page->FindCallees = [this](CCallTreeView::Node const& node) { return FindCallees(node); };
+	page->RequestChildren = [this, page](CCallTreeView::Node const& node) -> UINT_PTR {
+		if (!m_Source)
+			return 0;
+		auto request = ++m_NextGraphRequest;
+		m_GraphRequests[request] = page;
+		RequestChildren(request, node);
+		return request;
+	};
+	auto title = std::format(L"{} (calls)", ToWide(root.Name));
+	page->Create(Tabs(), title, m_UIFont);
+	m_GraphPages.insert(page);
+	m_ListPages.insert(page);
+	auto path = root.Path;
+	page->ShowCalls(std::move(root));
+	Tabs().AddPage(page->m_hWnd, title.c_str(), TabImageFor(path), page);
+	page->SetFocus();
+}
+
+void CMainFrame::ShowGraphMenu(CGraphPage* page, int node, POINT screen) {
+	enum : UINT { Open = 1, OpenSide, Callers, Callees, Calls, Macros, Fit, CopyNode, CopyAll, Svg, Flow = ID_GO_FLOW_GRAPH };
+	auto info = page->NodeInfo(node);
+	bool calls = page->GraphKind() == CGraphPage::Kind::Calls;
+	bool location = info && !info->Path.empty();
+	std::vector<MenuItem> items{ { Open, L"&Go to Code\tDouble-click", location }, { OpenSide, L"Open to the &Side", location }, {} };
+	if (calls) {
+		items.push_back({ Callers, L"Show C&allers", info && info->CanCallers });
+		items.push_back({ Callees, info && info->Pointer ? L"Show the &Functions Stored in It" : L"Show Call&ees", info && info->CanCallees });
+		items.push_back({});
+		items.push_back({ Flow, L"Flo&w Graph", info && info->Function });
+		items.push_back({ Calls, L"Call &Graph from Here", info && !info->Pointer && node > 0 });
+		items.push_back({ Macros, L"Show &Macros", true, page->ShowMacros() });
+		items.push_back({});
+	}
+	items.push_back({ Fit, L"&Fit to Window" });
+	items.push_back({});
+	items.push_back({ CopyNode, L"&Copy", info.has_value() });
+	items.push_back({ CopyAll, L"Copy &All" });
+	items.push_back({ Svg, L"Save as S&VG..." });
+	switch (TrackMenu(items, screen)) {
+		case OpenSide:
+			m_ForceSide = true;
+			[[fallthrough]];
+		case Open:
+			ToSideIfCtrl();
+			NavigateTo(info->Path, static_cast<int>(info->Line), 0, 0);
+			m_ForceSide = false;
+			break;
+		case Callers:
+			page->Expand(node, true);
+			break;
+		case Callees:
+			page->Expand(node, false);
+			break;
+		case Flow:
+			if (auto d = FunctionDefinition(info->Name, info->Path, info->Line))
+				ShowFlowGraph(*d);
+			else
+				SetStatusText(StatusMessage, std::format(L"Flow Graph: no body of {} found", ToWide(info->Name)).c_str());
+			break;
+		case Calls:
+			if (m_Source)
+				for (auto const& d : m_Db.FindDefinitions(m_Source->Version(), info->Name))
+					if (d.Path == info->Path && d.Line == info->Line) {
+						ShowCallGraph({ d.Name, d.Kind, d.Path, d.Line, d.Column });
+						break;
+					}
+			break;
+		case Macros:
+			page->SetShowMacros(!page->ShowMacros());
+			break;
+		case Fit:
+			page->FitToWindow();
+			break;
+		case CopyNode:
+			CopyToClipboard(m_hWnd, info->Text);
+			break;
+		case CopyAll:
+			CopyToClipboard(m_hWnd, page->AllText());
+			break;
+		case Svg: {
+			auto name = page->Title();
+			for (auto& c : name)
+				if (wcschr(L"\\/:*?\"<>|()", c))
+					c = L'_';
+			CShellFileSaveDialog dlg(name.c_str(), FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM, L"svg");
+			COMDLG_FILTERSPEC filters[] = { { L"SVG image", L"*.svg" }, { L"All files", L"*.*" } };
+			dlg.GetPtr()->SetFileTypes(_countof(filters), filters);
+			WTLHelper::SuspendHook();
+			auto ok = dlg.DoModal(m_hWnd) == IDOK;
+			WTLHelper::ResumeHook();
+			if (!ok)
+				break;
+			CString path;
+			dlg.GetFilePath(path);
+			SetStatusText(StatusMessage, page->SaveSvg(path.GetString()) ? std::format(L"Saved {}", path.GetString()).c_str() : L"Saving failed");
+			break;
+		}
+	}
+}
+
 void CMainFrame::OnBottomPageShown(int page) {
 	// a page shown empty: filled from the caret if it can be, else it says what fills it
 	if (page == 1 && m_CallTree.IsEmpty()) {
@@ -5357,6 +5644,13 @@ LRESULT CMainFrame::OnCallersDone(UINT, WPARAM request, LPARAM lParam, BOOL&) {
 			}
 		}
 	}
+	if (auto it = m_GraphRequests.find(request); it != m_GraphRequests.end()) {
+		auto page = it->second;
+		m_GraphRequests.erase(it);
+		if (m_GraphPages.contains(page))
+			page->AddChildren(request, std::move(children));
+		return 0;
+	}
 	m_CallTree.AddChildren(request, std::move(children));
 	return 0;
 }
@@ -5368,6 +5662,10 @@ void CMainFrame::StopCallers() {
 	MSG msg;
 	while (::PeekMessage(&msg, m_hWnd, WM_CALLERS_DONE, WM_CALLERS_DONE, PM_REMOVE))
 		delete reinterpret_cast<std::shared_ptr<CallerJob>*>(msg.lParam);
+	// the call graphs' requests were among them
+	m_GraphRequests.clear();
+	for (auto page : m_GraphPages)
+		page->DropRequests();
 }
 
 std::vector<CCallTreeView::Node> CMainFrame::FindCallees(CCallTreeView::Node const& node) {
@@ -5406,6 +5704,10 @@ std::vector<CCallTreeView::Node> CMainFrame::FindCallees(CCallTreeView::Node con
 	for (auto const& name : ::FindCallees(body)) {
 		if (callees.size() >= 300)
 			break;
+		// a parameter or a local (a function pointer): not the function of that name
+		if (node.Kind != SymbolKind::Macro && (FindDeclaration(definition, name, definition.size()) ||
+			definition.find("(*" + name + ")") != std::string::npos))
+			continue;
 		context.Word = name;
 		auto ranked = RankDefinitions(m_Db.FindDefinitions(version, name), context);
 		auto it = std::ranges::find_if(ranked, [](auto const& r) { return r.Location.Kind == SymbolKind::Function || r.Location.Kind == SymbolKind::Macro; });

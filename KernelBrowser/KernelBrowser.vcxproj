@@ -51,7 +51,7 @@
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <AdditionalOptions>/utf-8 /Zc:__cplusplus /bigobj %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalIncludeDirectories>..\KernelIndex;..\wtlhelper\WTLHelper;..\wtlhelper\CommandPalette\include;..\wtlhelper\DiffView\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\KernelIndex;..\wtlhelper\WTLHelper;..\wtlhelper\CommandPalette\include;..\wtlhelper\DiffView\include;..\wtlhelper\NodeGraphControl\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -75,7 +75,7 @@
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <AdditionalOptions>/utf-8 /Zc:__cplusplus /bigobj %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalIncludeDirectories>..\KernelIndex;..\wtlhelper\WTLHelper;..\wtlhelper\CommandPalette\include;..\wtlhelper\DiffView\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\KernelIndex;..\wtlhelper\WTLHelper;..\wtlhelper\CommandPalette\include;..\wtlhelper\DiffView\include;..\wtlhelper\NodeGraphControl\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -118,6 +118,7 @@
     <ClInclude Include="PaddingPage.h" />
     <ClInclude Include="PaddingComparePage.h" />
     <ClInclude Include="LayoutPage.h" />
+    <ClInclude Include="GraphPage.h" />
     <ClInclude Include="MainFrm.h" />
     <ClInclude Include="OutlineView.h" />
     <ClInclude Include="OverviewRuler.h" />
@@ -151,6 +152,7 @@
     <Image Include="res\file_xml.ico" />
     <Image Include="res\goto.ico" />
     <Image Include="res\header-source.ico" />
+    <Image Include="res\FlowGraph.ico" />
     <Image Include="res\help.ico" />
     <Image Include="res\history.ico" />
     <Image Include="res\reference.ico" />
@@ -168,6 +170,9 @@
     </ProjectReference>
     <ProjectReference Include="..\wtlhelper\DiffView\DiffView.vcxproj">
       <Project>{9D645DEA-7A1E-42D1-AA32-B91D01BB512E}</Project>
+    </ProjectReference>
+    <ProjectReference Include="..\wtlhelper\NodeGraphControl\NodeGraphControl.vcxproj">
+      <Project>{768E9381-B6E3-4D46-8257-64E5BD8409B2}</Project>
     </ProjectReference>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

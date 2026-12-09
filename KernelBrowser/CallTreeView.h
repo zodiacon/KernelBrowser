@@ -64,6 +64,7 @@ public:
 	std::function<void(POINT)> OnContextMenu;
 	void ActivateSelected() { Activate(m_Tree.GetSelectedItem()); }
 	bool HasLocation() const;
+	std::optional<Node> SelectedNode() const;
 	std::wstring SelectedText() const;
 
 private:

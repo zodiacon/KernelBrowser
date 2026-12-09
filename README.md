@@ -32,6 +32,8 @@ From the command line: `KernelBrowser.exe [repository-or-folder] [path/in/tree.c
 | **Ctrl+Shift+F** | Find in files |
 | **F8 / Shift+F8** | Next / previous result |
 | **Shift+Alt+H** | Call hierarchy |
+| **Shift+Alt+G** | Call graph |
+| **Shift+Alt+W** | Flow graph |
 | **Ctrl+Alt+T** | Type hierarchy |
 | **Ctrl+Shift+E** | Expand macro |
 | **Alt+O** | Header / source file |
@@ -84,7 +86,7 @@ Hovering an identifier (or Ctrl+I) shows its definition: the kernel-doc comment,
 - **Find in file** (Ctrl+F): match case, whole word, regular expression; every match highlighted. Enter / Shift+Enter in the box go next and previous, Escape closes the bar.
 - **Results** go to the pane under the editors. Clicking a column header sorts by it (again to reverse). Ctrl+C copies the selected hit; *Search → Export Results* saves them all.
 
-### Call and type hierarchy
+### Call and type hierarchy, graphs
 
 - **Call hierarchy** (Shift+Alt+H) of the function at the caret, or the one it's in: *Calls to* (callers grouped by function, the kernel proper first, then the chosen architecture) and *Calls from*; each node expands further.
 - **Calls through function pointers** count. A function stored in a struct's member (`.open = ext4_file_open`, or `ops->open = ext4_file_open;`) shows "through .open of struct file_operations", which expands to the functions calling `->open(` on that member; a call like `file->f_op->read(...)` expands to every function stored in `file_operations.read`. Access chains are followed through parameters, locals, later names in a declaration list, globals, return types, macros with their arguments (`GET_OPS(dev)->open`), `container_of()`, casts and anonymous unions; a pointer copied to a local first (`open = f->f_op->open; ... open(inode, f)`) counts as a call. Those still unresolved are listed last, marked "type not known".
@@ -92,6 +94,8 @@ Hovering an identifier (or Ctrl+I) shows its definition: the kernel-doc comment,
   ![Callers of ext4_file_open: through .open of struct file_operations, including do_dentry_open](docs/images/call-hierarchy.png)
 
 - **Type hierarchy** (Ctrl+Alt+T) on a struct: what it contains (members of struct and typedef types), the structs embedding it and those pointing to it.
+- **Flow graph** (Shift+Alt+W) of the function at the caret, or the one it's in, in a tab: its blocks of code and the ways between them, true in green, false in red, a switch's cases in orange, back to a loop's condition in blue, `goto` dashed. Iterator macros (`list_for_each_entry`, `for_each_cpu`...) are loops, `scoped_guard` blocks run once, `BUG()` and `panic()` don't return; with a `.config` loaded, the `#if` branches it leaves out aren't there (otherwise each is a dotted way). Double-click a block to go to its code; the caption has the cyclomatic complexity; right-click to copy it or save it as SVG.
+- **Call graph** (Shift+Alt+G) in a tab: the function, its callers on the left and its callees on the right; right-click a node to add its callers or callees, the functions stored in a member, or to open its flow graph. Macros are hidden unless asked for.
 - The bottom pane's *Call Hierarchy* and *History* tabs fill themselves for the caret's function or the current file when switched to empty.
 
 ### Macro expansion
@@ -151,7 +155,7 @@ It's an approximation: with a `.config` loaded its `#if`s are followed; without 
 
 ### Right-click menus
 
-In the code (or Shift+F10), the menu is titled with what's under the caret (function, struct, member of which struct, parameter, local...) and offers what applies: Go to Definition, Find All References, Quick Info, Call or Type Hierarchy, Symbol History, Expand Macro, Struct Layout, Copy, Copy Location, Toggle Bookmark, Header/Source, Blame and Line's Change. The file tree, tabs, results, call hierarchy and History panes have their own (Open, Open to the Side, Copy Path, File History, Compare Folder with Version, Close Others...).
+In the code (or Shift+F10), the menu is titled with what's under the caret (function, struct, member of which struct, parameter, local...) and offers what applies: Go to Definition, Find All References, Quick Info, Call or Type Hierarchy, Call or Flow Graph, Symbol History, Expand Macro, Struct Layout, Copy, Copy Location, Toggle Bookmark, Header/Source, Blame and Line's Change. The file tree, tabs, results, call hierarchy and History panes have their own (Open, Open to the Side, Copy Path, File History, Compare Folder with Version, Close Others...).
 
 ### Options
 

@@ -7,6 +7,7 @@
 #include <MemberUses.h>
 #include <CTypes.h>
 #include <CParser.h>
+#include <FlowGraph.h>
 #include <fstream>
 #include <iostream>
 
@@ -185,6 +186,48 @@ int main(int argc, char** argv) {
 		CParser parser;
 		for (auto const& d : parser.Parse(text))
 			std::cout << std::format("{:5} {:12} {}\n", d.Line + 1, SymbolKindName(d.Kind), d.Name);
+		return 0;
+	}
+	if (argc >= 3 && std::string_view(argv[1]) == "--flow") {
+		// KernelIndex.Tests --flow <file> [function]: a function's flow graph (every function's counts without a name)
+		std::ifstream in(argv[2], std::ios::binary);
+		std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+		std::vector<size_t> starts{ 0 };
+		for (size_t i = 0; i < text.size(); i++)
+			if (text[i] == '\n')
+				starts.push_back(i + 1);
+		CParser parser;
+		auto kinds = [](FlowEdgeKind k) {
+			switch (k) {
+				case FlowEdgeKind::True: return "true";
+				case FlowEdgeKind::False: return "false";
+				case FlowEdgeKind::Case: return "case";
+				case FlowEdgeKind::Back: return "back";
+				case FlowEdgeKind::Goto: return "goto";
+				default: return "";
+			}
+		};
+		for (auto const& d : parser.Parse(text)) {
+			if (d.Kind != SymbolKind::Function || (argc >= 4 && d.Name != argv[3]))
+				continue;
+			auto end = d.EndLine + 1 < starts.size() ? starts[d.EndLine + 1] : text.size();
+			auto start = std::chrono::steady_clock::now();
+			auto g = BuildFlowGraph(std::string_view(text).substr(starts[d.Line], end - starts[d.Line]), d.Line);
+			auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+			std::cout << std::format("{} (line {}): {} blocks, {} edges, complexity {}{}, {:.1f} ms\n", d.Name, d.Line + 1,
+				g.Blocks.size(), g.Edges.size(), g.Decisions + 1, g.Truncated ? " (truncated)" : "", ms);
+			if (argc < 4)
+				continue;
+			for (size_t i = 0; i < g.Blocks.size(); i++) {
+				auto const& b = g.Blocks[i];
+				std::cout << std::format("[{}] lines {}-{}\n", i, b.Line + 1, b.EndLine + 1);
+				for (auto const& line : b.Lines)
+					std::cout << "      " << line << "\n";
+				for (auto const& e : g.Edges)
+					if (e.From == i)
+						std::cout << std::format("   -> [{}] {} {}\n", e.To, kinds(e.Kind), e.Label);
+			}
+		}
 		return 0;
 	}
 	if (argc >= 4 && std::string_view(argv[1]) == "--padding") {

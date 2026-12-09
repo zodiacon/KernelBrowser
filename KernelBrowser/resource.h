@@ -24,6 +24,7 @@
 #define IDI_CLONE                       218
 #define IDI_HEADER_SOURCE               219
 #define IDI_FILE_ASM                    220
+#define IDI_FLOW_GRAPH                  221
 #define IDD_CLONE                       102
 #define IDD_INDEXES                     103
 #define IDD_COMPARE_LAYOUT              104
@@ -126,13 +127,15 @@
 #define ID_GO_COMPARE_LAYOUT            32848
 #define ID_GO_PADDING                   32849
 #define ID_GO_EXPAND_MACRO              32850
+#define ID_GO_FLOW_GRAPH                32851
+#define ID_GO_CALL_GRAPH                32852
 
 // Next default values for new objects
 //
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        221
-#define _APS_NEXT_COMMAND_VALUE         32851
+#define _APS_NEXT_RESOURCE_VALUE        222
+#define _APS_NEXT_COMMAND_VALUE         32853
 #define _APS_NEXT_CONTROL_VALUE         1026
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
