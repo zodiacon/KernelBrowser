@@ -1,4 +1,4 @@
-# Kernel Browser
+# Linux Kernel Source Code Browser
 
 A native Windows (C++/WTL) browser for the Linux kernel sources. It reads any kernel version straight from a git repository with no checkout, indexes it in the background, and then lets you navigate it the way an IDE would: Ctrl+Click to a definition, find references, call and type hierarchies, struct layouts as `pahole` shows them, Kconfig-aware hovers, history and blame.
 
