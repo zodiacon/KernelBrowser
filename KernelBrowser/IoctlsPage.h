@@ -57,6 +57,11 @@ public:
 		m_List.InsertColumn(ColumnSize, L"Size", LVCFMT_LEFT, Scale(60));
 		m_List.InsertColumn(ColumnCommand, L"Command", LVCFMT_LEFT, Scale(110));
 		m_List.InsertColumn(ColumnLocation, L"Defined in", LVCFMT_LEFT, Scale(380));
+		// the dark mode hook themes a window's children as the window is created, and these were made after that
+		DarkMode::setChildCtrlsSubclassAndTheme(m_hWnd);
+		// and a list view's selected rows are drawn by its theme, whose dark name only a mode switch gives it
+		// (WTLHelper::ApplyMode): until then the first selection had dark text
+		::SetWindowTheme(m_List, WTLHelper::IsDarkMode() ? L"DarkMode_Explorer" : L"Explorer", nullptr);
 		ApplyFilter();
 		return m_hWnd;
 	}
@@ -68,6 +73,12 @@ public:
 	}
 
 	std::wstring const& Title() const noexcept { return m_Title; }
+
+	// Ctrl+F: the filter box, its text selected
+	void FocusFilter() {
+		m_Filter.SetFocus();
+		m_Filter.SetSel(0, -1);
+	}
 
 	void SetFont(HFONT font) {
 		m_Font = font;

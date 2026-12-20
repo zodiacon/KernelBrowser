@@ -4,7 +4,7 @@
 #include <cstdlib>
 
 namespace {
-	constexpr char const* SchemaVersion = "9";   // 5: context_lock_struct()'s structs; 6: generated types, Kconfig refs; 7: headers' generators; 8: comments in directives; 9: tagged struct groups
+	constexpr char const* SchemaVersion = "10";   // 5: context_lock_struct()'s structs; 6: generated types, Kconfig refs; 7: headers' generators; 8: comments in directives; 9: tagged struct groups; 10: definers that are generators too (SYSCALL_DEFINEn)
 
 	constexpr char const* Schema = R"(
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);

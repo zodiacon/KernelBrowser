@@ -449,6 +449,7 @@ private:
 	LRESULT OnLoadConfig(WORD, WORD, HWND, BOOL&);
 	LRESULT OnClearConfig(WORD, WORD, HWND, BOOL&);
 	LRESULT OnFind(WORD, WORD, HWND, BOOL&);
+	bool FilterPageActive(bool focus = false);
 
 	// the outline of the active view
 	void UpdateOutline();     // asks for it (done when idle)

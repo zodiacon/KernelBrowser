@@ -147,7 +147,7 @@ BOOL CMainFrame::OnIdle() {
 	UIEnable(ID_WINDOW_CLOSE_OTHERS, Tabs().GetPageCount() > 1);
 	UISetCheck(ID_VIEW_DARKMODE, WTLHelper::IsDarkMode());
 	UISetCheck(ID_VIEW_STATUS_BAR, ::IsWindowVisible(m_hWndStatusBar));
-	UIEnable(ID_SEARCH_FIND, view != nullptr);
+	UIEnable(ID_SEARCH_FIND, view != nullptr || FilterPageActive());
 	UIEnable(ID_GO_QUICK_INFO, view != nullptr);
 	UIEnable(ID_GO_CALL_HIERARCHY, view != nullptr);
 	UIEnable(ID_GO_CALL_GRAPH, view != nullptr);
@@ -623,6 +623,13 @@ LRESULT CMainFrame::OnIndexDone(UINT, WPARAM, LPARAM lParam, BOOL&) {
 		SetStatusText(StatusIndex, std::format(L"Indexed: {} files, {} definitions, {:.0f} s",
 			FormatCount(stats->Files), FormatCount(stats->Definitions), stats->Seconds).c_str());
 		ReExpandMacros();       // those waiting for this version's index
+		// system call tabs opened before the index was ready have their rows at the table's lines
+		if (m_Source) {
+			auto key = m_Source->Version() + "|" + m_PreferredArch;
+			for (auto page : m_SyscallPages)
+				if (page->Key == key)
+					page->Reload();
+		}
 	}
 	return 0;
 }
@@ -1702,7 +1709,27 @@ LRESULT CMainFrame::OnQuickInfo(WORD, WORD, HWND, BOOL&) {
 	return 0;
 }
 
+bool CMainFrame::FilterPageActive(bool focus) {
+	// a list tab with a filter box (system calls, ioctls): Ctrl+F goes there
+	auto page = Tabs().GetActivePage() < 0 ? nullptr : Tabs().GetPageData(Tabs().GetActivePage());
+	if (!page)
+		return false;
+	if (auto it = m_SyscallPages.find(static_cast<CSyscallsPage*>(page)); it != m_SyscallPages.end()) {
+		if (focus)
+			(*it)->FocusFilter();
+		return true;
+	}
+	if (auto it = m_IoctlPages.find(static_cast<CIoctlsPage*>(page)); it != m_IoctlPages.end()) {
+		if (focus)
+			(*it)->FocusFilter();
+		return true;
+	}
+	return false;
+}
+
 LRESULT CMainFrame::OnFind(WORD, WORD id, HWND, BOOL&) {
+	if (id == ID_SEARCH_FIND && FilterPageActive(true))
+		return 0;
 	auto view = ActiveView();
 	if (!view)
 		return 0;
@@ -3159,17 +3186,28 @@ std::optional<CMainFrame::SyscallList> CMainFrame::LoadSyscalls(std::string tabl
 		SyscallList::Call call{ std::move(entry), list.Table };
 		call.Line = call.Entry.Line;
 		if (list.Indexed && !call.Entry.Entry.empty()) {
-			LookupContext context{ call.Entry.Entry, list.Table, LookupHint::None, m_PreferredArch };
-			auto ranked = RankDefinitions(m_Db.FindDefinitions(m_Source->Version(), call.Entry.Entry), context);
-			auto it = std::ranges::find_if(ranked, [](auto const& r) { return r.Location.Kind == SymbolKind::Function; });
-			if (it == ranked.end() && !ranked.empty())
-				it = ranked.begin();
-			if (it != ranked.end()) {
+			// its implementation: a function of the kernel's own, not a test's helper of the same name or another
+			// architecture's; a call with only a compat one (x86's 32-bit sigreturn) has that. Never syscalls.h's declaration
+			for (auto const& name : { call.Entry.Entry, call.Entry.Compat }) {
+				if (name.empty())
+					continue;
+				LookupContext context{ name, list.Table, LookupHint::None, m_PreferredArch };
+				auto ranked = RankDefinitions(m_Db.FindDefinitions(m_Source->Version(), name), context);
+				// posix-timers.c's clock_gettime, not posix-stubs.c's (for a kernel without timers)
+				std::ranges::stable_partition(ranked, [](auto const& r) { return !r.Location.Path.ends_with("-stubs.c"); });
+				auto it = std::ranges::find_if(ranked, [arch = "arch/" + m_PreferredArch + "/"](auto const& r) {
+					auto const& path = r.Location.Path;
+					return r.Location.Kind == SymbolKind::Function && !path.starts_with("tools/") && !path.starts_with("samples/") &&
+						!path.starts_with("scripts/") && (!path.starts_with("arch/") || path.starts_with(arch));
+					});
+				if (it == ranked.end())
+					continue;
 				call.Path = it->Location.Path;
 				call.Line = it->Location.Line;
 				call.Column = it->Location.Column;
 				call.Found = true;
 				list.Found++;
+				break;
 			}
 		}
 		list.Calls.push_back(std::move(call));

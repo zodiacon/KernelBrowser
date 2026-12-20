@@ -337,6 +337,7 @@ TEST(Syscalls, Parameters) {
 	EXPECT_EQ(SyscallParameters("SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)"),
 		std::optional<std::string>("unsigned int fd, char __user *buf, size_t count"));
 	EXPECT_EQ(SyscallParameters("SYSCALL_DEFINE0(getpid)"), std::optional<std::string>("void"));
+	EXPECT_EQ(SyscallParameters("SYSCALL32_DEFINE0(sigreturn)"), std::optional<std::string>("void"));
 	EXPECT_EQ(SyscallParameters("COMPAT_SYSCALL_DEFINE2(foo, int, a,\n\t\tcompat_uptr_t, b)\n{"),
 		std::optional<std::string>("int a, compat_uptr_t b"));
 	EXPECT_EQ(SyscallParameters("asmlinkage long sys_ni_syscall(void)"), std::optional<std::string>("void"));

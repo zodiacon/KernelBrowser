@@ -62,7 +62,7 @@ std::vector<std::string> SyscallTablePaths(std::string const& arch) {
 }
 
 std::optional<std::string> SyscallParameters(std::string_view text) {
-	auto define = text.find("SYSCALL_DEFINE");
+	auto define = std::min(text.find("SYSCALL_DEFINE"), text.find("SYSCALL32_DEFINE"));    // npos is the biggest
 	auto open = text.find('(', define == std::string_view::npos ? 0 : define);
 	if (open == std::string_view::npos)
 		return std::nullopt;

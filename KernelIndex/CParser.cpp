@@ -638,7 +638,7 @@ CParser::PrescanResult CParser::Prescan(std::string_view src, Generators const* 
 				for (auto& [name, kind] : made)
 					result.Definitions.push_back({ std::move(name), kind, argLine, argColumn, argLine, {} });
 			}
-			continue;   // the arguments are scanned as usual
+			// on to the rules below: a generator can be a definer too (SYSCALL_DEFINE3, whose expansion has structs)
 		}
 		if (!call && depth == 0 && ident == "struct") {
 			// struct kfifo __STRUCT_KFIFO_PTR(unsigned char, 0, void);: a struct whose body is a macro's (the kernel's

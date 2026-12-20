@@ -271,6 +271,29 @@ TEST(Parser, GeneratorsThroughOtherMacros) {
 	EXPECT_NE(Find(defs, "lock_mutex_t", SymbolKind::Typedef), nullptr);
 }
 
+TEST(Parser, DefinersThatAreGenerators) {
+	// the headers' SYSCALL_DEFINEn paste names and mention structs, as the type generators do: the calls they define
+	// are still found
+	CParser::Generators macros;
+	CParser::FindMacros(
+		"#define __SYSCALL_DEFINEx(x, name, ...)\t\\\n"
+		"\tlong __x64_sys##name(const struct pt_regs *regs);\t\\\n"
+		"\tstatic inline long __do_sys##name(__MAP(x,__SC_DECL,__VA_ARGS__))\n"
+		"#define SYSCALL_DEFINEx(x, sname, ...) __SYSCALL_DEFINEx(x, sname, __VA_ARGS__)\n"
+		"#define SYSCALL_DEFINE3(name, ...) SYSCALL_DEFINEx(3, _##name, __VA_ARGS__)\n", macros);
+	auto generators = CParser::SelectGenerators(std::move(macros));
+	ASSERT_TRUE(generators.contains("SYSCALL_DEFINE3"));
+	CParser parser;
+	auto defs = parser.Parse(
+		"\n"
+		"SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)\n"
+		"{\n\treturn ksys_read(fd, buf, count);\n}\n", &generators);
+	auto read = Find(defs, "sys_read", SymbolKind::Function);
+	ASSERT_NE(read, nullptr);
+	EXPECT_EQ(read->Line, 1u);
+	EXPECT_EQ(read->Column, 16u);
+}
+
 TEST(Parser, NamedVariadicMacros) {
 	// tree-sitter took a macro with a comment in its body's call for one named after a later word (MEMBERS)
 	CParser parser;
